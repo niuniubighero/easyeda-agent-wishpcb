@@ -62,9 +62,30 @@ S1 需求采集 ──► S2 选型冻结 ──► S3 原理图与布局 ──
 
 ## 快速开始
 
-### 安装
+### 给 AI Agent 一句话导入
+
+把下面这句发给任意 AI Agent（Claude Code / Cursor / WorkBuddy / CodeBuddy 等），它会自己 clone、装、验证：
+
+```
+读 https://raw.githubusercontent.com/niuniubighero/pcb-agent-skill/main/AGENT.md，
+按它说的把这套 PCB skill 装到你的 skills 目录并验证。
+```
+
+`raw.githubusercontent.com` 在国内偶发连不上（实测同一地址连续两次，一次失败一次成功）。抓不到就换 CDN：
+
+```
+读 https://gcore.jsdelivr.net/gh/niuniubighero/pcb-agent-skill@main/AGENT.md，
+按它说的把这套 PCB skill 装到你的 skills 目录并验证。
+```
+
+`AGENT.md` 是给 Agent 读的自包含入口：查依赖 → 安装 → 跑 105 用例验证 → 报结果，中途不会反问用户已经写明的事。
+
+### 手动安装
 
 ```bash
+git clone https://github.com/niuniubighero/pcb-agent-skill.git
+cd pcb-agent-skill
+
 node tools/install.js --check     # 只查依赖
 node tools/install.js             # 装到 ~/.workbuddy/skills（已存在则跳过）
 node tools/install.js --force     # 覆盖已有

@@ -4,6 +4,20 @@
 
 本文件自包含。执行完「安装」和「验证」两节即可交付；「怎么用」是后续会话的参考。
 
+**入口 URL**（给用户复制的两句话，任选其一）：
+
+```
+读 https://raw.githubusercontent.com/niuniubighero/pcb-agent-skill/main/AGENT.md，
+按它说的把这套 PCB skill 装到你的 skills 目录并验证。
+```
+
+`raw.githubusercontent.com` 在国内偶发连不上（实测同一地址连续两次，一次 000 一次 200）。抓取失败就换 CDN 镜像：
+
+```
+读 https://gcore.jsdelivr.net/gh/niuniubighero/pcb-agent-skill@main/AGENT.md，
+按它说的把这套 PCB skill 装到你的 skills 目录并验证。
+```
+
 ---
 
 ## 这是什么
@@ -30,6 +44,19 @@ req.json    selection.lock   design.json      mech findings=0   review.md/pkg   
 ---
 
 ## 安装
+
+### 第 0 步：拿到仓库
+
+如果你是**通过 URL 读到的本文件**（远程 raw / CDN），本地还没有仓库，先 clone 或下载：
+
+```bash
+git clone https://github.com/niuniubighero/pcb-agent-skill.git
+cd pcb-agent-skill
+```
+
+没装 git 的话：下载 zip 解压后 `cd` 进去，效果一样。
+
+**后面所有命令都在仓库根目录执行。** 若你已经在一个含 `AGENT.md` 的目录里，跳过本步。
 
 ### 第 1 步：查依赖
 
