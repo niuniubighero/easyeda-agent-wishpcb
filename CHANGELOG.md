@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.4.2 — 2026-12-08
+
+改名为 `easyeda-agent-wishpcb`，迁到同名新仓库。
+
+名字里三段各管一件事：`easyeda` 说明适用范围（S3 与几何解析确实只对 EasyEDA Pro 有效），
+`agent` 说明装给谁用，`wishpcb` 说明干什么——你许愿一块板，门禁保证愿望在物理上成立。
+
+- 仓库 `pcb-agent-skill` → `easyeda-agent-wishpcb`，21 处 URL / 路径 / 标题全部更新
+- 四个 skill 的目录名与 `SKILL.md` 的 `name` 字段**不含旧项目名**，已装到各 Agent 的那套无需重装
+- README 开头补适用范围一句（当前实现针对 EasyEDA Pro），并说明 `wish` 与 `gate` 的分工——
+  名字里 `wish` 看着轻，`gate` 才是承诺，两者不对立
+- 英文版同步
+
 ## 0.4.1 — 2026-12-08
 
 英文 README 配的是中文图 —— 看图的人读不懂，等于没有图。

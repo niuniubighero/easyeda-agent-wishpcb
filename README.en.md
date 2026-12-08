@@ -1,4 +1,4 @@
-# pcb-agent-skill
+# easyeda-agent-wishpcb
 
 [中文](README.md) · **English**
 
@@ -12,6 +12,10 @@ mechanical interference is decided by a script, and the delivery is re-checked b
 no inherited context.
 
 Four skills, six stages, one command to install into any agent that reads `SKILL.md`.
+The current implementation targets EasyEDA Pro.
+
+> The `wish` in the name is the entry point: you only have to say what you want.
+> The `gate` is the guarantee: anything vague, unmeasured, or that physically won't fit does not get through.
 
 <img src="docs/pipeline.en.svg" alt="Six-stage pipeline: S1 requirements → S2 component freeze → S3 schematic and layout → S4 mechanical gate → S5 delivery review → S6 paper fit and fabrication" width="100%">
 
@@ -60,7 +64,7 @@ Per-stage entry conditions, exit criteria, and human checkpoints live in
 Send this to Claude Code / WorkBuddy / Codex / Cursor / Cline / Trae — it clones, installs, verifies by itself:
 
 ```
-Read https://gcore.jsdelivr.net/gh/niuniubighero/pcb-agent-skill@v0.4.1/AGENT.md
+Read https://gcore.jsdelivr.net/gh/niuniubighero/easyeda-agent-wishpcb@v0.4.2/AGENT.md
 and follow it to install this PCB skill stack into your skills directory and verify it.
 ```
 
@@ -68,7 +72,7 @@ If the CDN is unreachable, try the raw URL (both are worth a retry — the CDN a
 intermittently blocked in some networks):
 
 ```
-Read https://raw.githubusercontent.com/niuniubighero/pcb-agent-skill/main/AGENT.md
+Read https://raw.githubusercontent.com/niuniubighero/easyeda-agent-wishpcb/main/AGENT.md
 and follow it to install this PCB skill stack into your skills directory and verify it.
 ```
 
@@ -81,7 +85,7 @@ skills → install this stack → run regression → report. It does not stop to
 ### One command
 
 ```bash
-git clone https://github.com/niuniubighero/pcb-agent-skill.git && cd pcb-agent-skill
+git clone https://github.com/niuniubighero/easyeda-agent-wishpcb.git && cd easyeda-agent-wishpcb
 node tools/bootstrap.js                          # assemble; fills gaps, never overwrites
 node tools/bootstrap.js --lcsc-key <your key>    # same, plus LCSC skill credentials
 node tools/bootstrap.js --check                  # inspect only, writes nothing
@@ -266,7 +270,7 @@ language. Field values are not translated: `充足` is LCSC's own stock status s
 ## Layout
 
 ```
-pcb-agent-skill/
+easyeda-agent-wishpcb/
 ├── pcb-requirements/       S1 requirements + S2 selection (scripts/ · references/ · tests/)
 ├── pcb-layout-rules/       S4 mechanical gate · mech.js (M001–M012)
 ├── pcb-design-review/      S5 delivery review · review.js (R001–R016, read-only)
@@ -292,4 +296,4 @@ reads or writes a real project**. Non-zero exit on failure.
 
 ## Version
 
-Current `0.4.1`. See [CHANGELOG.md](CHANGELOG.md). License [MIT](LICENSE).
+Current `0.4.2`. See [CHANGELOG.md](CHANGELOG.md). License [MIT](LICENSE).

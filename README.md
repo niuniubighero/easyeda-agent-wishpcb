@@ -1,4 +1,4 @@
-# pcb-agent-skill
+# easyeda-agent-wishpcb
 
 **中文** · [English](README.en.md)
 
@@ -8,7 +8,9 @@
 它们通常到布局阶段才暴露，代价是整板重画。这套 skill 把它们前置成可执行判据：
 需求先被逼出来，尺寸先被冻结，机械干涉由脚本判定，交付前由一个没有上下文继承的评审者复核。
 
-四个 skill，六个阶段，一条命令装到任何读 `SKILL.md` 的 Agent。
+四个 skill，六个阶段，一条命令装到任何读 `SKILL.md` 的 Agent。当前实现针对 EasyEDA Pro / 嘉立创 EDA。
+
+> 名字里的 `wish` 是入口：你只要说清想要什么。`gate` 是保障：说得含糊、量不出来、装不进去的，脚本不放行。
 
 <img src="docs/pipeline.svg" alt="六阶段流水线：S1 需求采集 → S2 选型冻结 → S3 原理图与布局 → S4 机械门禁 → S5 交付评审 → S6 纸样与打样" width="100%">
 
@@ -54,14 +56,14 @@
 发给任意 AI Agent（Claude Code / WorkBuddy / Codex / Cursor / Cline / Trae …），它自己 clone、装、验证：
 
 ```
-读 https://gcore.jsdelivr.net/gh/niuniubighero/pcb-agent-skill@v0.4.1/AGENT.md，
+读 https://gcore.jsdelivr.net/gh/niuniubighero/easyeda-agent-wishpcb@v0.4.2/AGENT.md，
 按它说的把这套 PCB skill 装到你的 skills 目录并验证。
 ```
 
 抓不到就用 raw 地址（国内偶发不稳，两个都试）：
 
 ```
-读 https://raw.githubusercontent.com/niuniubighero/pcb-agent-skill/main/AGENT.md，
+读 https://raw.githubusercontent.com/niuniubighero/easyeda-agent-wishpcb/main/AGENT.md，
 按它说的把这套 PCB skill 装到你的 skills 目录并验证。
 ```
 
@@ -72,7 +74,7 @@ CDN 走 tag 不走 `@main`：jsdelivr 对分支引用有缓存滞后，推完仍
 ### 一条命令装齐
 
 ```bash
-git clone https://github.com/niuniubighero/pcb-agent-skill.git && cd pcb-agent-skill
+git clone https://github.com/niuniubighero/easyeda-agent-wishpcb.git && cd easyeda-agent-wishpcb
 node tools/bootstrap.js                          # 装配；缺哪步补哪步，已有的一律不覆盖
 node tools/bootstrap.js --lcsc-key <你的 key>    # 同上，并把立创商城 skill 的凭据一起写好
 node tools/bootstrap.js --check                  # 只检测，不写盘
@@ -245,7 +247,7 @@ J1 ← C2906290
 ## 目录结构
 
 ```
-pcb-agent-skill/
+easyeda-agent-wishpcb/
 ├── pcb-requirements/       S1 需求 + S2 选型（scripts/ · references/ · tests/）
 ├── pcb-layout-rules/       S4 机械门禁 · mech.js（M001–M012）
 ├── pcb-design-review/      S5 交付评审 · review.js（R001–R016，只读）
@@ -270,4 +272,4 @@ node pcb-flow/tests/all.js mech   # 只跑一套：req | mech | review | flow
 
 ## 版本
 
-当前 `0.4.1`，变更记录见 [CHANGELOG.md](CHANGELOG.md)。许可证 [MIT](LICENSE)。
+当前 `0.4.2`，变更记录见 [CHANGELOG.md](CHANGELOG.md)。许可证 [MIT](LICENSE)。

@@ -42,7 +42,7 @@ function fetchBuffer(url, opt) {
     try { u = new URL(url); } catch (e) { return reject(new Error('地址无效：' + url)); }
     const mod = u.protocol === 'http:' ? http : https;
     const req = mod.get(u, {
-      headers: { 'User-Agent': 'pcb-agent-skill-bootstrap', Accept: 'application/zip, */*' },
+      headers: { 'User-Agent': 'easyeda-agent-wishpcb-bootstrap', Accept: 'application/zip, */*' },
     }, (res) => {
       if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
         res.resume();

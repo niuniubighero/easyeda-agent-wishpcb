@@ -9,18 +9,18 @@
 发给任意 AI Agent（Claude Code / Cursor / WorkBuddy / CodeBuddy 等）：
 
 ```
-读 https://raw.githubusercontent.com/niuniubighero/pcb-agent-skill/main/AGENT.md，
+读 https://raw.githubusercontent.com/niuniubighero/easyeda-agent-wishpcb/main/AGENT.md，
 按它说的装配环境：检测本机是否装了嘉立创EDA专业版、缺哪些官方 skill 就补哪些，
-然后把 pcb-agent-skill 和立创商城 skill（lcsc-agent）一起装到 skills 目录并跑一遍回归，
+然后把 easyeda-agent-wishpcb 和立创商城 skill（lcsc-agent）一起装到 skills 目录并跑一遍回归，
 把结果告诉我；立创的凭据需要 key 就问我。
 ```
 
 抓不到就换 CDN（国内 raw 不稳定，实测同一地址两次一次失败一次成功）：
 
 ```
-读 https://gcore.jsdelivr.net/gh/niuniubighero/pcb-agent-skill@v0.4.1/AGENT.md，
+读 https://gcore.jsdelivr.net/gh/niuniubighero/easyeda-agent-wishpcb@v0.4.2/AGENT.md，
 按它说的装配环境：检测本机是否装了嘉立创EDA专业版、缺哪些官方 skill 就补哪些，
-然后把 pcb-agent-skill 和立创商城 skill（lcsc-agent）一起装到 skills 目录并跑一遍回归，
+然后把 easyeda-agent-wishpcb 和立创商城 skill（lcsc-agent）一起装到 skills 目录并跑一遍回归，
 把结果告诉我；立创的凭据需要 key 就问我。
 ```
 
@@ -35,7 +35,7 @@
 装配完成后，把下面这段填好再发。方括号里的每一项都是**必须给出**的，不是建议：
 
 ```
-用刚装好的 pcb-agent-skill 帮我做一块板，走完整流程 S1→S6。
+用刚装好的 easyeda-agent-wishpcb 帮我做一块板，走完整流程 S1→S6。
 
 板子用途：[一句话，例如「ESP32-S3 最小系统板，USB-C 供电，引出全部 GPIO」]
 板框上限：[长] × [宽] mm，层数 [2/4]
@@ -71,7 +71,7 @@
 ## 3. 板子做到一半卡住了（按需）
 
 ```
-用 pcb-agent-skill 帮我看这块板卡在哪一阶段：[工程目录]
+用 easyeda-agent-wishpcb 帮我看这块板卡在哪一阶段：[工程目录]
 跑 flow status，把 F 开头的规则命中项逐条解释给我，然后告诉我下一步该做哪一件事。
 ```
 

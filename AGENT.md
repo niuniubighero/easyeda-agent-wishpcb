@@ -7,18 +7,18 @@
 **入口 URL**（给用户复制的两句话，任选其一）：
 
 ```
-读 https://raw.githubusercontent.com/niuniubighero/pcb-agent-skill/main/AGENT.md，
+读 https://raw.githubusercontent.com/niuniubighero/easyeda-agent-wishpcb/main/AGENT.md，
 按它说的把这套 PCB skill 装到你的 skills 目录并验证。
 ```
 
 `raw.githubusercontent.com` 在国内偶发连不上（实测同一地址连续两次，一次 HTTP 000 一次 200）。抓取失败就换 CDN 镜像：
 
 ```
-读 https://gcore.jsdelivr.net/gh/niuniubighero/pcb-agent-skill@v0.4.1/AGENT.md，
+读 https://gcore.jsdelivr.net/gh/niuniubighero/easyeda-agent-wishpcb@v0.4.2/AGENT.md，
 按它说的把这套 PCB skill 装到你的 skills 目录并验证。
 ```
 
-**注意用 `@v0.4.1` 这个 tag，不要用 `@main`。** jsdelivr 对分支引用有缓存滞后——实测推完 `@main` 后仍返回旧版内容，手动 purge 也刷不掉。tag 不可变，无此问题。
+**注意用 `@v0.4.2` 这个 tag，不要用 `@main`。** jsdelivr 对分支引用有缓存滞后——实测推完 `@main` 后仍返回旧版内容，手动 purge 也刷不掉。tag 不可变，无此问题。
 
 ---
 
@@ -54,8 +54,8 @@ req.json    selection.lock   design.json      mech findings=0   review.md/pkg   
 如果你是**通过 URL 读到的本文件**（远程 raw / CDN），本地还没有仓库，先 clone 或下载：
 
 ```bash
-git clone https://github.com/niuniubighero/pcb-agent-skill.git
-cd pcb-agent-skill
+git clone https://github.com/niuniubighero/easyeda-agent-wishpcb.git
+cd easyeda-agent-wishpcb
 ```
 
 没装 git 的话：下载 zip 解压后 `cd` 进去，效果一样。
