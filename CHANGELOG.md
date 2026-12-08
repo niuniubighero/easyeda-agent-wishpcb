@@ -1,5 +1,36 @@
 # Changelog
 
+## 0.2.0 — 2026-12-08
+
+目标从「能装」变成「一句话装齐，用户不用判断还要装什么」。
+
+### 新增
+
+- **`tools/bootstrap.js` 一格装配入口**：环境检测 → 官方 skill → 本套件 → 回归测试，一条命令走完。
+  - `--check` 只报告不写、`--dry-run` 只说要做什么、`--no-official` / `--no-tests` / `--force` 分别关掉对应步骤
+  - EDA Pro 探测**调 `easyeda-cli` 自带的 `detect-easyeda-cli`**，不自己实现第二套路径猜测；校验版本 ≥ `4.1.70`
+  - 缺哪个官方 skill 才 clone 哪个，已有的**一律不覆盖**；目录名以 `SKILL.md` 的 `name` 为准
+  - clone 失败分两类补救：TLS 报错换 openssl 后端重试，网关瞬断（502/空回复）退避重试 3 次
+  - 落 `assembly.json`（已 gitignore），记录客户端版本、各 skill 的 git commit、测试结果
+- **`examples/one-shot-prompt.md`**：从装配到许愿的可复制提示词，附「每句挡住什么」对照表
+- README 增加「和嘉立创 EDA 官方 skill 的关系」：逐项对照职责、什么时候该装什么、依赖单向且零侵入
+
+### 修复
+
+- **装配顺序错**：探测器由 `easyeda-cli` 提供，第 3 步跑时它可能还没装，于是把「当时没探测器」
+  误报成「客户端不可用」，让人白去重装 EDA。改为官方 skill 装完后按 `no-detector` 原因重探一次。
+- **clone 失败信息没信息量**：只截 git 输出最后一行，拿到的是 `and the repository exists.`。
+  改为优先取 `fatal:` / `error:` 那行。
+- **`PCB_OFFICIAL_GIT_BASE` 支持内网镜像**（`file://` 或本地目录），同时让装配路径能离线自测。
+
+### 已验证
+
+- 空环境 + 本地镜像：一条命令装齐，装完 105 用例全绿，退出码 0
+- 必需 skill 全部 clone 失败：退出码 1，逐项报红，不粉饰
+- 本机真实环境：`--check` 识别 `lceda-pro 4.1.126`（mainland，在 PATH 上，`cliCapable:true`）
+
+---
+
 ## 0.1.0 — 2026-12-08
 
 首个版本。四个 skill + 薄编排层，105 个回归用例全绿。

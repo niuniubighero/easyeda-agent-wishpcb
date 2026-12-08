@@ -14,11 +14,11 @@
 `raw.githubusercontent.com` 在国内偶发连不上（实测同一地址连续两次，一次 HTTP 000 一次 200）。抓取失败就换 CDN 镜像：
 
 ```
-读 https://gcore.jsdelivr.net/gh/niuniubighero/pcb-agent-skill@v0.1.0/AGENT.md，
+读 https://gcore.jsdelivr.net/gh/niuniubighero/pcb-agent-skill@v0.2.0/AGENT.md，
 按它说的把这套 PCB skill 装到你的 skills 目录并验证。
 ```
 
-**注意用 `@v0.1.0` 这个 tag，不要用 `@main`。** jsdelivr 对分支引用有缓存滞后——实测推完 `@main` 后仍返回旧版内容，手动 purge 也刷不掉。tag 不可变，无此问题。
+**注意用 `@v0.2.0` 这个 tag，不要用 `@main`。** jsdelivr 对分支引用有缓存滞后——实测推完 `@main` 后仍返回旧版内容，手动 purge 也刷不掉。tag 不可变，无此问题。
 
 ---
 
@@ -60,24 +60,41 @@ cd pcb-agent-skill
 
 **后面所有命令都在仓库根目录执行。** 若你已经在一个含 `AGENT.md` 的目录里，跳过本步。
 
-### 第 1 步：查依赖
+### 第 1 步：一条命令装配
 
 ```bash
-node tools/install.js --check
+node tools/bootstrap.js
 ```
 
-- 报 `✓ easyeda-eprj3 已就位` → 继续。
-- 报未就位 → **先告诉用户**：「这套 skill 依赖 `easyeda-eprj3`（负责原理图与布局），你的 skills 目录里没有。要我先装它吗？还是先装这套、机械门禁暂时不可用？」
-  不要自作主张跳过，也不要假装可用。缺它时 `mech.js` 几何解析与 `req.js` 电气档复用会失效。
+它按顺序做完这四件事，**你不需要再去判断「用户还要不要另装别的东西」**：
 
-### 第 2 步：安装
+1. 查本机环境：Node ≥ 18、git、平台、`~/.workbuddy/skills`
+2. 调 `easyeda-cli` 自带的官方探测器，定位 EDA Pro 客户端并校验版本 ≥ `4.1.70`
+3. 缺哪个官方 skill 就 clone 哪个（`easyeda-cli`、`easyeda-eprj3` 必需；`easyeda-api-skill` 建议；
+   `easyeda-format-skill`、`easyeda-schematic-review` 可选）。已有的**一律不覆盖**
+4. 装本套件 4 个 skill，然后跑 105 个回归用例
+
+先看会做什么不落地：
 
 ```bash
-node tools/install.js          # 已存在则跳过
-node tools/install.js --force  # 覆盖已有版本
+node tools/bootstrap.js --check     # 只检测报告
+node tools/bootstrap.js --dry-run   # 说出会做什么
 ```
 
-目标：`~/.workbuddy/skills/`。脚本不会静默覆盖。
+**装配成功的样子**：最后一行是 `装配完成。可以开始用了：`，退出码 0。
+**装配失败的样子**：最后列出 `✗` 项，退出码 1。这时如实转述，不要粉饰。
+
+### 第 2 步：处理它报出来的问题
+
+| bootstrap 报的 | 你要做的 |
+|---|---|
+| `✗ 未找到 EDA Pro 客户端` | **告诉用户去装桌面客户端 v4.1.70+**（国际版 easyeda.com / 国内版 lceda.cn）。**绝不代下载、代安装** |
+| `✗ 版本 x.x.x 低于门槛 4.1.70` | 告诉用户要升级客户端，不要用老版本凑 |
+| `✗ easyeda-cli / easyeda-eprj3 clone 失败` | 网络问题。把脚本打印的手动命令给用户，或让他开代理后重跑 |
+| `! 同时装了国际版与国内版` | **问用户驱动哪一个**。两个版本不能混用会话 |
+| `! lcsc-mcp 只在会话层确认` | 告诉用户：它只服务 S2 选型，缺了流程能跑，但比价与参数表拿不到 |
+
+若 `git` 都没装，脚本会打印 5 条 `git clone` 命令，交给用户手动执行。
 
 ### 第 3 步：验证（不要跳过）
 
@@ -89,6 +106,9 @@ node ~/.workbuddy/skills/pcb-flow/tests/all.js
 
 - 全绿 → 报告完成，附上四层职责一句话总结。
 - 有失败 → **如实报告失败条数与内容**，不要粉饰。常见原因：Node 版本过低、缺 `easyeda-eprj3`、目标目录权限。
+
+（`node tools/bootstrap.js` 已经在第 7 步跑过一遍这套用例，这里是在**装好之后的位置**再验一次。
+bootstrap 报了失败而你在这里又跑一次仍失败，就是真没装好。）
 
 ---
 
@@ -149,6 +169,8 @@ node $S/pcb-requirements/scripts/fetch-price.js --lock selection.lock.json --lcs
 6. **评审者必须无继承上下文。** 用 fresh sub-agent 读 `pkg.json`。自己评自己 = 假绿。
 7. **永不说「可以打样」。** S6 是人工阶段：1:1 纸样真打印贴实物比划 + 「本地无证据」逐项签字。
 8. **不许把单档价格说成阶梯，不许编库存数字。** 官方 MCP 已服务端裁剪。
+9. **不许代用户下载或安装 EDA Pro 客户端，也不许覆盖已装的官方 skill。** 版本不够就升级提示，
+   装什么由用户决定；`bootstrap.js` 默认只补缺的、不覆盖已有。
 
 ---
 
@@ -175,3 +197,4 @@ node $S/pcb-requirements/scripts/fetch-price.js --lock selection.lock.json --lcs
 | 搜「按键」结果质量差 | 查询词太泛 | 换「轻触开关 贴片」这类具体词 |
 
 更多细节读各 skill 的 `SKILL.md`，以及 `README.md`。
+装配完成后要让 Agent 实际做一块板，用 `examples/one-shot-prompt.md` 的模板 —— 那里面每句都对着一个踩过的坑。

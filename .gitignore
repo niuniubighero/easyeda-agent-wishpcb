@@ -22,6 +22,9 @@ tmp/
 *.bak
 .cache/
 
+# bootstrap.js 生成的装配报告（每台机器不同，不入库）
+assembly.json
+
 # 具体板子工程文件（测试用合成 fixture 写在系统临时目录，不落仓库）
 *.eprj3
 *.epcb2

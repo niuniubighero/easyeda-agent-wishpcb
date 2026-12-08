@@ -10,6 +10,41 @@
 
 ---
 
+## 和嘉立创 EDA 官方 skill 的关系
+
+**本套件不画图、不布线、不导 Gerber，也不碰官方 skill 的一行代码。**
+它是叠在官方工具链之上的**门禁层**：官方 skill 让 Agent 会干活，本套件让 Agent 干的活被验收。
+
+官方 skill 在 GitHub 的 [`easyeda`](https://github.com/easyeda) 组织下，共 8 个仓库
+（`easyeda-cli-skill`、`easyeda-eprj3-skill`、`easyeda-api-skill`、`easyeda-format-skill`、
+`easyeda-schematic-review-skill`、`easyeda-enhanced-schematic-skill`、`extension-dev-skill`、`spice-model-skill`）。
+本套件只依赖前两个（必需）与第三个（建议）。
+
+| 关注点 | 官方 easyeda skill | 本套件 pcb-agent-skill |
+|---|---|---|
+| 探测 / 驱动 EDA Pro 客户端 | ✅ `easyeda-cli`（自带 `detect-easyeda-cli`） | ❌ 直接调它的探测器，不自己实现第二套路径猜测 |
+| 读写原理图 / PCB / 布线 | ✅ `easyeda-eprj3`、`easyeda-api-skill` | ❌ |
+| ERC / DRC / 网表比对 / 导出制造文件 | ✅ 官方原生 | ❌ 不替代，也不出第二套结论 |
+| 原理图评审（图本身画得对不对） | ✅ `easyeda-schematic-review` | ❌ 不重复 |
+| 非电气需求采集与选型冻结 | ❌ 结构上不做 | ✅ S1 / S2 |
+| 机械门禁（Z 向、双面、插拔包络、沉板、板厚） | ❌ 结构上不做 | ✅ S4（M001–M012） |
+| 跨交付物一致性、无继承上下文评审 | ❌ 结构上不做 | ✅ S5（R001–R016） |
+| 阶段门禁与交接契约 | ❌ | ✅ S6（F001–F016） |
+| 「可以打样」这个结论 | ❌ 永不给 | ❌ 永不给（S6 人工签字） |
+
+**什么时候装什么**
+
+| 你的情况 | 装什么 |
+|---|---|
+| 想让 Agent 从需求一路走到打样 | 官方 5 个（或至少 cli + eprj3）+ 本套件 |
+| 只想让 Agent 帮你画原理图 / PCB | 只装官方 |
+| 只想评审别人给的工程、自己不动手画 | 本套件 + `easyeda-eprj3`（`mech.js` 要它的几何解析）+ `easyeda-cli`（定位客户端） |
+
+**依赖方向是单向的**：官方 skill 是本套件 S3 的必需前置；本套件对官方 skill 零侵入，
+只读它们的产出（`design.json` / `*.epcb2` / 网表），不改代码、不 fork、不覆盖。
+
+---
+
 ## 组成
 
 | Skill | 阶段 | 职责 | 规则 |
@@ -74,20 +109,43 @@ S1 需求采集 ──► S2 选型冻结 ──► S3 原理图与布局 ──
 `raw.githubusercontent.com` 在国内偶发连不上（实测同一地址连续两次，一次失败一次成功）。抓不到就换 CDN：
 
 ```
-读 https://gcore.jsdelivr.net/gh/niuniubighero/pcb-agent-skill@v0.1.0/AGENT.md，
+读 https://gcore.jsdelivr.net/gh/niuniubighero/pcb-agent-skill@v0.2.0/AGENT.md，
 按它说的把这套 PCB skill 装到你的 skills 目录并验证。
 ```
 
 **CDN 用 tag 不要用 `@main`**：jsdelivr 对分支引用有缓存滞后（实测推完仍返旧版，purge 刷不掉），tag 不可变所以没有这个问题。
 
-`AGENT.md` 是给 Agent 读的自包含入口：查依赖 → 安装 → 跑 105 用例验证 → 报结果，中途不会反问用户已经写明的事。
+`AGENT.md` 是给 Agent 读的自包含入口：**检测 EDA Pro 客户端 → 补齐缺失的官方 skill → 装本套件 → 跑 105 用例验证 → 报结果**，
+中途不会反问用户已经写明的事。用户不需要自己判断「还要不要另装别的东西」。
+
+装好之后想让 Agent 实际做一块板，用 [`examples/one-shot-prompt.md`](examples/one-shot-prompt.md) 里的模板填空，
+那里面每句都对着一个真实踩过的坑。
 
 ### 手动安装
+
+**一条命令装齐**（检测客户端 → 补官方 skill → 装本套件 → 跑回归）：
 
 ```bash
 git clone https://github.com/niuniubighero/pcb-agent-skill.git
 cd pcb-agent-skill
 
+node tools/bootstrap.js            # 全流程装配
+node tools/bootstrap.js --check    # 只检测报告，不写任何东西
+node tools/bootstrap.js --dry-run  # 说出会做什么，不落地
+```
+
+它会做四件事，缺哪步补哪步，已有的一律不覆盖：
+
+| 步骤 | 内容 | 失败时 |
+|---|---|---|
+| 1–2 | 查 Node ≥18、git、平台、目标目录；列出 5 个官方 skill 的安装状态与 git commit | 缺 git 就打印手动 clone 命令 |
+| 3 | 调 `easyeda-cli` 官方探测器定位 EDA Pro，校验版本 ≥ `4.1.70` | 报「装客户端」，**绝不代你下载安装** |
+| 5 | 缺哪个官方 skill 就 `git clone --depth 1` 哪个 | 网络瞬断自动退避重试 3 次；TLS 报错换 openssl 后端重试 |
+| 6–7 | 装本套件 4 个 skill，跑 105 用例 | 测试没全绿就报红，不当作装好 |
+
+**只装本套件、不动官方 skill**：
+
+```bash
 node tools/install.js --check     # 只查依赖
 node tools/install.js             # 装到 ~/.workbuddy/skills（已存在则跳过）
 node tools/install.js --force     # 覆盖已有
@@ -147,7 +205,9 @@ pcb-agent-skill/
 │   ├── references/handoff-contract.md
 │   └── tests/                 all.js 统一入口 · lib/harness.js · lib/fixtures.js · run.js（18 用例）
 ├── docs/skill-stack.html      能力与关系总览页（单文件，离线可看）
-├── tools/install.js           安装脚本
+├── examples/one-shot-prompt.md 可复制的提示词：装配 → 许愿一块板 → 卡住了怎么办
+├── tools/bootstrap.js         一格装配：环境 → 官方 skill → 本套件 → 回归
+├── tools/install.js           只装本套件（不动官方 skill）
 └── 参考/                       早期调研资料（cli vs kicad mcp、lcsc 选型 skill）
 ```
 
@@ -204,7 +264,7 @@ pcb-agent-skill/
 
 ## 版本
 
-当前 `0.1.0`。变更记录见 [CHANGELOG.md](CHANGELOG.md)。
+当前 `0.2.0`。变更记录见 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 许可证
 

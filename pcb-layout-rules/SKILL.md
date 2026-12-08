@@ -12,7 +12,7 @@ description: >-
   placement review, can we fab this board）时使用。本 skill 只做机械门禁，不布线、
   不铺铜、不改 design.json 几何——改坐标回 easyeda-eprj3。
 metadata:
-  version: "0.1.0"
+  version: "0.2.0"
 ---
 
 # PCB 机械规则门禁
