@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.4.3 — 2026-12-08
+
+MCP 注册从"只打印片段"升级成"能真写"——但改别人配置文件这件事，规矩比功能多。
+
+- 新增 `tools/mcp-register.js` + `lcsc.js mcp-list` / `lcsc.js mcp-register`：
+  只改**已存在**的配置文件（绝不代建）、先备份（`<file>.bak-<时间戳>`）、写后重新解析校验、
+  校验不过自动回滚；幂等（等价条目一个字节不动）、不覆盖用户已有的 `lcsc` 条目（`--force` 才覆盖）。
+- Codex 的 `config.toml` 只在末尾追加表头并校验原内容逐字节未变，**不解析重写 TOML**。
+- 格式没核对过的客户端（Gemini CLI / Windsurf）默认跳过，`--include-unverified` 才处理。
+- 新增 `--key-mode env`：Cursor 写 `${env:LCSC_API_KEY}`、Codex 写 `bearer_token_env_var`，
+  key 不进配置文件；写法未核对的客户端直接跳过，**不会悄悄退化成把 key 写进去**。
+  另有 `--placeholder`（只留占位符）、`--dry-run`、`--client a,b`。
+- 输出白名单：终端与 `--json` 里不出现 key，也不回显用户配置里**别人**的 MCP 凭据。
+- `bootstrap.js` 新增 `--register-mcp`（默认仍不动别人配置，只提示命令）。
+- 装配器自测 22 → 35 例（备份 / 幂等 / 冲突 / 坏文件 / 回滚 / TOML 追加 / env 模式 / 输出不漏 key）。
+- README 简介重写：把"非电气约束""可执行判据"这类词换成"装得下、插得进、盖得上"，
+  中英同步。
+
 ## 0.4.2 — 2026-12-08
 
 改名为 `easyeda-agent-wishpcb`，迁到同名新仓库。

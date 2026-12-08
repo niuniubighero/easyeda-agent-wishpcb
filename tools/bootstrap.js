@@ -14,6 +14,7 @@
  *   node tools/bootstrap.js --force       覆盖已装的本套件（官方 skill 仍默认不动）
  *   node tools/bootstrap.js --lcsc-key <key>  顺带装立创商城 skill 并写入凭据
  *   node tools/bootstrap.js --no-lcsc     不装立创商城 skill
+ *   node tools/bootstrap.js --register-mcp 顺带把立创 MCP 注册进各家客户端配置（会改别人文件，先备份）
  *
  * 设计原则：
  * - EDA Pro 探测一律调 easyeda-cli 官方探测器，不自己实现第二套路径猜测。
@@ -38,6 +39,7 @@ const FORCE = args.includes('--force');
 const NO_OFFICIAL = args.includes('--no-official');
 const NO_TESTS = args.includes('--no-tests');
 const NO_LCSC = args.includes('--no-lcsc');
+const REGISTER_MCP = args.includes('--register-mcp');
 const LIST_ONLY = args.includes('--list-targets');
 const L = require('./lcsc');
 
@@ -525,7 +527,7 @@ if (ins.code !== 0) {
 
 // ───────────────────────── 7. 立创商城 skill
 log('\n7. 立创商城 skill（lcsc-agent）');
-const lcscReport = { ok: null, version: null, key: null, verify: null, error: null };
+const lcscReport = { ok: null, version: null, key: null, verify: null, mcp: null, error: null };
 
 if (NO_LCSC) {
   log('  · 已指定 --no-lcsc，跳过');
@@ -545,6 +547,8 @@ if (NO_LCSC) {
     else if (hasKeySource && projScope) log('  ~ 项目级：只装 skill，不写凭据（工程会被提交 / 分享）');
     else log('  ~ 没给 API Key：只装 skill，凭据留空');
     log('  ~ 给了 Key 就跑一次 tools/list 自检');
+    if (REGISTER_MCP) log('  ~ 已指定 --register-mcp：把 lcsc MCP 条目写进已存在的客户端配置（先备份、写后校验）');
+    else log('  ~ MCP 注册默认不做；要一起做加 --register-mcp，或事后跑 node tools/lcsc.js mcp-register');
   } else {
     // 下载与自检都放子进程：bootstrap 是同步脚本，且这样 key 只经环境变量传递。
     const cli = [path.join(__dirname, 'lcsc.js'), 'install'];
@@ -601,8 +605,30 @@ if (NO_LCSC) {
       }
     }
 
-    log('  · MCP 注册要改各家客户端自己的配置文件，本脚本不代改（格式与作用域各不相同）：');
-    log('    查看可直接粘贴的片段：node tools/lcsc.js snippets');
+    if (REGISTER_MCP) {
+      const r = run(process.execPath, [
+        path.join(__dirname, 'lcsc.js'), 'mcp-register', '--roots', primary.target.dir, '--json',
+      ], { timeout: 60000 });
+      let out = null;
+      const b = r.out.indexOf('{');
+      if (b >= 0) { try { out = JSON.parse(r.out.slice(b)); } catch (e) { /* 按失败处理 */ } }
+      lcscReport.mcp = out || { ok: false, error: '无返回' };
+      if (!out) {
+        bad('MCP 注册未返回结果：' + (r.out.trim().split('\n').pop() || '未知原因'));
+      } else {
+        for (const row of out.rows) {
+          const badRow = row.status === 'failed' || row.status === 'invalid' || row.status === 'unreadable';
+          log(`  ${row.applied ? '✓' : badRow ? '✗' : '·'} MCP → ${row.name}：${row.error || row.detail || row.status}`);
+          if (row.backup) log(`      备份：${row.backup}${row.rolledBack ? '（已自动回滚）' : ''}`);
+        }
+        if (!out.ok) bad('有客户端的 MCP 条目未写入，见上');
+      }
+    } else {
+      log('  · MCP 注册要改各家客户端自己的配置文件，默认不代改：');
+      log('    先看现状：node tools/lcsc.js mcp-list');
+      log('    确认后写入：node tools/lcsc.js mcp-register --roots <skills根>   （先备份、失败回滚）');
+      log('    或装配时顺带做：node tools/bootstrap.js --register-mcp');
+    }
   }
 }
 

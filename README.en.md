@@ -2,19 +2,22 @@
 
 [中文](README.md) · **English**
 
-**Turn PCB non-electrical constraints into gates an AI agent cannot walk around.**
+**Make an AI treat "does it fit, does it plug in, does the lid close" as hard requirements too.**
 
-Electrical correctness has ERC / DRC behind it. Non-electrical constraints — dimensions, height limits,
-component-side restrictions, connector mating envelopes, board-edge overhangs — have nothing.
-They typically surface at layout time, and the price is a full board respin. This skill stack moves
-them upstream into executable criteria: requirements get forced out first, dimensions get frozen,
-mechanical interference is decided by a script, and the delivery is re-checked by a reviewer with
-no inherited context.
+ERC and DRC catch electrical mistakes. They don't catch the other half of what makes a board buildable:
+a button too small for a fingertip, a USB port with no room for the cable, a card socket fighting another
+part for the same square centimetre, an enclosure that won't close. Those usually surface only after layout
+is done — and by then the fix is a full board respin.
+
+This kit catches them earlier: it pins the requirements down first, freezes the dimensions of the critical
+parts, has scripts check for interference rule by rule, and finally hands the result to a reviewer that
+knows nothing about the earlier conversation. It only looks at what you deliver, so it can't talk itself
+into agreeing with you.
 
 Four skills, six stages, one command to install into any agent that reads `SKILL.md`.
-The current implementation targets EasyEDA Pro.
+The current implementation targets EasyEDA Pro / JLC EDA.
 
-> The `wish` in the name is the entry point: you only have to say what you want.
+> The `wish` in the name is the entry point: you say what kind of board you want.
 > The `gate` is the guarantee: anything vague, unmeasured, or that physically won't fit does not get through.
 
 <img src="docs/pipeline.en.svg" alt="Six-stage pipeline: S1 requirements → S2 component freeze → S3 schematic and layout → S4 mechanical gate → S5 delivery review → S6 paper fit and fabrication" width="100%">
@@ -97,7 +100,7 @@ node tools/bootstrap.js --dry-run                # say what it would do
 | Detect | Installed agents and their directories, Node ≥ 18, git, platform | Zero detected → error plus the candidate list; never guesses a path |
 | Client | Runs the official `easyeda-cli` detector, requires EDA Pro ≥ `4.1.70` | Tells you to install the client; **never downloads it for you** |
 | Official skills | `git clone` into the primary target, then copy to the rest | Retries 3× on transient network; switches TLS backend to openssl |
-| This stack | Installs 4 skills, runs 110 domain cases + 22 assembler cases | Red if any test fails; a partial pass is not "installed" |
+| This stack | Installs 4 skills, runs 110 domain cases + 35 assembler cases | Red if any test fails; a partial pass is not "installed" |
 | LCSC skill | Downloads the official zip → unpacks into every target → writes credentials → `tools/list` self-check | Prints manual steps and goes red (S2 then has no real prices) |
 
 Only this stack, leaving official skills alone: `node tools/install.js [--check | --force | --target …]`
@@ -192,6 +195,39 @@ bearer_token_env_var = "LCSC_API_KEY"
 Any MCP client works: streamable-http plus `Authorization: Bearer`. No private protocol.
 </details>
 
+**Rather not copy-paste? Let it write the client config for you**
+
+```bash
+node tools/lcsc.js mcp-list                 # read-only: who already has lcsc registered (never prints the key)
+node tools/lcsc.js mcp-register --dry-run   # says what it would do, writes nothing
+node tools/lcsc.js mcp-register             # for real: backup first, verify after, roll back on failure
+node tools/lcsc.js mcp-register --key-mode env   # key never lands in the config, only an env reference
+node tools/bootstrap.js --register-mcp      # do it as part of assembly
+```
+
+Editing someone else's config file can break their setup, so the rules are hard-coded in
+`tools/mcp-register.js`:
+
+| Rule | Behaviour |
+|---|---|
+| Only touch files that already exist | No config file, no write — creating one for a client that was never initialised just leaves junk |
+| Back up first | `<config>.bak-<timestamp>`, path printed; undo = copy it back |
+| Verify after writing, roll back on failure | Re-parses what it wrote; on failure restores the backup and reports it |
+| Idempotent | Equivalent entry already there → not a single byte changes, not even a backup |
+| Never overwrite your entry | Existing `lcsc` with different content → conflict reported and skipped; `--force` to override |
+| No credential leaks | Neither terminal output nor `--json` contains the key, and neither echoes **other** servers' credentials |
+| TOML is append-only | For Codex's `config.toml` it appends one table header and verifies the original bytes are untouched — no parse-and-rewrite |
+| Unverified formats are left alone | Gemini CLI / Windsurf configs are skipped unless you pass `--include-unverified` |
+
+Key sources are the same as for price fetching: `LCSC_API_KEY` → `LCSC_KEY_FILE` →
+`--roots <skills root with lcsc-agent installed>`. To **keep the key off disk** use `--key-mode env`:
+Cursor gets `${env:LCSC_API_KEY}`, Codex gets `bearer_token_env_var`, and the key never enters the file.
+Clients whose env syntax has not been verified are skipped outright — it will **not** silently fall back
+to writing the key. Use `--placeholder` if you just want the slot reserved.
+
+A newly added MCP usually needs manual trust or a restart in the client (in WorkBuddy: click "Trust"
+in the custom connectors entry).
+
 **Two ways to fetch prices from a script**
 
 ```bash
@@ -277,6 +313,7 @@ easyeda-agent-wishpcb/
 ├── pcb-flow/               orchestration · flow.js (F001–F016) + unified test entry tests/all.js
 ├── tools/                  targets.js detection · install.js this stack
 │                           bootstrap.js assembler · lcsc.js LCSC install/self-check · zip.js unpacker
+│                           mcp-register.js writes the LCSC MCP into client configs (backup / verify / rollback)
 ├── docs/                   pipeline.en.svg (this file) · pipeline.svg (中文) · skill-stack.html
 ├── examples/               one-shot-prompt.md: assemble → wish for a board → when stuck
 └── 参考/                    early research notes (cli vs kicad mcp, lcsc sourcing)
@@ -285,8 +322,9 @@ easyeda-agent-wishpcb/
 Regression:
 
 ```bash
-node pcb-flow/tests/all.js        # all 110 cases, ~12 s
+node pcb-flow/tests/all.js        # all 110 cases, ~20 s
 node pcb-flow/tests/all.js mech   # one suite: req | mech | review | flow
+node tools/tests/run.js            # 35 assembler cases (incl. MCP registration backup / rollback)
 ```
 
 Everything runs on synthetic fixtures in the system temp directory, cleaned up afterwards, and **never

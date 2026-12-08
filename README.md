@@ -2,15 +2,18 @@
 
 **中文** · [English](README.en.md)
 
-**把 PCB 的非电气约束，变成 AI Agent 绕不过去的门禁。**
+**让 AI 画板子时，把「装得下、插得进、盖得上」也当成硬指标。**
 
-电气正确性有 ERC / DRC 兜着，非电气约束——尺寸、限高、双面、插拔包络、沉板唇口——没人兜。
-它们通常到布局阶段才暴露，代价是整板重画。这套 skill 把它们前置成可执行判据：
-需求先被逼出来，尺寸先被冻结，机械干涉由脚本判定，交付前由一个没有上下文继承的评审者复核。
+电路画得对不对，有 ERC 和 DRC 管着。可一块板子最后能不能真的做出来，还有一半问题它们看不见：
+按键够不够手指按、USB 口插不插得进线、卡座和别的件抢不抢地方、外壳扣不扣得上。
+这些坑通常要等布局画完才暴露，而到那时候，往往只能整块板重画。
+
+这套 skill 把它们提前拦在前面：先把需求问清楚，把关键器件的尺寸定死，再用脚本一条条查有没有干涉，
+最后交给一个「不知道前面聊过什么」的评审者，只凭交付物从头复核一遍 —— 它不替你圆场，只认结果。
 
 四个 skill，六个阶段，一条命令装到任何读 `SKILL.md` 的 Agent。当前实现针对 EasyEDA Pro / 嘉立创 EDA。
 
-> 名字里的 `wish` 是入口：你只要说清想要什么。`gate` 是保障：说得含糊、量不出来、装不进去的，脚本不放行。
+> 名字里的 `wish` 是入口：你只要说清想要一块什么样的板。`gate` 是保障：说不清的、量不出来的、装不进去的，脚本一律不放行。
 
 <img src="docs/pipeline.svg" alt="六阶段流水线：S1 需求采集 → S2 选型冻结 → S3 原理图与布局 → S4 机械门禁 → S5 交付评审 → S6 纸样与打样" width="100%">
 
@@ -86,7 +89,7 @@ node tools/bootstrap.js --dry-run                # 说出会做什么，不落�
 | 探测 | 本机 Agent 与目标目录、Node ≥ 18、git、平台 | 一个都没探测到就报错并列出候选，不猜路径 |
 | 客户端 | 调 `easyeda-cli` 官方探测器定位 EDA Pro，校验 ≥ `4.1.70` | 报「装客户端」，**绝不代你下载安装** |
 | 官方 skill | 先 clone 进主目标，再复制到其余目标 | 网络瞬断退避重试 3 次；TLS 报错换 openssl 后端重试 |
-| 本套件 | 装 4 个 skill，跑 110 个领域用例 + 22 个装配器用例 | 测试没全绿就报红，不当作装好 |
+| 本套件 | 装 4 个 skill，跑 110 个领域用例 + 35 个装配器用例 | 测试没全绿就报红，不当作装好 |
 | 立创 skill | 下官方 zip → 解压到每个目标 → 写凭据 → `tools/list` 自检 | 下载失败给手动步骤，并报红（S2 拿不到真实价格） |
 
 只装本套件、不动官方 skill：`node tools/install.js [--check | --force | --target …]`
@@ -174,6 +177,36 @@ bearer_token_env_var = "LCSC_API_KEY"
 任何 MCP 客户端都是 streamable-http + `Authorization: Bearer`，没有私有协议。
 </details>
 
+**不想手抄？让它写进客户端配置**
+
+```bash
+node tools/lcsc.js mcp-list                 # 只读盘点：谁已经注册了 lcsc（不打印 key）
+node tools/lcsc.js mcp-register --dry-run   # 只说要做什么，不落盘
+node tools/lcsc.js mcp-register             # 真写：先备份、写后校验、失败回滚
+node tools/lcsc.js mcp-register --key-mode env   # key 不进配置文件，只写环境变量引用
+node tools/bootstrap.js --register-mcp      # 装配时顺带做
+```
+
+改别人的配置文件是能弄坏别人环境的操作，所以规矩写死在 `tools/mcp-register.js` 里：
+
+| 规矩 | 行为 |
+|---|---|
+| 只改已存在的文件 | 没有配置文件就不代建 —— 某个客户端还没初始化过，替它建一个只会留下垃圾 |
+| 先备份 | `<配置文件>.bak-<时间戳>`，路径会打印出来；撤销就是复制回去 |
+| 写后校验、失败回滚 | 写完重新解析验证，不过就用备份还原，并如实报失败 |
+| 幂等 | 已有一致条目 → 一个字节都不动，连备份都不产生 |
+| 不覆盖你的条目 | 已有 `lcsc` 但内容不同 → 报冲突并跳过，`--force` 才覆盖 |
+| 不漏凭据 | 终端输出与 `--json` 里不出现 key，也不回显你配置里**别人**的凭据 |
+| TOML 只追加 | Codex 的 `config.toml` 只在末尾追加表头并校验原内容逐字节未变，不解析重写 |
+| 未核对的不碰 | Gemini CLI / Windsurf 的配置格式没核对过，默认跳过，`--include-unverified` 才处理 |
+
+key 从哪来与取价一致：`LCSC_API_KEY` → `LCSC_KEY_FILE` → `--roots <已装 lcsc-agent 的 skills 根>`。
+**不想让 key 落盘**就用 `--key-mode env`：Cursor 写 `${env:LCSC_API_KEY}`、Codex 写 `bearer_token_env_var`，
+key 一个字节都不进配置文件；写法没核对过的客户端会直接跳过，**不会悄悄退化成把 key 写进去**。
+只想先留个位置就用 `--placeholder`，配置里写占位符你自己填。
+
+新加的 MCP 在客户端里通常要手动信任或重启才生效（WorkBuddy 里是自定义连接器那一栏点「信任」）。
+
 **脚本取价两条路**
 
 ```bash
@@ -254,6 +287,7 @@ easyeda-agent-wishpcb/
 ├── pcb-flow/               编排 · flow.js（F001–F016）+ 统一测试入口 tests/all.js
 ├── tools/                  targets.js 目标探测 · install.js 装本套件
 │                           bootstrap.js 一格装配 · lcsc.js 立创 skill 安装与自检 · zip.js 解压
+│                           mcp-register.js 把立创 MCP 写进客户端配置（备份 / 校验 / 回滚）
 ├── docs/                   pipeline.svg 流水线图（中文）· pipeline.en.svg · skill-stack.html 能力总览页
 ├── examples/               one-shot-prompt.md：装配 → 许愿一块板 → 卡住了怎么办
 └── 参考/                    早期调研资料（cli vs kicad mcp、lcsc 选型）
@@ -262,8 +296,9 @@ easyeda-agent-wishpcb/
 回归测试：
 
 ```bash
-node pcb-flow/tests/all.js        # 全部 110 用例，约 12s
+node pcb-flow/tests/all.js        # 全部 110 用例，约 20s
 node pcb-flow/tests/all.js mech   # 只跑一套：req | mech | review | flow
+node tools/tests/run.js            # 装配器自测 35 例（含 MCP 注册的备份 / 回滚）
 ```
 
 全部用合成 fixture 写在系统临时目录，跑完清理，**绝不读写真实工程**。失败非零退出。

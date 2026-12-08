@@ -10,8 +10,9 @@
  * 三件事分得很清：
  * - 技能包是纯指令文档，装到 skills 根就能被任何读 SKILL.md 的 Agent 加载
  * - 凭据落本地文件，不放环境变量也不放 URL（官方 1.4 规范）
- * - MCP 注册要改的是**各家客户端自己的配置文件**，格式与作用域各不相同，
- *   自动改别人的配置文件风险大于收益，所以只输出可直接粘贴的片段
+ * - MCP 注册要改的是**各家客户端自己的配置文件**，格式与作用域各不相同。
+ *   默认不代改，只输出可粘贴的片段；显式跑 `lcsc.js mcp-register` 才动手，
+ *   且只改"文件已存在 + 格式已核对"的客户端，先备份、写后校验、失败回滚。
  */
 
 const fs = require('fs');
@@ -19,6 +20,7 @@ const path = require('path');
 const http = require('http');
 const https = require('https');
 const { unzip, safeJoin } = require('./zip');
+const M = require('./mcp-register');
 
 const MCP_ENDPOINT = process.env.LCSC_MCP_ENDPOINT || 'https://agent.szlcsc.com/mcp';
 const PACKAGE_URL = process.env.LCSC_PACKAGE_URL || 'https://agent.szlcsc.com/skills/lcsc-agent.zip';
@@ -332,9 +334,92 @@ async function main(argv) {
     return 0;
   }
 
+  if (cmd === 'mcp-list') {
+    const rows = M.inspect({ endpoint: MCP_ENDPOINT });
+    if (json) {
+      process.stdout.write(JSON.stringify({ ok: true, rows }));
+      return 0;
+    }
+    console.log('立创 MCP（' + MCP_ENDPOINT + '）在各客户端的注册情况：\n');
+    for (const r of rows) {
+      const mark = r.registered ? '✓' : '·';
+      const ver = r.verified ? '' : '  [格式未核对]';
+      console.log(`  ${mark} ${r.name}${ver}\n      ${r.file}\n      ${r.detail}`);
+    }
+    return 0;
+  }
+
+  if (cmd === 'mcp-register') {
+    const roots = takeFlag(argv, '--roots');
+    const dryRun = argv.includes('--dry-run');
+    const force = argv.includes('--force');
+    const placeholder = argv.includes('--placeholder');
+    const includeUnverified = argv.includes('--include-unverified');
+    const only = takeFlag(argv, '--client').flatMap((v) => v.split(',').map((x) => x.trim()).filter(Boolean));
+    const modeArg = takeFlag(argv, '--key-mode')[0] || 'literal';
+    if (modeArg !== 'literal' && modeArg !== 'env') {
+      console.error('--key-mode 只能是 literal（默认，key 写进配置）或 env（引用 LCSC_API_KEY，key 不落盘）');
+      return 2;
+    }
+    const keyMode = modeArg;
+
+    // 凭据只有三个显式来源：环境变量 → LCSC_KEY_FILE → 已装 skill 的凭据文件。不扫描目录。
+    let key = String(process.env.LCSC_API_KEY || '').trim();
+    if (!key && process.env.LCSC_KEY_FILE) {
+      try { key = fs.readFileSync(process.env.LCSC_KEY_FILE, 'utf8').trim(); } catch (e) { key = ''; }
+    }
+    if (!key && roots[0]) key = readKey(path.join(roots[0], SKILL_DIR)) || '';
+    key = key.replace(/^Bearer\s+/i, '');
+
+    const unknown = only.filter((id) => !M.CLIENTS.some((c) => c.id === id));
+    if (unknown.length) {
+      console.error('未知客户端：' + unknown.join(', ') + '。可用：' + M.CLIENTS.map((c) => c.id).join(' '));
+      return 2;
+    }
+    if (!key && !placeholder && keyMode !== 'env') {
+      console.error('没有 key。给 key：环境变量 LCSC_API_KEY / LCSC_KEY_FILE / --roots <已装 lcsc-agent 的 skills 根>');
+      console.error('不想落真凭据：加 --placeholder（写占位符）或 --key-mode env（引用 LCSC_API_KEY，key 不进配置文件）');
+      return 2;
+    }
+
+    const actions = M.plan({
+      endpoint: MCP_ENDPOINT, key: key || null, placeholder, keyMode, force, includeUnverified, only,
+    });
+    const results = actions.map((a) => M.applyOne(a, { dryRun }));
+    const out = {
+      ok: results.every((r) => r.status !== 'failed'),
+      dryRun,
+      rows: results.map((r) => M.publicView(r)),
+    };
+
+    if (json) {
+      process.stdout.write(JSON.stringify(out));
+      return out.ok ? 0 : 1;
+    }
+    console.log((dryRun ? '【演练】不写盘。' : '注册立创 MCP：') + MCP_ENDPOINT + '\n');
+    for (const r of out.rows) {
+      const mark = r.applied ? '✓' : (r.status === 'failed' || r.status === 'invalid' || r.status === 'unreadable') ? '✗' : '·';
+      const text = r.error || r.detail || M.STATUS_TEXT[r.status] || r.status;
+      console.log(`  ${mark} ${r.name}${r.verified ? '' : '  [格式未核对]'}\n      ${r.file}\n      ${text}`);
+      if (r.backup) console.log('      备份：' + r.backup + (r.rolledBack ? '（已自动回滚）' : ''));
+    }
+    const changed = out.rows.filter((r) => r.applied).length;
+    console.log(`\n${dryRun ? '演练结束' : '已写入 ' + changed + ' 处'}。`);
+    if (!dryRun && changed) {
+      if (keyMode === 'env') console.log('  · 配置文件里只有环境变量引用，key 没有落盘；客户端启动时环境里要有 LCSC_API_KEY');
+      else console.log('  · key 现在落在上面这些配置文件里（各家客户端的 MCP 配置通常不会进 git，但会被同步盘带上）');
+      console.log('  · 备份在同目录 *.bak-<时间戳>，要撤销就复制回去');
+      console.log('  · 客户端里新加的 MCP 通常要手动信任 / 重启才生效');
+    }
+    return out.ok ? 0 : 1;
+  }
+
   console.error('用法：lcsc.js install --roots <skills根>... [--no-key] [--json]');
   console.error('      lcsc.js verify --roots <skills根> [--json]');
   console.error('      lcsc.js snippets');
+  console.error('      lcsc.js mcp-list [--json]');
+  console.error('      lcsc.js mcp-register [--roots <skills根>] [--dry-run] [--force] [--placeholder]');
+  console.error('                              [--key-mode literal|env] [--include-unverified] [--client a,b] [--json]');
   return 2;
 }
 

@@ -346,5 +346,219 @@ s.test('lcsc：凭据写入后能读回同一份值（值为假数据，仅验�
   } finally { H.rmrf(root); }
 });
 
+// ---------------------------------------------------------------- MCP 注册
+const M = require('../mcp-register');
+const LCSC_CLI = path.join(ROOT, 'tools', 'lcsc.js');
+
+/** 造个只含指定客户端配置文件的假 HOME。 */
+function fakeMcpHome(files) {
+  const d = H.mkTmp('mcphome');
+  for (const [rel, body] of Object.entries(files)) {
+    const f = path.join(d, ...rel.split('/'));
+    fs.mkdirSync(path.dirname(f), { recursive: true });
+    fs.writeFileSync(f, body);
+  }
+  return d;
+}
+
+const hasLcsc = (f) => /"lcsc"\s*:/.test(fs.readFileSync(f, 'utf8'));
+
+s.test('mcp-register：配置文件不存在就不代建', () => {
+  const home = fakeMcpHome({});
+  try {
+    const acts = M.plan({ home, key: 'dummy' });
+    const cur = acts.find((a) => a.id === 'cursor');
+    H.eq(cur.status, 'absent-file', '没有 mcp.json 必须报 absent-file');
+    M.applyOne(cur, {});
+    H.eq(fs.existsSync(path.join(home, '.cursor', 'mcp.json')), false, '绝不能替用户创建配置文件');
+  } finally { H.rmrf(home); }
+});
+
+s.test('mcp-register：写入条目 + 留备份 + 不动别人的键', () => {
+  const home = fakeMcpHome({
+    '.cursor/mcp.json': JSON.stringify({ mcpServers: { other: { url: 'https://x' } }, theme: 'dark' }, null, 2),
+  });
+  try {
+    const file = path.join(home, '.cursor', 'mcp.json');
+    const a = M.plan({ home, key: 'dummy-key' }).find((x) => x.id === 'cursor');
+    H.eq(a.status, 'add', '没有 lcsc 时应打算新增');
+    const r = M.applyOne(a, {});
+    H.eq(r.applied, true, '应写入');
+    H.ok(r.backup && fs.existsSync(r.backup), '必须留下备份文件');
+    const d = JSON.parse(fs.readFileSync(file, 'utf8'));
+    H.eq(d.mcpServers.lcsc.url, M.DEFAULT_ENDPOINT, 'url 应写对');
+    H.eq(d.mcpServers.lcsc.headers.Authorization, 'Bearer dummy-key', '应带上鉴权头');
+    H.eq(d.mcpServers.other.url, 'https://x', '别人的 MCP 条目不许丢');
+    H.eq(d.theme, 'dark', '别人的其它顶层键不许丢');
+  } finally { H.rmrf(home); }
+});
+
+s.test('mcp-register：幂等 —— 已有一致条目时不写盘、不产生备份', () => {
+  const body = JSON.stringify({ mcpServers: { lcsc: M.serverEntry(M.DEFAULT_ENDPOINT, 'dummy-key') } }, null, 2);
+  const home = fakeMcpHome({ '.cursor/mcp.json': body });
+  try {
+    const a = M.plan({ home, key: 'dummy-key' }).find((x) => x.id === 'cursor');
+    H.eq(a.status, 'unchanged', '等价条目应判为 unchanged');
+    const r = M.applyOne(a, {});
+    H.eq(r.applied, false, 'unchanged 不许写盘');
+    H.eq(r.backup, undefined, '没改就不该产生备份');
+    H.eq(fs.readFileSync(path.join(home, '.cursor', 'mcp.json'), 'utf8'), body, '文件应逐字节不变');
+  } finally { H.rmrf(home); }
+});
+
+s.test('mcp-register：已有不同的 lcsc 条目默认不覆盖，--force 才覆盖', () => {
+  const home = fakeMcpHome({
+    '.cursor/mcp.json': JSON.stringify({ mcpServers: { lcsc: { url: 'https://mine.example/mcp' } } }, null, 2),
+  });
+  try {
+    const file = path.join(home, '.cursor', 'mcp.json');
+    let a = M.plan({ home, key: 'dummy-key' }).find((x) => x.id === 'cursor');
+    H.eq(a.status, 'conflict', '内容不同必须报冲突');
+    H.eq(M.applyOne(a, {}).applied, false, '默认不许覆盖用户自己的条目');
+    H.ok(/https:\/\/mine\.example/.test(fs.readFileSync(file, 'utf8')), '原条目应原样保留');
+
+    a = M.plan({ home, key: 'dummy-key', force: true }).find((x) => x.id === 'cursor');
+    H.eq(a.status, 'update', '--force 才允许覆盖');
+    H.eq(M.applyOne(a, {}).applied, true, '--force 应写入');
+    H.eq(JSON.parse(fs.readFileSync(file, 'utf8')).mcpServers.lcsc.url, M.DEFAULT_ENDPOINT, '应换成新地址');
+  } finally { H.rmrf(home); }
+});
+
+s.test('mcp-register：坏 JSON 不动原文件、不留备份', () => {
+  const bad = '{ "mcpServers": { , }';   // 故意坏掉
+  const home = fakeMcpHome({ '.cursor/mcp.json': bad });
+  try {
+    const a = M.plan({ home, key: 'dummy-key' }).find((x) => x.id === 'cursor');
+    H.eq(a.status, 'invalid', '解析失败必须报 invalid');
+    H.eq(M.applyOne(a, {}).applied, false, 'invalid 不许写盘');
+    H.eq(fs.readFileSync(path.join(home, '.cursor', 'mcp.json'), 'utf8'), bad, '原文件应逐字节不变');
+    H.eq(fs.readdirSync(path.join(home, '.cursor')).filter((f) => f.includes('.bak-')).length, 0, '不该留备份');
+  } finally { H.rmrf(home); }
+});
+
+s.test('mcp-register：写后校验不过 → 自动回滚到原内容', () => {
+  const orig = JSON.stringify({ mcpServers: {} }, null, 2);
+  const home = fakeMcpHome({ '.cursor/mcp.json': orig });
+  try {
+    const file = path.join(home, '.cursor', 'mcp.json');
+    const a = M.plan({ home, key: 'dummy-key' }).find((x) => x.id === 'cursor');
+    const r = M.applyOne(a, { validate: () => false });   // 模拟"写进去但校验不过"
+    H.eq(r.applied, false, '校验不过不能算成功');
+    H.eq(r.status, 'failed', '应报 failed');
+    H.eq(r.rolledBack, true, '应自动回滚');
+    H.eq(fs.readFileSync(file, 'utf8'), orig, '文件必须回到原内容');
+    H.ok(fs.existsSync(r.backup), '备份仍应保留，便于人工核对');
+  } finally { H.rmrf(home); }
+});
+
+s.test('mcp-register：TOML 只在末尾追加表头，原内容前缀逐字节不变', () => {
+  const orig = 'model = "gpt"\n\n[mcp_servers.other]\nurl = "https://x"\n';
+  const home = fakeMcpHome({ '.codex/config.toml': orig });
+  try {
+    const file = path.join(home, '.codex', 'config.toml');
+    const a = M.plan({ home, key: 'dummy-key' }).find((x) => x.id === 'codex');
+    H.eq(a.status, 'add', '没有 lcsc 段应打算追加');
+    const r = M.applyOne(a, {});
+    H.eq(r.applied, true, '应写入');
+    const now = fs.readFileSync(file, 'utf8');
+    H.ok(now.startsWith(orig), '原有内容必须完整保留在前面');
+    H.ok(/^\[mcp_servers\.lcsc\]$/m.test(now), '应出现 lcsc 表头');
+    H.ok(/http_headers = \{ Authorization = "Bearer dummy-key" \}/.test(now), '应带鉴权头');
+
+    const again = M.plan({ home, key: 'dummy-key' }).find((x) => x.id === 'codex');
+    H.eq(again.status, 'unchanged', '已有表头就不再追加（不解析 TOML，也不比对）');
+  } finally { H.rmrf(home); }
+});
+
+s.test('mcp-register：格式未核对的客户端默认不碰', () => {
+  const home = fakeMcpHome({ '.gemini/settings.json': JSON.stringify({ mcpServers: {} }, null, 2) });
+  try {
+    let a = M.plan({ home, key: 'dummy-key' }).find((x) => x.id === 'gemini');
+    H.eq(a.status, 'skipped-unverified', '未核对的默认跳过');
+    H.eq(M.applyOne(a, {}).applied, false, '不许写盘');
+
+    a = M.plan({ home, key: 'dummy-key', includeUnverified: true }).find((x) => x.id === 'gemini');
+    H.eq(a.status, 'add', '显式放开后才处理');
+  } finally { H.rmrf(home); }
+});
+
+s.test('mcp-register：--placeholder 时真 key 不落配置文件', () => {
+  const home = fakeMcpHome({ '.cursor/mcp.json': JSON.stringify({ mcpServers: {} }, null, 2) });
+  try {
+    const file = path.join(home, '.cursor', 'mcp.json');
+    const a = M.plan({ home, key: 'REAL-KEY-SHOULD-NOT-APPEAR', placeholder: true }).find((x) => x.id === 'cursor');
+    M.applyOne(a, {});
+    const txt = fs.readFileSync(file, 'utf8');
+    H.ok(!/REAL-KEY-SHOULD-NOT-APPEAR/.test(txt), '占位符模式下真 key 不许出现');
+    H.ok(/<你的 key>/.test(txt), '应写占位符，交给用户自己填');
+  } finally { H.rmrf(home); }
+});
+
+s.test('mcp-register：--key-mode env 时 key 不进配置文件（Cursor 引用环境变量）', () => {
+  const home = fakeMcpHome({ '.cursor/mcp.json': JSON.stringify({ mcpServers: {} }, null, 2) });
+  try {
+    const file = path.join(home, '.cursor', 'mcp.json');
+    const a = M.plan({ home, key: 'REAL-KEY-SHOULD-NOT-APPEAR', keyMode: 'env' }).find((x) => x.id === 'cursor');
+    H.eq(a.status, 'add', '支持 env 写法的客户端应正常新增');
+    M.applyOne(a, {});
+    const txt = fs.readFileSync(file, 'utf8');
+    H.ok(!/REAL-KEY-SHOULD-NOT-APPEAR/.test(txt), 'env 模式下真 key 不许落盘');
+    H.ok(/\$\{env:LCSC_API_KEY\}/.test(txt), '应写成环境变量引用');
+  } finally { H.rmrf(home); }
+});
+
+s.test('mcp-register：--key-mode env 遇到未核对写法的客户端 → 跳过，不悄悄退化成字面量', () => {
+  const home = fakeMcpHome({
+    '.workbuddy/mcp.json': JSON.stringify({ mcpServers: {} }, null, 2),
+    '.codex/config.toml': 'model = "gpt"\n',
+  });
+  try {
+    const wb = M.plan({ home, key: 'REAL-KEY-SHOULD-NOT-APPEAR', keyMode: 'env' }).find((x) => x.id === 'workbuddy');
+    H.eq(wb.status, 'skipped-noenv', '写法未核对的必须跳过');
+    H.eq(M.applyOne(wb, {}).applied, false, '不许写盘');
+    H.ok(!/REAL-KEY-SHOULD-NOT-APPEAR/.test(fs.readFileSync(path.join(home, '.workbuddy', 'mcp.json'), 'utf8')),
+      '绝不能因为用户要 env 就退化成把 key 写进去');
+
+    const cx = M.plan({ home, key: 'REAL-KEY-SHOULD-NOT-APPEAR', keyMode: 'env' }).find((x) => x.id === 'codex');
+    M.applyOne(cx, {});
+    const toml = fs.readFileSync(path.join(home, '.codex', 'config.toml'), 'utf8');
+    H.ok(/bearer_token_env_var = "LCSC_API_KEY"/.test(toml), 'Codex 应写成 bearer_token_env_var');
+    H.ok(!/REAL-KEY-SHOULD-NOT-APPEAR/.test(toml), 'TOML 里也不许出现真 key');
+  } finally { H.rmrf(home); }
+});
+
+s.test('mcp-register CLI：--json 输出不含 key，也不回显原文件内容', () => {
+  const home = fakeMcpHome({
+    '.cursor/mcp.json': JSON.stringify({ mcpServers: { other: { url: 'https://x', headers: { 'X-Token': 'OTHER-SECRET-xyz' } } } }, null, 2),
+  });
+  try {
+    const r = node(LCSC_CLI, ['mcp-register', '--dry-run', '--json'], {
+      HOME: home, USERPROFILE: home, LCSC_API_KEY: 'FAKE-KEY-abc123', LCSC_KEY_FILE: '',
+    });
+    H.eq(r.code, 0, `演练应退出 0，实际：${r.out.slice(-300)}`);
+    H.ok(!/FAKE-KEY-abc123/.test(r.out), '输出里不许出现 key');
+    H.ok(!/OTHER-SECRET-xyz/.test(r.out), '输出里不许回显别人 MCP 的凭据');
+    H.eq(hasLcsc(path.join(home, '.cursor', 'mcp.json')), false, '演练不许写入 lcsc 条目');
+  } finally { H.rmrf(home); }
+});
+
+s.test('mcp-register CLI：真写入后有备份；mcp-list 只读且不打印 key', () => {
+  const home = fakeMcpHome({ '.cursor/mcp.json': JSON.stringify({ mcpServers: {} }, null, 2) });
+  try {
+    const dir = path.join(home, '.cursor');
+    const r = node(LCSC_CLI, ['mcp-register', '--client', 'cursor', '--json'], {
+      HOME: home, USERPROFILE: home, LCSC_API_KEY: 'FAKE-KEY-abc123', LCSC_KEY_FILE: '',
+    });
+    H.eq(r.code, 0, `应退出 0，实际：${r.out.slice(-300)}`);
+    H.ok(hasLcsc(path.join(dir, 'mcp.json')), '应写入 lcsc 条目');
+    H.eq(fs.readdirSync(dir).filter((f) => /\.bak-\d{14}$/.test(f)).length, 1, '应正好留一个带时间戳的备份');
+
+    const l = node(LCSC_CLI, ['mcp-list', '--json'], { HOME: home, USERPROFILE: home, LCSC_KEY_FILE: '' });
+    H.eq(l.code, 0, 'mcp-list 应退出 0');
+    H.ok(!/FAKE-KEY-abc123/.test(l.out), '盘点输出不许带 key');
+    H.ok(/"registered":true/.test(l.out), '应报 cursor 已注册');
+  } finally { H.rmrf(home); }
+});
+
 module.exports = s;
 if (require.main === module) process.exit(s.runAll() ? 1 : 0);
