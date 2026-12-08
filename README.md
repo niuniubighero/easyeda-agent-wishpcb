@@ -74,9 +74,11 @@ S1 需求采集 ──► S2 选型冻结 ──► S3 原理图与布局 ──
 `raw.githubusercontent.com` 在国内偶发连不上（实测同一地址连续两次，一次失败一次成功）。抓不到就换 CDN：
 
 ```
-读 https://gcore.jsdelivr.net/gh/niuniubighero/pcb-agent-skill@main/AGENT.md，
+读 https://gcore.jsdelivr.net/gh/niuniubighero/pcb-agent-skill@v0.1.0/AGENT.md，
 按它说的把这套 PCB skill 装到你的 skills 目录并验证。
 ```
+
+**CDN 用 tag 不要用 `@main`**：jsdelivr 对分支引用有缓存滞后（实测推完仍返旧版，purge 刷不掉），tag 不可变所以没有这个问题。
 
 `AGENT.md` 是给 Agent 读的自包含入口：查依赖 → 安装 → 跑 105 用例验证 → 报结果，中途不会反问用户已经写明的事。
 
