@@ -10,7 +10,7 @@ description: >-
   pre-fabrication review, delivery check）时使用。本 skill 只读，不改任何设计文件，
   不布线、不铺铜、不重跑机械门禁 —— 改布局回 easyeda-eprj3，改约束回 pcb-requirements。
 metadata:
-  version: "0.3.2"
+  version: "0.3.3"
 ---
 
 # PCB 交付前独立评审

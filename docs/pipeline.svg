@@ -1,0 +1,113 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1240 348" width="1240" height="348" role="img" aria-label="PCB agent skill 六阶段流水线">
+  <defs>
+    <marker id="arw" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#4b5563"/>
+    </marker>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#0d1117"/>
+      <stop offset="1" stop-color="#0a0e14"/>
+    </linearGradient>
+  </defs>
+
+  <rect x="0" y="0" width="1240" height="348" rx="14" fill="url(#bg)" stroke="#21262d"/>
+
+  <!-- 图例 -->
+  <g font-family="-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="11" fill="#8b949e">
+    <rect x="32" y="24" width="12" height="12" rx="3" fill="#152033" stroke="#3b82f6"/>
+    <text x="51" y="34">脚本门禁</text>
+    <rect x="128" y="24" width="12" height="12" rx="3" fill="#12241f" stroke="#10b981"/>
+    <text x="147" y="34">官方 skill</text>
+    <rect x="228" y="24" width="12" height="12" rx="3" fill="#241d10" stroke="#f59e0b" stroke-dasharray="3 2"/>
+    <text x="247" y="34">人工签字</text>
+  </g>
+  <text x="1208" y="34" text-anchor="end" font-family="-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="11" fill="#484f58">任一 gate 非零退出 → 停在这一层</text>
+
+  <!-- 连接线 -->
+  <g stroke="#4b5563" stroke-width="1.4" marker-end="url(#arw)">
+    <line x1="208" y1="150" x2="228" y2="150"/>
+    <line x1="408" y1="150" x2="428" y2="150"/>
+    <line x1="608" y1="150" x2="628" y2="150"/>
+    <line x1="808" y1="150" x2="828" y2="150"/>
+    <line x1="1008" y1="150" x2="1028" y2="150"/>
+  </g>
+
+  <!-- S1 -->
+  <g>
+    <rect x="32" y="64" width="176" height="172" rx="10" fill="#152033" stroke="#3b82f6" stroke-opacity="0.85"/>
+    <text x="48" y="88" font-family="ui-monospace,Consolas,monospace" font-size="11" fill="#3b82f6">S1</text>
+    <text x="48" y="114" font-family="-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="15" font-weight="600" fill="#e6edf3">需求采集</text>
+    <text x="48" y="136" font-family="ui-monospace,Consolas,monospace" font-size="10.5" fill="#8b949e">req.js check</text>
+    <line x1="48" y1="150" x2="192" y2="150" stroke="#21262d"/>
+    <text x="48" y="170" font-family="-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="10.5" fill="#6e7681">非电气需求必填 8 项</text>
+    <text x="48" y="188" font-family="-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="10.5" fill="#6e7681">用户回「可以」才算过</text>
+    <text x="48" y="216" font-family="ui-monospace,Consolas,monospace" font-size="11" fill="#c9d1d9">req.json</text>
+  </g>
+
+  <!-- S2 -->
+  <g>
+    <rect x="232" y="64" width="176" height="172" rx="10" fill="#152033" stroke="#3b82f6" stroke-opacity="0.85"/>
+    <text x="248" y="88" font-family="ui-monospace,Consolas,monospace" font-size="11" fill="#3b82f6">S2</text>
+    <text x="248" y="114" font-family="-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="15" font-weight="600" fill="#e6edf3">选型冻结</text>
+    <text x="248" y="136" font-family="ui-monospace,Consolas,monospace" font-size="10.5" fill="#8b949e">select.js freeze</text>
+    <line x1="248" y1="150" x2="392" y2="150" stroke="#21262d"/>
+    <text x="248" y="170" font-family="-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="10.5" fill="#6e7681">尺寸只认图纸 / STEP</text>
+    <text x="248" y="188" font-family="-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="10.5" fill="#6e7681">frozen=true 才放行 S4</text>
+    <text x="248" y="216" font-family="ui-monospace,Consolas,monospace" font-size="11" fill="#c9d1d9">selection.lock.json</text>
+  </g>
+
+  <!-- S3 -->
+  <g>
+    <rect x="432" y="64" width="176" height="172" rx="10" fill="#12241f" stroke="#10b981" stroke-opacity="0.85"/>
+    <text x="448" y="88" font-family="ui-monospace,Consolas,monospace" font-size="11" fill="#10b981">S3</text>
+    <text x="448" y="114" font-family="-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="15" font-weight="600" fill="#e6edf3">原理图与布局</text>
+    <text x="448" y="136" font-family="ui-monospace,Consolas,monospace" font-size="10.5" fill="#8b949e">easyeda-eprj3</text>
+    <line x1="448" y1="150" x2="592" y2="150" stroke="#21262d"/>
+    <text x="448" y="170" font-family="-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="10.5" fill="#6e7681">画图、布线、ERC/DRC</text>
+    <text x="448" y="188" font-family="-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="10.5" fill="#6e7681">电气质量归官方门禁</text>
+    <text x="448" y="216" font-family="ui-monospace,Consolas,monospace" font-size="11" fill="#c9d1d9">design.json · *.epcb2</text>
+  </g>
+
+  <!-- S4 -->
+  <g>
+    <rect x="632" y="64" width="176" height="172" rx="10" fill="#152033" stroke="#3b82f6" stroke-opacity="0.85"/>
+    <text x="648" y="88" font-family="ui-monospace,Consolas,monospace" font-size="11" fill="#3b82f6">S4</text>
+    <text x="648" y="114" font-family="-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="15" font-weight="600" fill="#e6edf3">机械门禁</text>
+    <text x="648" y="136" font-family="ui-monospace,Consolas,monospace" font-size="10.5" fill="#8b949e">mech.js check</text>
+    <line x1="648" y1="150" x2="792" y2="150" stroke="#21262d"/>
+    <text x="648" y="170" font-family="-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="10.5" fill="#6e7681">限高 · 双面 · 插拔包络</text>
+    <text x="648" y="188" font-family="-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="10.5" fill="#6e7681">沉板唇口 · 板厚匹配</text>
+    <text x="648" y="216" font-family="ui-monospace,Consolas,monospace" font-size="11" fill="#c9d1d9">findings = 0</text>
+  </g>
+
+  <!-- S5 -->
+  <g>
+    <rect x="832" y="64" width="176" height="172" rx="10" fill="#152033" stroke="#3b82f6" stroke-opacity="0.85"/>
+    <text x="848" y="88" font-family="ui-monospace,Consolas,monospace" font-size="11" fill="#3b82f6">S5</text>
+    <text x="848" y="114" font-family="-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="15" font-weight="600" fill="#e6edf3">交付评审</text>
+    <text x="848" y="136" font-family="ui-monospace,Consolas,monospace" font-size="10.5" fill="#8b949e">review.js verify</text>
+    <line x1="848" y1="150" x2="992" y2="150" stroke="#21262d"/>
+    <text x="848" y="170" font-family="-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="10.5" fill="#6e7681">跨交付物一致性</text>
+    <text x="848" y="188" font-family="-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="10.5" fill="#6e7681">评审者无继承上下文</text>
+    <text x="848" y="216" font-family="ui-monospace,Consolas,monospace" font-size="11" fill="#c9d1d9">pkg.json · review.md</text>
+  </g>
+
+  <!-- S6 -->
+  <g>
+    <rect x="1032" y="64" width="176" height="172" rx="10" fill="#241d10" stroke="#f59e0b" stroke-dasharray="5 3"/>
+    <text x="1048" y="88" font-family="ui-monospace,Consolas,monospace" font-size="11" fill="#f59e0b">S6</text>
+    <text x="1048" y="114" font-family="-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="15" font-weight="600" fill="#e6edf3">纸样与打样</text>
+    <text x="1048" y="136" font-family="ui-monospace,Consolas,monospace" font-size="10.5" fill="#8b949e">人工</text>
+    <line x1="1048" y1="150" x2="1192" y2="150" stroke="#21262d"/>
+    <text x="1048" y="170" font-family="-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="10.5" fill="#6e7681">1:1 真打印 + 贴实物比划</text>
+    <text x="1048" y="188" font-family="-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="10.5" fill="#6e7681">本地无证据项逐项签字</text>
+    <text x="1048" y="216" font-family="ui-monospace,Consolas,monospace" font-size="11" fill="#c9d1d9">打样决定权在用户</text>
+  </g>
+
+  <!-- 底注 -->
+  <line x1="32" y1="266" x2="1208" y2="266" stroke="#21262d"/>
+  <g font-family="-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="11" fill="#6e7681">
+    <text x="32" y="292">门禁不联网：联网取数只在 <tspan font-family="ui-monospace,Consolas,monospace" fill="#8b949e">fetch-price.js</tspan>，否则「冻结」会退化成「冻结那一刻网络通不通」。</text>
+    <text x="32" y="314">尺寸不许猜：拿不到就标「未获取」，去要图纸或 STEP —— 猜出来的数字比空缺更危险。</text>
+    <text x="32" y="336">脚本结构上给不出「可以打样」（S6），也不替代 1:1 纸样 —— 那是唯一独立于执行者的验证。</text>
+  </g>
+</svg>
