@@ -14,11 +14,11 @@
 `raw.githubusercontent.com` 在国内偶发连不上（实测同一地址连续两次，一次 HTTP 000 一次 200）。抓取失败就换 CDN 镜像：
 
 ```
-读 https://gcore.jsdelivr.net/gh/niuniubighero/pcb-agent-skill@v0.2.0/AGENT.md，
+读 https://gcore.jsdelivr.net/gh/niuniubighero/pcb-agent-skill@v0.3.0/AGENT.md，
 按它说的把这套 PCB skill 装到你的 skills 目录并验证。
 ```
 
-**注意用 `@v0.2.0` 这个 tag，不要用 `@main`。** jsdelivr 对分支引用有缓存滞后——实测推完 `@main` 后仍返回旧版内容，手动 purge 也刷不掉。tag 不可变，无此问题。
+**注意用 `@v0.3.0` 这个 tag，不要用 `@main`。** jsdelivr 对分支引用有缓存滞后——实测推完 `@main` 后仍返回旧版内容，手动 purge 也刷不掉。tag 不可变，无此问题。
 
 ---
 
@@ -43,6 +43,8 @@ req.json    selection.lock   design.json      mech findings=0   review.md/pkg   
 
 **S3 由 `easyeda-eprj3` 负责，本仓库不含它，但强依赖它。**
 
+**本套件不绑任何宿主。** `SKILL.md` 是开放标准，装进各家 Agent 的 skills 根都能用；下面的装配脚本会先探测本机有哪些 Agent，再往它们的目录里写。
+
 ---
 
 ## 安装
@@ -66,41 +68,61 @@ cd pcb-agent-skill
 node tools/bootstrap.js
 ```
 
-它按顺序做完这四件事，**你不需要再去判断「用户还要不要另装别的东西」**：
+它按顺序做完这些事，**你不需要再去判断「用户还要不要另装别的东西」**：
 
-1. 查本机环境：Node ≥ 18、git、平台、`~/.workbuddy/skills`
-2. 调 `easyeda-cli` 自带的官方探测器，定位 EDA Pro 客户端并校验版本 ≥ `4.1.70`
-3. 缺哪个官方 skill 就 clone 哪个（`easyeda-cli`、`easyeda-eprj3` 必需；`easyeda-api-skill` 建议；
-   `easyeda-format-skill`、`easyeda-schematic-review` 可选）。已有的**一律不覆盖**
-4. 装本套件 4 个 skill，然后跑 105 个回归用例
+1. **探测本机 Agent**：15 个候选，看各自的配置根（`~/.claude`、`~/.cursor`、`~/.workbuddy` …）在不在。
+   在的就算目标；一个都没探测到会报错并列出候选，**这时不要瞎猜目录**，问用户用哪个
+2. 查本机环境：Node ≥ 18、git、平台
+3. 调 `easyeda-cli` 自带的官方探测器，定位 EDA Pro 客户端并校验版本 ≥ `4.1.70`
+4. 官方 skill 先 clone 进**主目标**（已装官方 skill 最多的那个），再复制到其余目标。
+   `easyeda-cli`、`easyeda-eprj3` 必需；`easyeda-api-skill` 建议；
+   `easyeda-format-skill`、`easyeda-schematic-review` 可选。已有的**一律不覆盖**
+5. 装本套件 4 个 skill 到**每一个**目标，然后跑 105 个领域用例 + 17 个装配器用例
 
 先看会做什么不落地：
 
 ```bash
-node tools/bootstrap.js --check     # 只检测报告
-node tools/bootstrap.js --dry-run   # 说出会做什么
+node tools/bootstrap.js --check          # 只检测报告
+node tools/bootstrap.js --list-targets   # 只看探测到哪些 Agent
+node tools/bootstrap.js --dry-run        # 说出会做什么
 ```
 
-**装配成功的样子**：最后一行是 `装配完成。可以开始用了：`，退出码 0。
+只装给某一个 Agent（用户明确说了只用一个时）：
+
+```bash
+node tools/bootstrap.js --target claude
+node tools/bootstrap.js --target claude,workbuddy
+PCB_SKILLS_DIR=/opt/skills node tools/bootstrap.js   # 指哪装哪，忽略探测结果
+```
+
+**装配成功的样子**：最后一行是 `装配完成（N 个目标：…）。可以开始用了：`，退出码 0。
 **装配失败的样子**：最后列出 `✗` 项，退出码 1。这时如实转述，不要粉饰。
 
 ### 第 2 步：处理它报出来的问题
 
 | bootstrap 报的 | 你要做的 |
 |---|---|
+| `没有探测到任何 Agent 的配置根` | **问用户用哪个 Agent**，然后用 `--target <id>` 重跑。`--list-targets` 里的 id 直接可用 |
 | `✗ 未找到 EDA Pro 客户端` | **告诉用户去装桌面客户端 v4.1.70+**（国际版 easyeda.com / 国内版 lceda.cn）。**绝不代下载、代安装** |
 | `✗ 版本 x.x.x 低于门槛 4.1.70` | 告诉用户要升级客户端，不要用老版本凑 |
 | `✗ easyeda-cli / easyeda-eprj3 clone 失败` | 网络问题。把脚本打印的手动命令给用户，或让他开代理后重跑 |
 | `! 同时装了国际版与国内版` | **问用户驱动哪一个**。两个版本不能混用会话 |
-| `! lcsc-mcp 只在会话层确认` | 告诉用户：它只服务 S2 选型，缺了流程能跑，但比价与参数表拿不到 |
+| `提示：以下目标缺官方 skill` | 那个目标的 `mech.js` 会报「几何解析不可用」。把主目标的 `easyeda-*` 整个拷过去 |
 
-若 `git` 都没装，脚本会打印 5 条 `git clone` 命令，交给用户手动执行。
+若 `git` 都没装，脚本会打印手动 `git clone` 命令，交给用户手动执行。
+
+**关于 `lcsc-mcp`（立创商城）**：它是可选依赖，**不绑任何宿主**。标准远程 MCP：
+`https://agent.szlcsc.com/mcp` + `Authorization: Bearer <LCSC_API_KEY>`，无 token 直接 `401 invalid_token`（实测）。
+Key 由用户在 https://www.szlcsc.com/lc_agent.html 用立创账号自己生成。
+缺了它流程能跑，只是 S2 选型拿不到实时价格与参数表——**不要因为没连上就说装失败了**。
 
 ### 第 3 步：验证（不要跳过）
 
 ```bash
-node ~/.workbuddy/skills/pcb-flow/tests/all.js
+node <skills 根>/pcb-flow/tests/all.js
 ```
+
+`<skills 根>` 用 bootstrap 报出来的实际目录，例如 `~/.claude/skills` 或 `~/.workbuddy/skills`。
 
 **期望：`合计：105 通过 / 0 失败`。**
 
@@ -114,11 +136,19 @@ bootstrap 报了失败而你在这里又跑一次仍失败，就是真没装好�
 
 ## 怎么用（后续会话参考）
 
+下文的 `$S` 是 skills 根，按实际安装位置填：
+
+```bash
+S=~/.workbuddy/skills     # WorkBuddy
+S=~/.claude/skills        # Claude Code / Cursor（Cursor 也读这个）
+S=~/.codex/skills         # Codex CLI
+```
+
 ### 判断当前工程卡在哪
 
 ```bash
-node ~/.workbuddy/skills/pcb-flow/scripts/flow.js status --project <工程> --deliver <交付包>
-node ~/.workbuddy/skills/pcb-flow/scripts/flow.js next   --project <工程>
+node $S/pcb-flow/scripts/flow.js status --project <工程> --deliver <交付包>
+node $S/pcb-flow/scripts/flow.js next   --project <工程>
 ```
 
 `status` 会报出 F001–F016（缺交接物、时序倒挂、跳阶段、脚本不可用）。**先跑它，再决定下一步。**
@@ -126,8 +156,6 @@ node ~/.workbuddy/skills/pcb-flow/scripts/flow.js next   --project <工程>
 ### 各层单独调用
 
 ```bash
-S=~/.workbuddy/skills
-
 # S1 需求采集（必填缺失 → exit 1 + 追问清单）
 node $S/pcb-requirements/scripts/req.js template --out req.json
 node $S/pcb-requirements/scripts/req.js check --req req.json
@@ -144,17 +172,29 @@ node $S/pcb-layout-rules/scripts/mech.js check --pcb <pcb.epcb2> --lock selectio
 node $S/pcb-design-review/scripts/review.js verify --project <工程> --deliver <交付包>
 ```
 
-### 价格取数（可选，需 `lcsc-mcp` 连接器）
+### 价格取数（可选，需立创商城 MCP）
 
-**只有 S2 选型用到 `lcsc-mcp`，其余三层零依赖。** 断掉它选型会变笨，流程不会垮。
+**只有 S2 选型用到它，其余三层零依赖。** 断掉它选型会变笨，流程不会垮。
 
 ```bash
-# 推荐：Agent 调 lcsc-mcp 拿原始返回，喂给脚本（零凭证）
+# 路线 A（零凭证，WorkBuddy 下只能走这条）：Agent 调 MCP 拿原始返回，喂给脚本
 node $S/pcb-requirements/scripts/fetch-price.js --lock selection.lock.json --from-json raw.json --ref J1
 
-# 联网直连（需 LCSC_API_KEY 环境变量）
-node $S/pcb-requirements/scripts/fetch-price.js --lock selection.lock.json --lcsc C2906290 --live
+# 路线 B（脚本自己走 MCP）：你手里有 API Key 时首选
+LCSC_API_KEY=xxx node $S/pcb-requirements/scripts/fetch-price.js --lock selection.lock.json --lcsc C2906290 --live
 ```
+
+MCP 端点对任何客户端都一样，没有私有协议：
+
+```
+url:    https://agent.szlcsc.com/mcp
+header: Authorization: Bearer <LCSC_API_KEY>
+```
+
+Claude Code：`claude mcp add --transport http lcsc https://agent.szlcsc.com/mcp --header "Authorization: Bearer $LCSC_API_KEY"`
+Cursor：`~/.cursor/mcp.json` 里加 `{"mcpServers":{"lcsc":{"url":"…","headers":{"Authorization":"Bearer ${env:LCSC_API_KEY}"}}}}`
+Codex：`~/.codex/config.toml` 里加 `[mcp_servers.lcsc]` + `url` + `bearer_token_env_var = "LCSC_API_KEY"`
+WorkBuddy：连接器市场搜「立创商城」，按提示粘 Key。
 
 ---
 
@@ -171,6 +211,8 @@ node $S/pcb-requirements/scripts/fetch-price.js --lock selection.lock.json --lcs
 8. **不许把单档价格说成阶梯，不许编库存数字。** 官方 MCP 已服务端裁剪。
 9. **不许代用户下载或安装 EDA Pro 客户端，也不许覆盖已装的官方 skill。** 版本不够就升级提示，
    装什么由用户决定；`bootstrap.js` 默认只补缺的、不覆盖已有。
+10. **不许往探测不到的目录里装。** 没有 `~/.kimi` 就别造一个 `~/.kimi/skills`。探测不到就问用户，
+    或用 `--target` 明确指定 —— 猜错目录的代价是用户以为装好了其实没生效。
 
 ---
 
@@ -188,11 +230,12 @@ node $S/pcb-requirements/scripts/fetch-price.js --lock selection.lock.json --lcs
 
 | 症状 | 原因 | 处置 |
 |---|---|---|
-| `mech.js` 报几何解析不可用 | 缺 `easyeda-eprj3` | 装它，或设 `EPRJ3_LIB` 指向它的 `scripts/lib` |
-| `req.js` 电气档缺失 | 缺 `easyeda-eprj3` 的 `intake.js` | 同上，或设 `EPRJ3_INTAKE` |
-| `flow.js` 报 F013 | 上游脚本不可用（**按未通过处理，不回退**） | 检查 skills 目录是否装全 |
+| `mech.js` 报几何解析不可用 | 该 skills 根下缺 `easyeda-eprj3` | 装它，或设 `EPRJ3_LIB` 指向它的 `scripts/lib` |
+| `req.js` 电气档缺失 | 同上，缺 `intake.js` | 同上，或设 `EPRJ3_INTAKE` |
+| `flow.js` 报 F013 | 上游脚本不可用（**按未通过处理，不回退**） | 检查该 skills 根下四个 skill 是否装全 |
+| 装完某个 Agent 里看不到 skill | 该 Agent 不读这个目录 | `node tools/install.js --list-targets` 看它的实际路径；Cursor 也读 `~/.claude/skills`，可只装那里 |
 | R008 报「design.json 是 1.016×0.762mm」 | 单位搞反 | `design.json` 的 `board` 单位是 **mil** |
-| `fetch-price --live` 报缺凭证 | 没设 `LCSC_API_KEY` | 改用 `--from-json` 喂 MCP 原始返回 |
+| `fetch-price --live` 报缺凭证 | 没设 `LCSC_API_KEY` | 设它，或改用 `--from-json` 喂 MCP 原始返回 |
 | 选型结果混进 C99 编号 | 社区库伪编号，不能下单 | 本地过滤 `^C99` |
 | 搜「按键」结果质量差 | 查询词太泛 | 换「轻触开关 贴片」这类具体词 |
 

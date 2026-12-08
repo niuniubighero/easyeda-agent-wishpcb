@@ -10,7 +10,7 @@ description: >-
   pre-fabrication review, delivery check）时使用。本 skill 只读，不改任何设计文件，
   不布线、不铺铜、不重跑机械门禁 —— 改布局回 easyeda-eprj3，改约束回 pcb-requirements。
 metadata:
-  version: "0.2.0"
+  version: "0.3.0"
 ---
 
 # PCB 交付前独立评审
@@ -43,7 +43,8 @@ metadata:
 ## 用法
 
 ```bash
-S=~/.workbuddy/skills/pcb-design-review/scripts
+SKILLS=${SKILLS:-~/.workbuddy/skills}    # 换成你的 skills 根：~/.claude/skills / ~/.codex/skills 等
+S=$SKILLS/pcb-design-review/scripts
 
 node $S/review.js rules      # 16 条检查项清单
 node $S/review.js explain R007
@@ -86,8 +87,8 @@ node $S/review.js collect --project <工程目录> [--deliver <交付包目录>]
 上游两层必须已跑完：
 
 ```bash
-node ~/.workbuddy/skills/pcb-requirements/scripts/select.js freeze --lock selection.lock.json
-node ~/.workbuddy/skills/pcb-layout-rules/scripts/mech.js check --pcb <pcb> --lock selection.lock.json
+node $SKILLS/pcb-requirements/scripts/select.js freeze --lock selection.lock.json
+node $SKILLS/pcb-layout-rules/scripts/mech.js check --pcb <pcb> --lock selection.lock.json
 ```
 
 机械门禁 exit 1 时本 skill 会报 R015 —— **带错评审等于给错误背书**。
@@ -181,8 +182,8 @@ R012 阻断的意思不是"生成一个 SVG"，是**打印出来贴实物比划*
 ## 回归测试
 
 ```bash
-node ~/.workbuddy/skills/pcb-design-review/tests/run.js
-node ~/.workbuddy/skills/pcb-flow/tests/all.js review
+node $SKILLS/pcb-design-review/tests/run.js
+node $SKILLS/pcb-flow/tests/all.js review
 ```
 
 覆盖 R001–R016 的触发与不误报：位号/料号/贴装面/坐标漂移、整轴偏移识别、文档残留、尺寸口径、评审图标注（含位号白名单）、布线完成度、纸样、高度来源、机械门禁、交接工件。

@@ -8,7 +8,7 @@ description: >-
   "流程走到哪了""先跑哪个""check the PCB flow status, what stage are we at, what next"
   时使用。本 skill 只读，不改工程文件、不 freeze、不出结论说"可以打样"。
 metadata:
-  version: "0.2.0"
+  version: "0.3.0"
 ---
 
 # PCB 流程编排（薄层）
@@ -37,7 +37,8 @@ metadata:
 ## 用法
 
 ```bash
-S=~/.workbuddy/skills/pcb-flow/scripts
+SKILLS=${SKILLS:-~/.workbuddy/skills}    # 换成你的 skills 根：~/.claude/skills / ~/.codex/skills 等
+S=$SKILLS/pcb-flow/scripts
 
 node $S/flow.js stages
 node $S/flow.js rules
@@ -164,9 +165,9 @@ node $S/flow.js next   --project <工程目录> [--deliver <交付包目录>] [-
 ## 回归测试
 
 ```bash
-node ~/.workbuddy/skills/pcb-flow/tests/all.js          # 四个 skill 全跑（约 12s）
-node ~/.workbuddy/skills/pcb-flow/tests/all.js flow     # 只跑本层
-node ~/.workbuddy/skills/pcb-flow/tests/run.js          # 同上，直接跑本层套件
+node $SKILLS/pcb-flow/tests/all.js          # 四个 skill 全跑（约 12s）
+node $SKILLS/pcb-flow/tests/all.js flow     # 只跑本层
+node $SKILLS/pcb-flow/tests/run.js          # 同上，直接跑本层套件
 ```
 
 105 个用例，全部用合成 fixture 写在系统临时目录，跑完清理，**绝不读写真实工程**。

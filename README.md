@@ -62,9 +62,20 @@
 | 依赖 | 是否必需 | 用途 | 缺失后果 |
 |---|---|---|---|
 | `easyeda-eprj3` | **必需** | S3 原理图与布局；`mech.js` 与 `req.js` 直接 `require` 它的 `scripts/lib/drc.js`、`eprj3.js`、`intake.js` | 机械门禁与电气档复用失效 |
-| `lcsc-mcp`（立创商城连接器） | 可选 | **仅 S2 选型**：检索、比价、参数表、Datasheet 直链、替代料、交期 | 选型变笨（价格/参数/`smtLabel` 拿不到），流程不垮 |
+| `lcsc-mcp`（立创商城） | 可选 | **仅 S2 选型**：检索、比价、参数表、Datasheet 直链、替代料、交期 | 选型变笨（价格/参数/`smtLabel` 拿不到），流程不垮 |
 
-**`lcsc-mcp` 不是运行前提。** `pcb-layout-rules` / `pcb-design-review` / `pcb-flow` 的脚本里对它的引用是零
+**`lcsc-mcp` 不是运行前提，也不绑任何宿主。** 它是立创自己的远程 MCP：
+
+```
+https://agent.szlcsc.com/mcp     # streamable-http
+Authorization: Bearer <LCSC_API_KEY>
+```
+
+不带 token 直接 `401 invalid_token`（实测 2026-12-08）。Key 在 https://www.szlcsc.com/lc_agent.html
+用立创账号自己生成，**不经过 WorkBuddy**。WorkBuddy 只是把它包成了市场里的连接器、顺手替你存了 key。
+换句话说：Claude Code、Cursor、Codex、Cline 哪一个都能连，配置写法见下面「立创商城 MCP」。
+
+`pcb-layout-rules` / `pcb-design-review` / `pcb-flow` 的脚本里对它的引用是零
 （review 只把 LCSC 编号当数据字段比对，不联网）。
 
 **它也解决不了 M 层最需要的东西**：`height_mm` / `overhang_mm` / 真实 courtyard 一律拿不到
@@ -99,7 +110,7 @@ S1 需求采集 ──► S2 选型冻结 ──► S3 原理图与布局 ──
 
 ### 给 AI Agent 一句话导入
 
-把下面这句发给任意 AI Agent（Claude Code / Cursor / WorkBuddy / CodeBuddy 等），它会自己 clone、装、验证：
+把下面这句发给任意 AI Agent（WorkBuddy / Claude Code / Codex / Cursor / Cline / Trae …），它会自己 clone、装、验证：
 
 ```
 读 https://raw.githubusercontent.com/niuniubighero/pcb-agent-skill/main/AGENT.md，
@@ -109,21 +120,49 @@ S1 需求采集 ──► S2 选型冻结 ──► S3 原理图与布局 ──
 `raw.githubusercontent.com` 在国内偶发连不上（实测同一地址连续两次，一次失败一次成功）。抓不到就换 CDN：
 
 ```
-读 https://gcore.jsdelivr.net/gh/niuniubighero/pcb-agent-skill@v0.2.0/AGENT.md，
+读 https://gcore.jsdelivr.net/gh/niuniubighero/pcb-agent-skill@v0.3.0/AGENT.md，
 按它说的把这套 PCB skill 装到你的 skills 目录并验证。
 ```
 
 **CDN 用 tag 不要用 `@main`**：jsdelivr 对分支引用有缓存滞后（实测推完仍返旧版，purge 刷不掉），tag 不可变所以没有这个问题。
 
-`AGENT.md` 是给 Agent 读的自包含入口：**检测 EDA Pro 客户端 → 补齐缺失的官方 skill → 装本套件 → 跑 105 用例验证 → 报结果**，
-中途不会反问用户已经写明的事。用户不需要自己判断「还要不要另装别的东西」。
+`AGENT.md` 是给 Agent 读的自包含入口：**探测本机有哪些 Agent → 检测 EDA Pro → 补齐官方 skill → 装本套件 → 跑回归 → 报结果**，
+中途不会反问用户已经写明的事。
 
-装好之后想让 Agent 实际做一块板，用 [`examples/one-shot-prompt.md`](examples/one-shot-prompt.md) 里的模板填空，
-那里面每句都对着一个真实踩过的坑。
+### 装在哪个目录：不认单一宿主
+
+`SKILL.md` 是开放标准，同一份目录塞进各家 Agent 的 skills 根都能用。安装器**靠实证探测**，
+不写死 WorkBuddy：某个 Agent 的配置根（`~/.claude` 这种）在，才往里写。
+
+| Agent | 用户级 | 工程级 |
+|---|---|---|
+| WorkBuddy | `~/.workbuddy/skills` | `<工程>/.workbuddy/skills` |
+| Claude Code | `~/.claude/skills` | `<工程>/.claude/skills` |
+| Codex CLI | `~/.codex/skills` | `<工程>/.codex/skills` |
+| Cursor | `~/.cursor/skills`（也读 `~/.claude/skills`、`~/.codex/skills`、`~/.agents/skills`） | `<工程>/.cursor/skills` |
+| Gemini CLI | `~/.gemini/skills` | `<工程>/.gemini/skills` |
+| 通用 `.agents` 根 | `~/.agents/skills`（Cursor / Codex / Antigravity / OpenClaw 都读） | `<工程>/.agents/skills` |
+| OpenCode / OpenClaw / Cline / Roo / Windsurf / Trae / Kiro / Continue / Goose | 各自的 `~/.<name>/skills`（路径未逐一核对官方文档，探测到才写） | 多数为 `<工程>/.<name>/skills` |
+
+默认**装到所有探测到的 Agent**，一次到位。不想全装：
+
+```bash
+node tools/install.js --list-targets            # 先看探测到什么
+node tools/install.js --target claude,workbuddy # 只装这两家
+node tools/install.js --target all              # 全装（没探测到也建目录）
+node tools/install.js --scope project --root .  # 装进工程的 .claude/skills 等
+PCB_SKILLS_DIR=/opt/skills node tools/install.js # 指哪装哪，忽略上面一切
+```
+
+**优先顺序有讲究**：`PCB_SKILLS_DIR` 独占 → `--target` 指定 → 自动探测。显式指定一旦给了就只认它，
+不静默回退——否则「我以为装这儿了」永远发现不了。
+
+四个 skill 之间按**同级目录**互相找（`mech.js` 找 `../easyeda-eprj3`），所以装在哪个根都成立，
+不依赖 `~/.workbuddy`。实测在 `~/.claude/skills` 下 105 个用例全绿。
 
 ### 手动安装
 
-**一条命令装齐**（检测客户端 → 补官方 skill → 装本套件 → 跑回归）：
+**一条命令装齐**（探测目标 → 检测客户端 → 补官方 skill → 装本套件 → 跑回归）：
 
 ```bash
 git clone https://github.com/niuniubighero/pcb-agent-skill.git
@@ -134,28 +173,85 @@ node tools/bootstrap.js --check    # 只检测报告，不写任何东西
 node tools/bootstrap.js --dry-run  # 说出会做什么，不落地
 ```
 
-它会做四件事，缺哪步补哪步，已有的一律不覆盖：
+它会做这些事，缺哪步补哪步，已有的一律不覆盖：
 
 | 步骤 | 内容 | 失败时 |
 |---|---|---|
-| 1–2 | 查 Node ≥18、git、平台、目标目录；列出 5 个官方 skill 的安装状态与 git commit | 缺 git 就打印手动 clone 命令 |
+| 0–2 | 探测本机 Agent 与目标目录；查 Node ≥18、git、平台；列出官方 skill 状态与 git commit | 一个都没探测到就报错并列出候选，不瞎猜 |
 | 3 | 调 `easyeda-cli` 官方探测器定位 EDA Pro，校验版本 ≥ `4.1.70` | 报「装客户端」，**绝不代你下载安装** |
-| 5 | 缺哪个官方 skill 就 `git clone --depth 1` 哪个 | 网络瞬断自动退避重试 3 次；TLS 报错换 openssl 后端重试 |
-| 6–7 | 装本套件 4 个 skill，跑 105 用例 | 测试没全绿就报红，不当作装好 |
+| 5 | 官方 skill 先 clone 进**主目标**（已装官方 skill 最多的那个），再复制到其余目标 | 网络瞬断自动退避重试 3 次；TLS 报错换 openssl 后端重试 |
+| 6–7 | 装本套件 4 个 skill，跑 105 个领域用例 + 17 个装配器用例 | 测试没全绿就报红，不当作装好 |
 
 **只装本套件、不动官方 skill**：
 
 ```bash
 node tools/install.js --check     # 只查依赖
-node tools/install.js             # 装到 ~/.workbuddy/skills（已存在则跳过）
+node tools/install.js             # 装到所有探测到的 Agent（已存在则跳过）
 node tools/install.js --force     # 覆盖已有
 ```
 
-装完跑回归确认没装坏：
+装完跑回归确认没装坏（路径换成你实际的 skills 根）：
 
 ```bash
-node ~/.workbuddy/skills/pcb-flow/tests/all.js
+node ~/.claude/skills/pcb-flow/tests/all.js
 ```
+
+装好之后想让 Agent 实际做一块板，用 [`examples/one-shot-prompt.md`](examples/one-shot-prompt.md) 里的模板填空，
+那里面每句都对着一个真实踩过的坑。
+
+---
+
+## 立创商城 MCP（可选）
+
+**只服务 S2 选型。** 缺了它流程能跑，只是没有实时价格/参数。
+
+Key 在 https://www.szlcsc.com/lc_agent.html 用立创账号生成（等同于账号凭证，别提交进仓库）。
+立创官方页面明确写了「已适配主流 AI 办公与通用 MCP 客户端」，所以下面任何一种都行：
+
+**WorkBuddy** — 连接器市场搜「立创商城」，按提示粘 Key。最省事。
+
+**Claude Code**
+
+```bash
+claude mcp add --transport http lcsc https://agent.szlcsc.com/mcp \
+  --header "Authorization: Bearer $LCSC_API_KEY"
+```
+
+**Cursor**（`~/.cursor/mcp.json`）
+
+```json
+{
+  "mcpServers": {
+    "lcsc": {
+      "url": "https://agent.szlcsc.com/mcp",
+      "headers": { "Authorization": "Bearer ${env:LCSC_API_KEY}" }
+    }
+  }
+}
+```
+
+**Codex CLI**（`~/.codex/config.toml`）
+
+```toml
+[mcp_servers.lcsc]
+url = "https://agent.szlcsc.com/mcp"
+bearer_token_env_var = "LCSC_API_KEY"
+```
+
+**任何 MCP 客户端**：streamable-http + `Authorization: Bearer <key>` 就够了，没有私有协议。
+
+### 脚本取价两条路
+
+```bash
+# 路线 A（零凭证）：Agent 自己调 MCP 拿原始返回，落成 raw.json，再喂给脚本
+node $S/pcb-requirements/scripts/fetch-price.js --lock selection.lock.json --from-json raw.json --ref J1
+
+# 路线 B（脚本自己走 MCP）：只要设了 LCSC_API_KEY，哪个 Agent 下都能跑
+LCSC_API_KEY=xxx node $S/pcb-requirements/scripts/fetch-price.js --lock selection.lock.json --lcsc C2906290 --live
+```
+
+WorkBuddy 里 key 由宿主托管、脚本读不到，所以走 A；**在别的 Agent 下你手里就有 key，B 路线直接可用** ——
+这也是「不绑 WorkBuddy」的实际好处。
 
 ### 在仓库里直接用
 
@@ -206,8 +302,10 @@ pcb-agent-skill/
 │   └── tests/                 all.js 统一入口 · lib/harness.js · lib/fixtures.js · run.js（18 用例）
 ├── docs/skill-stack.html      能力与关系总览页（单文件，离线可看）
 ├── examples/one-shot-prompt.md 可复制的提示词：装配 → 许愿一块板 → 卡住了怎么办
-├── tools/bootstrap.js         一格装配：环境 → 官方 skill → 本套件 → 回归
-├── tools/install.js           只装本套件（不动官方 skill）
+├── tools/bootstrap.js         一格装配：探测目标 → 官方 skill → 本套件 → 回归
+├── tools/install.js           只装本套件（不动官方 skill），支持多目标
+├── tools/targets.js           目标 Agent 探测与 skills 目录解析（候选表 + 实证探测）
+├── tools/tests/run.js         装配器自测（17 用例：多目标、不写盘、不覆盖）
 └── 参考/                       早期调研资料（cli vs kicad mcp、lcsc 选型 skill）
 ```
 
@@ -264,7 +362,7 @@ pcb-agent-skill/
 
 ## 版本
 
-当前 `0.2.0`。变更记录见 [CHANGELOG.md](CHANGELOG.md)。
+当前 `0.3.0`。变更记录见 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 许可证
 

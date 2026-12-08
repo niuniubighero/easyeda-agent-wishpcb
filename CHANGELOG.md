@@ -1,5 +1,58 @@
 # Changelog
 
+## 0.3.0 — 2026-12-08
+
+从「WorkBuddy 专用」变成「任何读 SKILL.md 的 Agent 都能装」。之前只往 `~/.workbuddy/skills` 写，
+换个宿主就不认，这套东西开源出来就没意义。
+
+### 新增
+
+- **`tools/targets.js`** — 目标 Agent 探测与 skills 目录解析。15 个候选（WorkBuddy / Claude Code /
+  Codex / Cursor / 通用 `.agents` / Gemini / OpenCode / OpenClaw / Cline / Roo / Windsurf / Trae / Kiro /
+  Continue / Goose），每个标 `verified` 区分「已核对官方文档」与「社区整理」。
+  - **靠实证探测**：Agent 自己的配置根（`~/.claude` 这种）在，才判为已装；`detect()` 绝不建目录
+  - **显式指定独占**：`PCB_SKILLS_DIR` → `--target` → 自动探测，前一级给了就只认它，不静默回退
+  - 一个都没探测到就报错并列出候选，不猜路径
+- **多目标安装**：`install.js` / `bootstrap.js` 默认装到**所有探测到的 Agent**，
+  支持 `--target claude,workbuddy` / `--target all` / `--scope project --root <工程>` / `--list-targets`
+- **官方 skill 按主目标分发**：主目标 = 已装官方 skill 最多的那个（说明是你在用的目录）；
+  缺的 clone 进去，其余目标从主目标 `cpSync` 补齐。因为四个 pcb-* skill 是按同级目录找
+  `easyeda-eprj3` 的，官方 skill 缺一份，那边 `mech.js` 就报「几何解析不可用」
+- **`tools/tests/run.js`** — 17 个装配器用例：探测只认配置根、默认不写盘、`--dry-run` 不落地、
+  已存在不覆盖、`--force` 才覆盖、`PCB_SKILLS_DIR` 指哪装哪、`--check` 不写盘、
+  以及「装在任意 skills 根下都能找到同级上游脚本」
+- README 新增「装在哪个目录」目录对照表 + 「立创商城 MCP」各客户端配置
+
+### 变更
+
+- **四个脚本不再写死 `~/.workbuddy/skills` 兜底**：`flow.js` / `mech.js` / `review.js` / `req.js`
+  的依赖解析改为「同级目录优先 → 再扫各家 Agent 的用户级目录」。
+  装到 `~/.claude/skills` 下实测 105 用例全绿，`mech.js` 单独 32 用例全绿。
+- `flow.js` 的目录排除表补上各家 Agent 配置目录（`.claude` / `.cursor` / `.codex` …），
+  防止把 `SKILL.md` 当成交付文档扫进去。
+- `--check` 的就绪判据只看**主目标**：其他目标缺官方 skill 会在装配时补齐，
+  不该因为它们还没复制到就把整台机器判成「未就绪」（否则首次装配永远 `--check` 不过）。
+- 本套件测试数 105 → 105 领域 + 17 装配器，`bootstrap` 第 7 步两套都跑。
+
+### 澄清
+
+- **`lcsc-mcp` 从来没有绑定 WorkBuddy。** 它是立创自己的远程 MCP
+  （`https://agent.szlcsc.com/mcp`，streamable-http + `Authorization: Bearer <key>`），
+  无 token 实测 `401 invalid_token`；key 在 szlcsc.com/lc_agent.html 用立创账号生成。
+  WorkBuddy 只是把它包成市场里的连接器并代存 key。
+  **推论**：在别的 Agent 下你手里有 key，`fetch-price.js --live` 反而是主路径；
+  WorkBuddy 里 key 被宿主托管读不到，才退回 `--from-json` 零凭证路线。
+
+### 已验证
+
+- 真实机器探测到 9 个 Agent（`~/.workbuddy` `.claude` `.codex` `.cursor` `.agents` `.gemini`
+  `.config/opencode` `.openclaw` `.cline`），全部判为已装，路径逐条核对存在
+- `node tools/bootstrap.js --target workbuddy,claude` 端到端：官方 skill 从主目标（WorkBuddy）
+  复制到 `~/.claude/skills`，4 个 pcb-* 装上，105 + 17 全绿
+- 在 `~/.claude/skills` 下直接跑 `pcb-flow/tests/all.js` → 105 通过 / 0 失败
+
+---
+
 ## 0.2.0 — 2026-12-08
 
 目标从「能装」变成「一句话装齐，用户不用判断还要装什么」。

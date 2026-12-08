@@ -24,6 +24,11 @@ const crypto = require('crypto');
 const MIL = 0.0254;
 const SCHEMA = 'pcb-design-review/package/1';
 
+/** 各家 Agent 的用户级配置目录名（HOME 下）。探测顺序即优先级。 */
+const AGENT_DIRS = [
+  '.claude', '.codex', '.cursor', '.agents', '.gemini',
+  '.workbuddy', '.config/opencode', '.trae', '.windsurf', '.openclaw',
+];
 // ---------------------------------------------------------------- 规则表
 const RULES = {
   R001: { level: 'error', text: '同名交付物存在内容不同的多个副本' },
@@ -146,10 +151,14 @@ function loadMech() {
   }
   // 未指定时：同仓库/同安装目录的同级副本优先于全局安装。
   // 仓库内自测必须跑自己这份 mech.js，否则改坏了也测不出来。
+  // 同级目录对任何宿主都成立：装在 ~/.claude/skills 下兄弟也在那儿。
   const candidates = [
     path.join(__dirname, '..', '..', 'pcb-layout-rules', 'scripts'),
-    path.join(process.env.HOME || process.env.USERPROFILE || '', '.workbuddy', 'skills', 'pcb-layout-rules', 'scripts'),
   ].filter(Boolean);
+  const home = process.env.HOME || process.env.USERPROFILE || '';
+  for (const d of AGENT_DIRS) {
+    if (home) candidates.push(path.join(home, d, 'skills', 'pcb-layout-rules', 'scripts'));
+  }
   for (const c of candidates) {
     const f = path.join(c, 'mech.js');
     if (fs.existsSync(f)) return require(f);

@@ -17,7 +17,7 @@
 抓不到就换 CDN（国内 raw 不稳定，实测同一地址两次一次失败一次成功）：
 
 ```
-读 https://gcore.jsdelivr.net/gh/niuniubighero/pcb-agent-skill@v0.2.0/AGENT.md，
+读 https://gcore.jsdelivr.net/gh/niuniubighero/pcb-agent-skill@v0.3.0/AGENT.md，
 按它说的装配环境：检测本机是否装了嘉立创EDA专业版、缺哪些官方 skill 就补哪些，
 然后把 pcb-agent-skill 装到 skills 目录并跑一遍回归，把结果告诉我。
 ```

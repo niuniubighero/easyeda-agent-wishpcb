@@ -142,7 +142,13 @@ function fmtTime(ms) {
  * 12-08 实测：本工程有 27 份 .epcb2，同深度时字母序把 _archive_2layer 排在 deliver_v3 前面，
  * 于是 F008 拿归档件跟 design.json 比时间，报出"设计改了没重建 PCB"的假阳性。
  */
-const SKIP_DIR = /^(\.git|node_modules|\.workbuddy|_?archive.*|_?trash|backup.*|old.*|tmp|temp)$/i;
+const SKIP_DIR = /^(\.git|\.claude|\.codex|\.cursor|\.agents|\.gemini|\.trae|\.windsurf|\.roo|\.cline|\.continue|\.kiro|\.goose|\.openclaw|node_modules|\.workbuddy|_?archive.*|_?trash|backup.*|old.*|tmp|temp)$/i;
+
+/** 各家 Agent 的用户级配置目录名（HOME 下）。探测顺序即优先级。 */
+const AGENT_DIRS = [
+  '.claude', '.codex', '.cursor', '.agents', '.gemini',
+  '.workbuddy', '.config/opencode', '.trae', '.windsurf', '.openclaw',
+];
 
 /** 浅层扫描工程目录里的产物。跳过 .git / node_modules / 归档与临时目录。 */
 function scan(root, re, maxDepth = 3) {
@@ -196,9 +202,14 @@ function scriptPath(envName, skill, file) {
     return null;
   }
   const cands = [];
-  const home = process.env.HOME || process.env.USERPROFILE || '';
-  if (home) cands.push(path.join(home, '.workbuddy', 'skills', skill, 'scripts', file));
+  // 同级目录优先：四个 pcb-* skill 在任何 Agent 的 skills 根下都是兄弟。
+  // 自己旁边找得到就用自己这份 —— 装在 ~/.claude/skills 也成立，不写死单一宿主。
   cands.push(path.join(__dirname, '..', '..', skill, 'scripts', file));
+  const home = process.env.HOME || process.env.USERPROFILE || '';
+  // 兜底探测：只被单独拷走、或想复用别的 Agent 目录里那份时用。
+  for (const d of AGENT_DIRS) {
+    if (home) cands.push(path.join(home, d, 'skills', skill, 'scripts', file));
+  }
   for (const c of cands) {
     try { if (fs.existsSync(c)) return path.resolve(c); } catch (e) { /* 试下一个 */ }
   }

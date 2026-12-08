@@ -3,23 +3,29 @@
 /**
  * 一句话装配：环境检测 → 官方 skill → 本套件 → 回归测试。
  *
- *   node tools/bootstrap.js              全流程装配
- *   node tools/bootstrap.js --check      只检测报告，不写任何东西
- *   node tools/bootstrap.js --dry-run    说出会做什么，不落地
+ *   node tools/bootstrap.js               全流程装配（装到所有探测到的 Agent）
+ *   node tools/bootstrap.js --check       只检测报告，不写任何东西
+ *   node tools/bootstrap.js --list-targets 看候选目录
+ *   node tools/bootstrap.js --target claude,cursor   只装指定的
+ *   node tools/bootstrap.js --scope project --root <工程>
+ *   node tools/bootstrap.js --dry-run     说出会做什么，不落地
  *   node tools/bootstrap.js --no-official 不碰官方 skill（已自行装好时用）
- *   node tools/bootstrap.js --no-tests   跳过回归测试
- *   node tools/bootstrap.js --force      覆盖已装的本套件（官方 skill 仍默认不动）
+ *   node tools/bootstrap.js --no-tests    跳过回归测试
+ *   node tools/bootstrap.js --force       覆盖已装的本套件（官方 skill 仍默认不动）
  *
  * 设计原则：
  * - EDA Pro 探测一律调 easyeda-cli 官方探测器，不自己实现第二套路径猜测。
  * - 官方 skill 与本套件都默认不覆盖已有安装，避免替用户做决定。
  * - 缺依赖时按未通过处理并如实报告，不以"大致可用"蒙过去。
+ * - 目标 Agent 靠实证探测（tools/targets.js），不写死 WorkBuddy。
+ * - 官方 skill 必须与四个 pcb-* skill 落在**同一个 skills 根**：四个 skill 是按
+ *   同级目录找 easyeda-eprj3 的。所以每个目标都要有一份，先 clone 一次再复制。
  */
 
 const fs = require('fs');
-const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
+const T = require('./targets');
 
 const args = process.argv.slice(2);
 const CHECK_ONLY = args.includes('--check');
@@ -27,10 +33,11 @@ const DRY = args.includes('--dry-run');
 const FORCE = args.includes('--force');
 const NO_OFFICIAL = args.includes('--no-official');
 const NO_TESTS = args.includes('--no-tests');
+const LIST_ONLY = args.includes('--list-targets');
 
+const opts = T.parseArgs(args);
 const repoRoot = path.resolve(__dirname, '..');
-const home = process.env.HOME || process.env.USERPROFILE || '';
-const skillsDir = path.join(home, '.workbuddy', 'skills');
+const home = T.HOME;
 
 // EDA Pro 客户端版本门槛。取自 easyeda-cli 官方 SKILL.md 的 Decision rules 第 4 条。
 const MIN_EDA_VERSION = '4.1.70';
@@ -87,8 +94,8 @@ function skillName(dir) {
   return n ? n[1].trim().replace(/^["']|["']$/g, '') : null;
 }
 
-function run(cmd, argv, opts) {
-  const r = spawnSync(cmd, argv, Object.assign({ encoding: 'utf8', timeout: 120000 }, opts || {}));
+function run(cmd, argv, o) {
+  const r = spawnSync(cmd, argv, Object.assign({ encoding: 'utf8', timeout: 120000 }, o || {}));
   return { code: r.status, out: (r.stdout || '') + (r.stderr || ''), err: r.error };
 }
 
@@ -143,8 +150,30 @@ function versionGte(a, b) {
   return true;
 }
 
+// ───────────────────────── 0. 目标 Agent
+if (LIST_ONLY) {
+  log('候选目标（探测依据：Agent 自己的配置根是否存在）');
+  T.formatTable(T.detect({ root: opts.root || process.cwd() }), log);
+  log('\n用 --target <id,...> 或 --target all 指定；用 PCB_SKILLS_DIR=<绝对路径> 直指任意目录。');
+  process.exit(0);
+}
+
+log('0. 目标 Agent');
+if (opts.error) { console.error(opts.error); process.exit(2); }
+
+const res = T.resolve({ ids: opts.ids, scope: opts.scope, root: opts.root });
+if (!res.ok) {
+  console.error('目标解析失败：' + res.error);
+  process.exit(2);
+}
+for (const t of res.targets) log(`  ✓ ${t.name.padEnd(16)} ${t.dir}${t.detected ? '' : '  [未探测到，按 --target 强制写入]'}`);
+if (res.note) log(`  · ${res.note}`);
+log(`  范围：${res.scope === 'custom' ? '自定义目录' : res.scope === 'project' ? '工程级' : '用户级'}（${res.why}）`);
+
+const targets = res.targets;
+
 // ───────────────────────── 1. 运行环境
-log('1. 运行环境');
+log('\n1. 运行环境');
 
 const nodeVer = process.versions.node;
 const nodeMajor = parseInt(nodeVer.split('.')[0], 10);
@@ -152,10 +181,8 @@ if (nodeMajor >= 18) log(`  ✓ Node.js ${nodeVer}`);
 else bad(`Node.js ${nodeVer} 过低（需要 >= 18，fs.cpSync 等 API 依赖它）`);
 
 if (!home) {
-  console.error('\n读不到 HOME / USERPROFILE，无法定位 ~/.workbuddy/skills。');
-  process.exit(2);
+  console.error('\n读不到 HOME / USERPROFILE，无法展开 ~ 路径。若已用 PCB_SKILLS_DIR 指定绝对路径，可忽略。');
 }
-log(`  ✓ 目标目录 ${skillsDir}`);
 log(`  ✓ 平台 ${process.platform} ${process.arch}`);
 
 const git = run('git', ['--version']);
@@ -163,29 +190,48 @@ const gitOk = git.code === 0;
 if (gitOk) log(`  ✓ ${git.out.trim()}`);
 else warn('未装 git —— 无法自动 clone 官方 skill，只能手动下载');
 
-// ───────────────────────── 2. 官方 skill 现状
+// ───────────────────────── 2. 官方 skill 现状（逐目标）
+/** 某个 skills 根下官方 skill 的安装状态。 */
+function officialIn(root) {
+  return OFFICIAL.map((d) => {
+    const dir = path.join(root, d.dir);
+    const ok = exists(path.join(dir, 'SKILL.md'));
+    let commit = null;
+    let remote = null;
+    if (ok) {
+      const c = run('git', ['-C', dir, 'rev-parse', '--short', 'HEAD']);
+      if (c.code === 0) commit = c.out.trim();
+      const r = run('git', ['-C', dir, 'config', '--get', 'remote.origin.url']);
+      if (r.code === 0) remote = r.out.trim();
+    }
+    return Object.assign({}, d, { dirPath: dir, ok, commit, remote });
+  });
+}
+
+const stateByTarget = targets.map((t) => ({ target: t, official: officialIn(t.dir) }));
+
+/** 主目标：已装官方 skill 最多的那个（说明是用户在用的目录），平票取第一个。 */
+let primary = stateByTarget[0];
+for (const s of stateByTarget) {
+  const n = s.official.filter((o) => o.ok).length;
+  const m = primary.official.filter((o) => o.ok).length;
+  if (n > m) primary = s;
+}
+
 log('\n2. 嘉立创 EDA 官方 skill');
-
-const officialState = OFFICIAL.map((d) => {
-  const dir = path.join(skillsDir, d.dir);
-  const ok = exists(path.join(dir, 'SKILL.md'));
-  let commit = null;
-  let remote = null;
-  if (ok) {
-    const c = run('git', ['-C', dir, 'rev-parse', '--short', 'HEAD']);
-    if (c.code === 0) commit = c.out.trim();
-    const r = run('git', ['-C', dir, 'config', '--get', 'remote.origin.url']);
-    if (r.code === 0) remote = r.out.trim();
-  }
-  return Object.assign({}, d, { dirPath: dir, ok, commit, remote });
-});
-
-for (const s of officialState) {
-  const tag = s.role === 'required' ? '必需' : s.role === 'recommended' ? '建议' : '可选';
-  if (s.ok) {
-    log(`  ✓ ${s.dir}  [${tag}]  ${s.commit || '非 git 安装'}`);
+for (const s of stateByTarget) {
+  const n = s.official.filter((o) => o.ok).length;
+  if (s === primary) {
+    log(`  ${s.target.name}（${s.target.dir}）★主目标 —— 官方 skill ${n}/${OFFICIAL.length}`);
+    for (const o of s.official) {
+      const tag = o.role === 'required' ? '必需' : o.role === 'recommended' ? '建议' : '可选';
+      if (o.ok) log(`    ✓ ${o.dir}  [${tag}]  ${o.commit || '非 git 安装'}`);
+      else (o.role === 'required' ? bad : warn)(`  ${o.dir}  [${tag}]  未安装 —— ${o.why}`);
+    }
   } else {
-    (s.role === 'required' ? bad : warn)(`${s.dir}  [${tag}]  未安装 —— ${s.why}`);
+    const miss = s.official.filter((o) => !o.ok && o.role === 'required').length;
+    if (n === OFFICIAL.length) log(`  ✓ ${s.target.name}：官方 skill 齐全`);
+    else log(`  · ${s.target.name}：${n}/${OFFICIAL.length}（缺 ${miss} 个必需项，装配时从主目标补齐）`);
   }
 }
 
@@ -194,7 +240,24 @@ for (const s of officialState) {
 // 装完官方 skill 之后要重探一次，否则会把"当时没探测器"误报成"客户端不可用"。
 function detectEda(verbose) {
   const say = verbose ? log : () => {};
-  const cliDir = path.join(skillsDir, 'easyeda-cli');
+  // 探测器可能在主目标，也可能在次目标、或用户级目录里（项目级安装时就是这种情况）
+  const roots = targets.map((t) => t.dir);
+  for (const c of T.CANDIDATES) {
+    if (home) roots.push(path.join(home, c.home, 'skills'));
+  }
+  let cliDir = null;
+  for (const r of roots) {
+    const c = path.join(r, 'easyeda-cli');
+    if (exists(path.join(c, 'scripts', 'detect-easyeda-cli.ps1')) || exists(path.join(c, 'scripts', 'detect-easyeda-cli.sh'))) {
+      cliDir = c;
+      break;
+    }
+  }
+  if (!cliDir) {
+    if (verbose) warn('easyeda-cli 未安装，无法探测客户端（探测脚本由它提供）');
+    return { eda: null, ok: false, reason: 'no-detector' };
+  }
+
   const detWin = path.join(cliDir, 'scripts', 'detect-easyeda-cli.ps1');
   const detSh = path.join(cliDir, 'scripts', 'detect-easyeda-cli.sh');
 
@@ -210,7 +273,7 @@ function detectEda(verbose) {
     if (i >= 0) { try { eda = JSON.parse(r.out.slice(i)); } catch (e) { /* 同上 */ } }
     if (!eda) { bad('官方探测器没返回可解析的 JSON'); return { eda: null, ok: false, reason: 'detector-broken' }; }
   } else {
-    if (verbose) warn('easyeda-cli 未安装，无法探测客户端（探测脚本由它提供）');
+    if (verbose) warn('easyeda-cli 里没有当前平台的探测脚本');
     return { eda: null, ok: false, reason: 'no-detector' };
   }
 
@@ -247,32 +310,49 @@ let edaOk = probe.ok;
 
 // ───────────────────────── 4. 本套件
 log('\n4. 本套件');
-
-const ourState = OUR_SKILLS.map((s) => ({
-  name: s,
-  src: path.join(repoRoot, s),
-  dst: path.join(skillsDir, s),
-  srcOk: exists(path.join(repoRoot, s, 'SKILL.md')),
-  installed: exists(path.join(skillsDir, s, 'SKILL.md')),
-}));
-
-for (const s of ourState) {
-  if (s.installed) log(`  ✓ ${s.name}  已安装`);
-  else warn(`${s.name}  未安装`);
+const ourState = [];
+for (const t of targets) {
+  for (const s of OUR_SKILLS) {
+    ourState.push({
+      target: t.id,
+      name: s,
+      src: path.join(repoRoot, s),
+      dst: path.join(t.dir, s),
+      srcOk: exists(path.join(repoRoot, s, 'SKILL.md')),
+      installed: exists(path.join(t.dir, s, 'SKILL.md')),
+    });
+  }
+}
+for (const t of targets) {
+  const mine = ourState.filter((s) => s.target === t.id);
+  const n = mine.filter((s) => s.installed).length;
+  if (n === mine.length) log(`  ✓ ${t.name}：4 个都已安装`);
+  else warn(`${t.name}：已装 ${n}/4`);
 }
 
-// lcsc-mcp 只能在 Agent 会话层查，脚本侧拿不到凭证，也不该去读。
-log('  · lcsc-mcp（立创商城连接器）只能在 Agent 会话层确认 —— 它只服务 S2 选型，缺了流程照样能跑');
+// lcsc-mcp 是标准远程 MCP（https://agent.szlcsc.com/mcp + Bearer API Key），与宿主无关。
+log('  · lcsc-mcp：标准远程 MCP，任何支持 streamable-http 的客户端都能连；');
+log('    只服务 S2 选型，缺了流程照样能跑。配置见 README「立创商城 MCP」一节');
 
-// ───────────────────────── 汇总
-const missingRequired = officialState.filter((s) => s.role === 'required' && !s.ok);
-const missingOur = ourState.filter((s) => !s.installed);
-
-log('\n' + '─'.repeat(60));
+// ───────────────────────── 汇总（--check）
+// 就绪判据只看主目标：其他目标的官方 skill 会在装配时从主目标复制过来，
+// 不该因为它们还没复制到就把整台机器判成"未就绪"（否则首次装配永远 --check 不过）。
 if (CHECK_ONLY) {
   const blockers = [];
   if (!edaOk) blockers.push('EDA Pro 客户端不可用');
-  if (missingRequired.length) blockers.push('缺必需官方 skill：' + missingRequired.map((s) => s.dir).join('、'));
+  const primaryMissing = res.scope === 'project'
+    ? []                                   // 项目级不装官方 skill，见第 5 步
+    : primary.official.filter((o) => o.role === 'required' && !o.ok);
+  if (res.scope === 'project') log('\n项目级：官方 skill 不写进工程，按用户级回落');
+
+  if (primaryMissing.length) {
+    blockers.push(`主目标 ${primary.target.name} 缺必需官方 skill：` + primaryMissing.map((o) => o.dir).join('、'));
+  }
+  const pending = stateByTarget.filter((s) => s !== primary && s.official.some((o) => !o.ok));
+  log('\n' + '─'.repeat(60));
+  if (pending.length) {
+    log(`待补齐：${pending.map((s) => s.target.name).join('、')} 会在装配时同步官方 skill`);
+  }
   if (blockers.length) {
     log('未就绪：' + blockers.join('；'));
     log('跑 `node tools/bootstrap.js` 可自动补齐能补的部分。');
@@ -283,49 +363,59 @@ if (CHECK_ONLY) {
 }
 
 // ───────────────────────── 5. 安装官方 skill
-if (NO_OFFICIAL) {
-  log('5. 官方 skill —— 已指定 --no-official，跳过');
-} else {
-  log('5. 安装缺失的官方 skill');
-  const todo = officialState.filter((s) => !s.ok);
+const primaryRoot = primary.target.dir;
 
-  if (!todo.length) {
-    log('  · 全部就位，无需安装');
+if (NO_OFFICIAL) {
+  log('\n5. 官方 skill —— 已指定 --no-official，跳过');
+} else {
+  log('\n5. 安装官方 skill');
+
+  // 项目级安装不往用户仓库里塞官方 skill（几 MB，且会让工程 git 变脏）。
+  // 四个 pcb-* skill 在项目级找不到同级 easyeda-eprj3 时，会回落到用户级目录探测。
+  const projScope = res.scope === 'project';
+
+  // 主目标：把缺的 clone 进去
+  const todo = projScope ? [] : primary.official.filter((s) => !s.ok);
+
+  if (projScope) {
+    log('  · 项目级安装：官方 skill 不写进工程，用你用户级那一份（必要时会回落探测）');
+  } else if (!todo.length) {
+    log(`  · ${primary.target.name} 全部就位`);
   } else if (!gitOk) {
     bad('没有 git，无法自动 clone。手动执行：');
     for (const s of todo) {
-      log(`    git clone --depth 1 ${repoUrl(s.repo)} "${path.join(skillsDir, s.dir)}"`);
+      log(`    git clone --depth 1 ${repoUrl(s.repo)} "${path.join(primaryRoot, s.dir)}"`);
     }
   } else {
-    const tmpRoot = path.join(skillsDir, '.bootstrap-tmp');
+    const tmpRoot = path.join(primaryRoot, '.bootstrap-tmp');
     for (const s of todo) {
       const tmp = path.join(tmpRoot, s.repo);
       if (DRY) {
-        log(`  ~ ${s.dir}：将 clone ${repoUrl(s.repo)}`);
+        log(`  ~ ${s.dir}：将 clone ${repoUrl(s.repo)} → ${primaryRoot}`);
         continue;
       }
       try {
         fs.rmSync(tmp, { recursive: true, force: true });
         fs.mkdirSync(tmpRoot, { recursive: true });
 
-        const res = cloneRepo(repoUrl(s.repo), tmp, s.dir);
-        if (!res.ok) {
-          const lines = res.out.trim().split('\n').map((x) => x.trim()).filter(Boolean);
+        const cres = cloneRepo(repoUrl(s.repo), tmp, s.dir);
+        if (!cres.ok) {
+          const lines = cres.out.trim().split('\n').map((x) => x.trim()).filter(Boolean);
           const why = (lines.find((x) => /^(fatal|error):/i.test(x)) || lines[lines.length - 1] || '未知原因');
           bad(`${s.dir}：clone 失败 —— ${why}`);
-          log(`    手动：git clone --depth 1 ${repoUrl(s.repo)} "${path.join(skillsDir, s.dir)}"`);
+          log(`    手动：git clone --depth 1 ${repoUrl(s.repo)} "${path.join(primaryRoot, s.dir)}"`);
           continue;
         }
 
-        // 目录名以 SKILL.md 的 name 为准，保证和本套件的默认路径一致
+        // 目录名以 SKILL.md 的 name 为准，保证和四个 pcb-* skill 的同级引用一致
         const nm = skillName(tmp) || s.dir;
-        const dst = path.join(skillsDir, nm);
+        const dst = path.join(primaryRoot, nm);
         if (exists(dst)) {
           bad(`${nm}：目标已存在但不可用，未覆盖。确认后手动处理：${dst}`);
           continue;
         }
         fs.renameSync(tmp, dst);
-        log(`  ✓ ${nm}：已安装`);
+        log(`  ✓ ${primary.target.name}：${nm} 已安装`);
       } catch (e) {
         bad(`${s.dir}：安装失败 —— ${e.message}`);
       } finally {
@@ -333,6 +423,37 @@ if (NO_OFFICIAL) {
       }
     }
     try { fs.rmSync(tmpRoot, { recursive: true, force: true }); } catch (e) { /* 忽略 */ }
+  }
+
+  // 其余目标：从主目标复制。四个 pcb-* skill 只在同根里找 easyeda-eprj3，
+  // 官方 skill 缺一份，那边跑 mech.js 就直接报几何解析不可用。
+  if (projScope) {
+    // 见上：项目范围不复制
+  } else if (DRY) {
+    for (const s of stateByTarget) {
+      if (s === primary) continue;
+      log(`  ~ ${s.target.name}：将从主目标复制缺失的官方 skill`);
+    }
+  } else {
+    for (const s of stateByTarget) {
+      if (s === primary) continue;
+      const copied = [];
+      for (const o of s.official) {
+        if (o.ok) continue;
+        const srcDir = path.join(primaryRoot, o.dir);
+        if (!exists(path.join(srcDir, 'SKILL.md'))) continue; // 主目标也没有，跳过
+        const dstDir = path.join(s.target.dir, o.dir);
+        try {
+          fs.mkdirSync(s.target.dir, { recursive: true });
+          fs.cpSync(srcDir, dstDir, { recursive: true });
+          copied.push(o.dir);
+        } catch (e) {
+          bad(`${s.target.name}：复制 ${o.dir} 失败 —— ${e.message}`);
+        }
+      }
+      if (copied.length) log(`  ✓ ${s.target.name}：从主目标补齐 ${copied.join('、')}`);
+      else log(`  · ${s.target.name}：无可补齐项`);
+    }
   }
 }
 
@@ -350,6 +471,9 @@ log('\n6. 安装本套件');
 const installArgs = [path.join(__dirname, 'install.js')];
 if (DRY) installArgs.push('--dry-run');
 if (FORCE) installArgs.push('--force');
+if (opts.ids.length) installArgs.push('--target', opts.ids.join(','));
+installArgs.push('--scope', opts.scope);
+if (opts.root) installArgs.push('--root', opts.root);
 const ins = run(process.execPath, installArgs);
 log(ins.out.trimEnd());
 if (ins.code !== 0) {
@@ -368,7 +492,9 @@ if (NO_TESTS) {
   log('\n7. 回归测试 —— 已指定 --no-tests，跳过');
 } else {
   log('\n7. 回归测试');
-  const testFile = path.join(skillsDir, 'pcb-flow', 'tests', 'all.js');
+
+  // 7a 四个 skill 的领域用例
+  const testFile = path.join(primaryRoot, 'pcb-flow', 'tests', 'all.js');
   if (!exists(testFile)) {
     bad('找不到测试入口：' + testFile);
     testsOk = false;
@@ -379,6 +505,18 @@ if (NO_TESTS) {
     testsOk = r.code === 0;
     if (!testsOk) bad('回归测试未全绿 —— 如实报告，不要当作已装好');
   }
+
+  // 7b 装配器自己的用例（多目标解析、不写盘、不覆盖）。只在仓库里跑得到。
+  const toolsTests = path.join(repoRoot, 'tools', 'tests', 'run.js');
+  if (exists(toolsTests)) {
+    const r = run(process.execPath, [toolsTests], { timeout: 300000 });
+    const line = r.out.trimEnd().split('\n').filter((x) => /→\s*\d+ 通过/.test(x)).pop();
+    log('  装配器自测：' + (line ? line.trim() : '输出异常'));
+    if (r.code !== 0) {
+      testsOk = false;
+      bad('装配器自测未全绿');
+    }
+  }
 }
 
 // ───────────────────────── 8. 装配报告
@@ -388,6 +526,17 @@ const report = {
   platform: `${process.platform} ${process.arch}`,
   node: nodeVer,
   minEdaVersion: MIN_EDA_VERSION,
+  scope: res.scope,
+  targets: stateByTarget.map((s) => ({
+    id: s.target.id,
+    name: s.target.name,
+    dir: s.target.dir,
+    detected: !!s.target.detected,
+    primary: s === primary,
+    officialSkills: s.official.map((o) => ({
+      dir: o.dir, repo: o.repo, role: o.role, installed: o.ok, commit: o.commit, remote: o.remote,
+    })),
+  })),
   eda: eda ? {
     ok: !!eda.ok,
     product: eda.product || null,
@@ -400,10 +549,7 @@ const report = {
     ambiguous: !!eda.ambiguous,
     meetsMinVersion: edaOk,
   } : null,
-  officialSkills: officialState.map((s) => ({
-    dir: s.dir, repo: s.repo, role: s.role, installed: s.ok, commit: s.commit, remote: s.remote,
-  })),
-  ourSkills: ourState.map((s) => ({ name: s.name, installed: true })),
+  ourSkills: ourState.map((s) => ({ target: s.target, name: s.name, installed: true })),
   tests: testsOk,
 };
 
@@ -419,9 +565,15 @@ try {
 log('\n' + '─'.repeat(60));
 const problems = [];
 if (!edaOk) problems.push('EDA Pro 不可用（装客户端 v' + MIN_EDA_VERSION + '+ 后重跑）');
-const stillMissing = OFFICIAL.filter((d) => d.role === 'required' && !exists(path.join(skillsDir, d.dir, 'SKILL.md')));
-if (stillMissing.length) problems.push('仍缺必需官方 skill：' + stillMissing.map((s) => s.dir).join('、'));
+const primaryStill = res.scope === 'project'
+  ? []
+  : primary.official.filter((o) => o.role === 'required' && !exists(path.join(primary.target.dir, o.dir, 'SKILL.md')));
+if (primaryStill.length) problems.push('主目标仍缺必需官方 skill：' + primaryStill.map((o) => o.dir).join('、'));
 if (testsOk === false) problems.push('回归测试未全绿');
+
+// 次目标缺官方 skill 只提示不判失败：它能装、能跑本套件，只是 mech.js 那边会降级。
+const degraded = res.scope === 'project' ? [] : targets.filter((t) => OFFICIAL.some((o) => o.role === 'required'
+  && !exists(path.join(t.dir, o.dir, 'SKILL.md'))));
 
 if (problems.length) {
   log('装配完成，但有以下问题：');
@@ -429,5 +581,14 @@ if (problems.length) {
   process.exit(1);
 }
 
-log('装配完成。可以开始用了：');
-log('  node ~/.workbuddy/skills/pcb-flow/scripts/flow.js status --project <工程>');
+if (degraded.length) {
+  log('提示：以下目标缺官方 skill，那儿的 mech.js 会报"几何解析不可用"：');
+  for (const t of degraded) log(`  · ${t.name}（${t.dir}）`);
+  log('  手动补：把主目标的 easyeda-* 目录整个拷过去即可');
+}
+
+log(`装配完成（${targets.length} 个目标：${targets.map((t) => t.name).join('、')}）。可以开始用了：`);
+if (targets.length > 3) {
+  log('  （装得多是因为探测到多个 Agent。只想要某一家：--target claude,workbuddy）');
+}
+log(`  node "${path.join(primaryRoot, 'pcb-flow', 'scripts', 'flow.js')}" status --project <工程>`);

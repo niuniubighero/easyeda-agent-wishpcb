@@ -23,13 +23,23 @@
 const fs = require('fs');
 const path = require('path');
 
+/** 各家 Agent 的用户级配置目录名（HOME 下）。探测顺序即优先级。 */
+const AGENT_DIRS = [
+  '.claude', '.codex', '.cursor', '.agents', '.gemini',
+  '.workbuddy', '.config/opencode', '.trae', '.windsurf', '.openclaw',
+];
+
 // ---------------------------------------------------------------- 复用电气档
 function loadIntake() {
   const candidates = [
     process.env.EPRJ3_INTAKE,
+    // 同级目录优先：easyeda-eprj3 与本 skill 装在同一个 skills 根下
     path.join(__dirname, '..', '..', 'easyeda-eprj3', 'scripts', 'lib', 'intake.js'),
-    path.join(process.env.HOME || process.env.USERPROFILE || '', '.workbuddy', 'skills', 'easyeda-eprj3', 'scripts', 'lib', 'intake.js'),
   ].filter(Boolean);
+  const home = process.env.HOME || process.env.USERPROFILE || '';
+  for (const d of AGENT_DIRS) {
+    if (home) candidates.push(path.join(home, d, 'skills', 'easyeda-eprj3', 'scripts', 'lib', 'intake.js'));
+  }
   for (const p of candidates) {
     try { return require(path.resolve(p)); } catch (e) { /* 试下一个 */ }
   }

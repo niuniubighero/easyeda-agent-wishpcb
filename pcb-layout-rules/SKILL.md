@@ -12,7 +12,7 @@ description: >-
   placement review, can we fab this board）时使用。本 skill 只做机械门禁，不布线、
   不铺铜、不改 design.json 几何——改坐标回 easyeda-eprj3。
 metadata:
-  version: "0.2.0"
+  version: "0.3.0"
 ---
 
 # PCB 机械规则门禁
@@ -48,7 +48,8 @@ metadata:
 ## 用法
 
 ```bash
-S=~/.workbuddy/skills/pcb-layout-rules/scripts
+SKILLS=${SKILLS:-~/.workbuddy/skills}    # 换成你的 skills 根：~/.claude/skills / ~/.codex/skills 等
+S=$SKILLS/pcb-layout-rules/scripts
 PCB=<工程>/pcb/PCB1.epcb2     # 或 .eprj3（自动找同目录 pcb/*.epcb2）
 
 node $S/mech.js check --pcb "$PCB" --lock selection.lock.json [--layout layout.json] [--json]
@@ -81,7 +82,7 @@ node $S/mech.js explain M007   # 某条的判据与修法
 
 ```bash
 # 选型锁必须已冻结
-node ~/.workbuddy/skills/pcb-requirements/scripts/select.js freeze --lock selection.lock.json
+node $SKILLS/pcb-requirements/scripts/select.js freeze --lock selection.lock.json
 ```
 
 `mech.js` 会拒绝未冻结的锁。**尺寸来源必须先冻结，否则机械检查没有基准。**
@@ -171,8 +172,8 @@ exit 1 = 有阻断项，不许交付。
 ## 回归测试
 
 ```bash
-node ~/.workbuddy/skills/pcb-layout-rules/tests/run.js
-node ~/.workbuddy/skills/pcb-flow/tests/all.js mech
+node $SKILLS/pcb-layout-rules/tests/run.js
+node $SKILLS/pcb-flow/tests/all.js mech
 ```
 
 M001–M012 每条都有"该抓的抓住"和"不该误报的不报"两类用例，另有基准板必须 exit 0 的前置断言（基准不干净，后面所有"抓到了"都不可信）。

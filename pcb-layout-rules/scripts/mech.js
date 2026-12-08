@@ -41,6 +41,12 @@ const path = require('path');
 
 const MIL = 0.0254;
 
+/** 各家 Agent 的用户级配置目录名（HOME 下）。探测顺序即优先级。 */
+const AGENT_DIRS = [
+  '.claude', '.codex', '.cursor', '.agents', '.gemini',
+  '.workbuddy', '.config/opencode', '.trae', '.windsurf', '.openclaw',
+];
+
 const RULES = {
   M001: { level: 'error', text: '器件超出板框上限' },
   M002: { level: 'error', text: '器件本体超出板框' },
@@ -126,9 +132,15 @@ function expandRect(r, d) {
 function loadEprj3() {
   const candidates = [
     process.env.EPRJ3_LIB,
+    // 同级目录优先：easyeda-eprj3 与本 skill 装在同一个 skills 根下，
+    // 无论这个根是 ~/.claude/skills 还是 ~/.workbuddy/skills 都成立。
     path.join(__dirname, '..', '..', 'easyeda-eprj3', 'scripts', 'lib'),
-    path.join(process.env.HOME || process.env.USERPROFILE || '', '.workbuddy', 'skills', 'easyeda-eprj3', 'scripts', 'lib'),
   ].filter(Boolean);
+  // 兜底探测：只被单独拷走时，去各家 Agent 的用户级目录里找。
+  const home = process.env.HOME || process.env.USERPROFILE || '';
+  for (const d of AGENT_DIRS) {
+    if (home) candidates.push(path.join(home, d, 'skills', 'easyeda-eprj3', 'scripts', 'lib'));
+  }
   for (const p of candidates) {
     try {
       return {

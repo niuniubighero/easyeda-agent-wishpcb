@@ -10,7 +10,7 @@ description: >-
   时使用。本 skill 只做需求与选型，不碰几何布局、不写 design.json、不布线——那是
   easyeda-eprj3 和 pcb-layout-rules 的事。
 metadata:
-  version: "0.2.0"
+  version: "0.3.0"
 ---
 
 # PCB 需求对齐与选型冻结
@@ -39,7 +39,8 @@ metadata:
 规则必须是可执行检查，不是文字承诺。两个脚本都不可绕过。
 
 ```bash
-S=~/.workbuddy/skills/pcb-requirements/scripts
+SKILLS=${SKILLS:-~/.workbuddy/skills}    # 换成你的 skills 根：~/.claude/skills / ~/.codex/skills 等
+S=$SKILLS/pcb-requirements/scripts
 
 # 门禁 1：需求采集
 node $S/req.js template --out req.json
@@ -234,8 +235,8 @@ node $S/select.js freeze --lock selection.lock.json
 ## 回归测试
 
 ```bash
-node ~/.workbuddy/skills/pcb-requirements/tests/run.js
-node ~/.workbuddy/skills/pcb-flow/tests/all.js req      # 或走统一入口
+node $SKILLS/pcb-requirements/tests/run.js
+node $SKILLS/pcb-flow/tests/all.js req      # 或走统一入口
 ```
 
 覆盖：必填拦截（8 项 + 对象型 `max_size_mm`）、`select.js` 全部阻断项（缺高度/缺来源/缺外伸/板厚与沉板型号/单面回流/限高/超板框/位号重复）、`fetch-price.js` 的料号校验、跳过与 `--force`、不碰尺寸字段、裁剪后如实标注。
