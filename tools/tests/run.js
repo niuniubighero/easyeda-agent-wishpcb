@@ -244,5 +244,107 @@ s.test('flow.js：装在任意 skills 根下都能找到同级上游脚本（不
   } finally { H.rmrf(home); H.rmrf(root); }
 });
 
+// ---------------------------------------------------------------- 立创商城 skill
+const zlib = require('zlib');
+const Z = require('../zip');
+const L = require('../lcsc');
+
+/**
+ * 造个最小 zip。CRC 一律填 0 —— 解压器只按中央目录长度 + deflate 还原，
+ * 不校验 CRC（校验不通过也不该拦安装，包的真实性由 https 保证）。
+ */
+function makeZip(items) {
+  const body = [];
+  const cen = [];
+  let offset = 0;
+  for (const it of items) {
+    const name = Buffer.from(it.name, 'utf8');
+    const raw = Buffer.from(it.data, 'utf8');
+    const data = it.deflate ? zlib.deflateRawSync(raw) : raw;
+    const method = it.deflate ? 8 : 0;
+    const lh = Buffer.alloc(30);
+    lh.writeUInt32LE(0x04034b50, 0);
+    lh.writeUInt16LE(20, 4);
+    lh.writeUInt16LE(method, 8);
+    lh.writeUInt32LE(data.length, 18);
+    lh.writeUInt32LE(raw.length, 22);
+    lh.writeUInt16LE(name.length, 26);
+    const c = Buffer.alloc(46);
+    c.writeUInt32LE(0x02014b50, 0);
+    c.writeUInt16LE(20, 4);
+    c.writeUInt16LE(20, 6);
+    c.writeUInt16LE(method, 10);
+    c.writeUInt32LE(data.length, 20);
+    c.writeUInt32LE(raw.length, 24);
+    c.writeUInt16LE(name.length, 28);
+    c.writeUInt32LE(offset, 42);
+    body.push(lh, name, data);
+    cen.push(c, name);
+    offset += 30 + name.length + data.length;
+  }
+  const cd = Buffer.concat(cen);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(items.length, 8);
+  eocd.writeUInt16LE(items.length, 10);
+  eocd.writeUInt32LE(cd.length, 12);
+  eocd.writeUInt32LE(offset, 16);
+  return Buffer.concat([...body, cd, eocd]);
+}
+
+s.test('zip：store 与 deflate 两种条目都能还原（不依赖系统 unzip）', () => {
+  const zip = makeZip([
+    { name: 'a/store.txt', data: '原文中文', deflate: false },
+    { name: 'b/deflate.txt', data: '压缩过的中文内容', deflate: true },
+  ]);
+  const out = Z.unzip(zip);
+  H.eq(out.length, 2, '两个条目都要解出来');
+  H.eq(out[0].data.toString('utf8'), '原文中文', 'store 应逐字节一致');
+  H.eq(out[1].data.toString('utf8'), '压缩过的中文内容', 'deflate 应还原成原文');
+});
+
+s.test('zip：拒绝 ../ 与绝对路径，压缩包不能写到目标目录外', () => {
+  let e1 = '';
+  try { Z.safeJoin('/tmp/x', '../../etc/passwd'); } catch (e) { e1 = e.message; }
+  H.ok(/穿越|\.\./.test(e1), `应拒绝 ..，实际：${e1}`);
+  let e2 = '';
+  try { Z.safeJoin('/tmp/x', 'C:/Windows/evil.dll'); } catch (e) { e2 = e.message; }
+  H.ok(/绝对路径/.test(e2), `应拒绝盘符绝对路径，实际：${e2}`);
+});
+
+s.test('lcsc：包内没有 SKILL.md 就不当技能包', () => {
+  const bad = makeZip([{ name: 'lcsc-agent/readme.txt', data: 'x' }]);
+  let msg = '';
+  try { L.readPackage(bad); } catch (e) { msg = e.message; }
+  H.ok(/SKILL\.md/.test(msg), `应该说清缺 SKILL.md，实际：${msg}`);
+});
+
+s.test('lcsc：装包时跳过 .credentials，凭据只能由用户自己的 key 写', () => {
+  const root = H.mkTmp('lcscroot');
+  try {
+    const pkg = L.readPackage(makeZip([
+      { name: 'lcsc-agent/SKILL.md', data: '---\nname: lcsc-agent\n---\n', deflate: true },
+      { name: 'lcsc-agent/_meta.json', data: '{"version":"9.9.9"}' },
+      { name: 'lcsc-agent/.credentials/lcsc_apikey', data: 'packed-secret' },
+    ]));
+    H.eq(pkg.version, '9.9.9', '版本应取自 _meta.json');
+    const r = L.install(root, pkg.entries);
+    H.ok(has(path.join(r.dir, 'SKILL.md')), 'SKILL.md 应落地');
+    H.ok(!has(path.join(r.dir, '.credentials', 'lcsc_apikey')), '包里的凭据文件不许装进来');
+  } finally { H.rmrf(root); }
+});
+
+s.test('lcsc：凭据写入后能读回同一份值（值为假数据，仅验通路）', () => {
+  const root = H.mkTmp('lcscroot');
+  try {
+    const dir = path.join(root, 'lcsc-agent');
+    fs.mkdirSync(dir, { recursive: true });
+    H.ok(!L.readKey(dir), '没写过时应返回 null，不能凭猜');
+    const f = L.writeKey(dir, 'Bearer dummy-for-test');
+    H.eq(path.basename(f), 'lcsc_apikey', '文件名按官方规范');
+    H.eq(L.readKey(dir), 'dummy-for-test', '用户多写的 Bearer 前缀应被去掉');
+  } finally { H.rmrf(root); }
+});
+
 module.exports = s;
 if (require.main === module) process.exit(s.runAll() ? 1 : 0);

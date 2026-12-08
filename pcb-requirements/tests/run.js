@@ -459,6 +459,19 @@ s.test('fetch-price：鉴权头必须是 Authorization: Bearer', () => {
     JSON.stringify({ apikey: 'k3' }), '换头名是给别的部署形态留的，换名时不加 Bearer');
 });
 
+s.test('fetch-price：LCSC_KEY_FILE 指到文件时可用；不指就用环境变量，不自己翻目录', () => {
+  const d = tmp();
+  try {
+    const f = path.join(d, 'k');
+    H.write(f, 'from-file\n');
+    H.eq(authHeaders({ LCSC_KEY_FILE: f }).Authorization, 'Bearer from-file',
+      '显式指定的凭据文件应当生效（bootstrap 就是这么落盘的）');
+    let msg = '';
+    try { authHeaders({ LCSC_KEY_FILE: path.join(d, 'nope') }); } catch (e) { msg = e.message; }
+    H.ok(/LCSC_API_KEY/.test(msg), '文件读不到就回到报错路径，不许静默当成匿名请求');
+  } finally { H.rmrf(d); }
+});
+
 s.test('fetch-price：无 key 时立刻报错，不发匿名请求', () => {
   let msg = '';
   try { authHeaders({}); } catch (e) { msg = e.message; }

@@ -155,11 +155,19 @@ function normalize(raw) {
  * 鉴权头。官方契约是 `Authorization: Bearer <key>`（lcsc-agent SKILL.md 凭据来源一节）。
  * 早期这里默认写成 `apikey: <key>`，跟端点契约不符 —— 带着正确 key 也照样 401。
  * 保留 LCSC_AUTH_HEADER 是为了别的部署形态（换头名时不加 Bearer 前缀）。
+ *
+ * 凭证只认两个**显式**来源：环境变量，或 LCSC_KEY_FILE 指到的那一个文件。
+ * 不做目录扫描 —— 工具自己到处翻凭据文件，行为上和窃取没有区别，
+ * 也不该由脚本替用户决定读哪个文件。
  */
 function authHeaders(env) {
-  const key = env.LCSC_API_KEY;
+  let key = env.LCSC_API_KEY ? String(env.LCSC_API_KEY).trim() : '';
+  if (!key && env.LCSC_KEY_FILE) {
+    try { key = fs.readFileSync(env.LCSC_KEY_FILE, 'utf8').trim().replace(/^Bearer\s+/i, ''); } catch (e) { key = ''; }
+  }
   if (!key) {
-    throw new Error('需要 LCSC_API_KEY 环境变量。不想管凭证就用 --from-json 把 Agent 调 MCP 的原始返回喂进来。');
+    throw new Error('没有可用的 API 凭证。设 LCSC_API_KEY，或 LCSC_KEY_FILE 指到凭据文件；'
+      + '不想管凭证就用 --from-json 把 Agent 调 MCP 的原始返回喂进来。');
   }
   const name = env.LCSC_AUTH_HEADER || 'Authorization';
   const value = name.toLowerCase() === 'authorization'

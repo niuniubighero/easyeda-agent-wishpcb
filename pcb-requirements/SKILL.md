@@ -10,7 +10,7 @@ description: >-
   时使用。本 skill 只做需求与选型，不碰几何布局、不写 design.json、不布线——那是
   easyeda-eprj3 和 pcb-layout-rules 的事。
 metadata:
-  version: "0.3.3"
+  version: "0.4.0"
 ---
 
 # PCB 需求对齐与选型冻结
@@ -69,10 +69,15 @@ node $S/fetch-price.js --lock selection.lock.json --show
 node $S/fetch-price.js --lock selection.lock.json --from-json raw.json --ref J1
 node $S/fetch-price.js --lock selection.lock.json --from-json - --ref J1     # 从 stdin
 
-# 联网：自己走 MCP streamable-http（需 LCSC_API_KEY 环境变量）
-node $S/fetch-price.js --lock selection.lock.json --lcsc C2906290 --live
+# 联网：自己走 MCP streamable-http（需凭证，两条显式来源任选其一）
+node $S/fetch-price.js --lock selection.lock.json --lcsc C2906290 --live            # 读 LCSC_API_KEY
+LCSC_KEY_FILE=~/.claude/skills/lcsc-agent/.credentials/lcsc_apikey \
+  node $S/fetch-price.js --lock selection.lock.json --lcsc C2906290 --live          # 读官方凭据文件
 node $S/fetch-price.js --lock selection.lock.json --all --live
 ```
+
+凭证只认两个**显式**来源（环境变量 / `LCSC_KEY_FILE`）。脚本不会自己翻目录找 key ——
+工具到处搜凭据文件，行为上和窃取没有区别。
 
 **官方 MCP 已裁剪查询类字段（lcsc-agent SKILL.md 3.11，2026-12-08 实测确认）。**
 写进锁里的是什么、不是什么：

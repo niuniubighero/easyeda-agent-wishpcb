@@ -12,6 +12,8 @@
  *   node tools/bootstrap.js --no-official 不碰官方 skill（已自行装好时用）
  *   node tools/bootstrap.js --no-tests    跳过回归测试
  *   node tools/bootstrap.js --force       覆盖已装的本套件（官方 skill 仍默认不动）
+ *   node tools/bootstrap.js --lcsc-key <key>  顺带装立创商城 skill 并写入凭据
+ *   node tools/bootstrap.js --no-lcsc     不装立创商城 skill
  *
  * 设计原则：
  * - EDA Pro 探测一律调 easyeda-cli 官方探测器，不自己实现第二套路径猜测。
@@ -20,6 +22,8 @@
  * - 目标 Agent 靠实证探测（tools/targets.js），不写死 WorkBuddy。
  * - 官方 skill 必须与四个 pcb-* skill 落在**同一个 skills 根**：四个 skill 是按
  *   同级目录找 easyeda-eprj3 的。所以每个目标都要有一份，先 clone 一次再复制。
+ * - 立创商城 skill 走官方 zip 分发（tools/lcsc.js），与 GitHub 那条路无关；
+ *   凭据按官方规范落 <skill>/.credentials/lcsc_apikey，不进环境变量、不进对话。
  */
 
 const fs = require('fs');
@@ -33,7 +37,18 @@ const DRY = args.includes('--dry-run');
 const FORCE = args.includes('--force');
 const NO_OFFICIAL = args.includes('--no-official');
 const NO_TESTS = args.includes('--no-tests');
+const NO_LCSC = args.includes('--no-lcsc');
 const LIST_ONLY = args.includes('--list-targets');
+const L = require('./lcsc');
+
+/** 取 `--name value` 或 `--name=value` 的值。 */
+function argValue(name) {
+  for (let i = 0; i < args.length; i += 1) {
+    if (args[i] === name) return args[i + 1] && !args[i + 1].startsWith('--') ? args[i + 1] : '';
+    if (args[i].startsWith(name + '=')) return args[i].slice(name.length + 1);
+  }
+  return '';
+}
 
 const opts = T.parseArgs(args);
 const repoRoot = path.resolve(__dirname, '..');
@@ -330,9 +345,21 @@ for (const t of targets) {
   else warn(`${t.name}：已装 ${n}/4`);
 }
 
-// lcsc-mcp 是标准远程 MCP（https://agent.szlcsc.com/mcp + Bearer API Key），与宿主无关。
-log('  · lcsc-mcp：标准远程 MCP，任何支持 streamable-http 的客户端都能连；');
-log('    只服务 S2 选型，缺了流程照样能跑。配置见 README「立创商城 MCP」一节');
+// 立创商城 skill 的现状。它不属于本套件，但 S2 选型离不开它，所以一起装。
+const lcscState = targets.map((t) => {
+  const dir = path.join(t.dir, L.SKILL_DIR);
+  const ok = exists(path.join(dir, 'SKILL.md'));
+  return {
+    target: t, dir, ok,
+    version: ok ? L.skillVersion(dir) : null,
+    hasKey: ok ? !!L.readKey(dir) : false,
+  };
+});
+log('  · 立创商城 skill（lcsc-agent）：');
+for (const s of lcscState) {
+  if (!s.ok) log(`    · ${s.target.name}：未安装`);
+  else log(`    ✓ ${s.target.name}：${s.version ? 'v' + s.version : '版本未知'}${s.hasKey ? '，凭据已就位' : '，无凭据'}`);
+}
 
 // ───────────────────────── 汇总（--check）
 // 就绪判据只看主目标：其他目标的官方 skill 会在装配时从主目标复制过来，
@@ -353,6 +380,14 @@ if (CHECK_ONLY) {
   log('\n' + '─'.repeat(60));
   if (pending.length) {
     log(`待补齐：${pending.map((s) => s.target.name).join('、')} 会在装配时同步官方 skill`);
+  }
+  const lcscMissing = lcscState.filter((s) => !s.ok);
+  if (lcscMissing.length) {
+    log(`待补齐：${lcscMissing.map((s) => s.target.name).join('、')} 未装 lcsc-agent，装配时自动下载`);
+  }
+  if (!lcscState.some((s) => s.hasKey) && !(process.env.LCSC_API_KEY || argValue('--lcsc-key'))) {
+    log(`待补凭据：还没立创 API Key —— 去 ${L.KEY_PORTAL} 生成，`
+      + '用 --lcsc-key <key> 重跑一次即可写入（也可以先装完再用环境变量 LCSC_API_KEY）');
   }
   if (blockers.length) {
     log('未就绪：' + blockers.join('；'));
@@ -482,19 +517,103 @@ if (ins.code !== 0) {
   process.exit(ins.code || 1);
 }
 
+// ───────────────────────── 7. 立创商城 skill
+log('\n7. 立创商城 skill（lcsc-agent）');
+const lcscKey = String(process.env.LCSC_API_KEY || argValue('--lcsc-key') || '').trim();
+const lcscReport = { ok: null, version: null, key: null, verify: null, error: null };
+
+if (NO_LCSC) {
+  log('  · 已指定 --no-lcsc，跳过');
+} else {
+  const projScope = res.scope === 'project';
+  // 项目级不写凭据：那个目录会被 git 提交 / 被打包分享，key 进去就是泄漏。
+  const writeKey = !!lcscKey && !projScope;
+
+  if (DRY) {
+    log(`  ~ 下载 ${L.PACKAGE_URL}（约 110 KB）`);
+    for (const s of lcscState) {
+      log(`  ~ ${s.target.name}：${s.ok
+        ? `已装 ${s.version ? 'v' + s.version : '（版本未知）'}，与包内版本不同才覆盖`
+        : '将安装到 ' + s.dir}`);
+    }
+    if (writeKey) log('  ~ API Key 写入各目标的 <skill>/.credentials/lcsc_apikey（600），不动技能文件');
+    else if (lcscKey && projScope) log('  ~ 项目级：只装 skill，不写凭据（工程会被提交 / 分享）');
+    else log('  ~ 没给 API Key：只装 skill，凭据留空');
+    log('  ~ 给了 Key 就跑一次 tools/list 自检');
+  } else {
+    // 下载与自检都放子进程：bootstrap 是同步脚本，且这样 key 只经环境变量传递。
+    const cli = [path.join(__dirname, 'lcsc.js'), 'install'];
+    for (const s of lcscState) cli.push('--roots', s.target.dir);
+    if (!writeKey) cli.push('--no-key');
+    cli.push('--json');
+
+    const r = run(process.execPath, cli, {
+      timeout: 180000,
+      env: writeKey ? Object.assign({}, process.env, { LCSC_API_KEY: lcscKey }) : process.env,
+    });
+    let pkgOut = null;
+    const brace = r.out.indexOf('{');
+    if (brace >= 0) { try { pkgOut = JSON.parse(r.out.slice(brace)); } catch (e) { /* 下面按失败处理 */ } }
+
+    if (!pkgOut) {
+      lcscReport.ok = false;
+      lcscReport.error = '下载或解压失败';
+      bad('下载失败：' + (r.out.trim().split('\n').pop() || '未知原因'));
+      log(`    手动：浏览器打开 ${L.PACKAGE_URL} 下载，解压后把 lcsc-agent 整个目录放进 skills 根`);
+    } else {
+      lcscReport.ok = pkgOut.ok;
+      lcscReport.version = pkgOut.version;
+      lcscReport.key = writeKey ? 'written' : 'none';
+      log(`  ✓ 包 v${pkgOut.version || '?'} / ${Math.round((pkgOut.bytes || 0) / 1024)} KB / ${pkgOut.roots[0] ? pkgOut.roots[0].files : '?'} 个文件`);
+      for (const o of pkgOut.roots) {
+        const name = (lcscState.find((s) => s.target.dir === o.root) || {}).target;
+        if (o.ok) log(`  ✓ ${name ? name.name : o.root}：${o.key === 'written' ? '已装，凭据已写入' : o.key === 'kept' ? '已装，沿用已有凭据' : '已装'}`);
+        else bad(`${name ? name.name : o.root}：${o.error}`);
+      }
+      if (writeKey) log('  · Key 只落在本地凭据文件，不进环境变量、不进对话');
+    }
+
+    // 连通自检。只有 Skill 已装且拿得到凭据才跑；没有 key 就如实说，不装作能用。
+    const lcscMain = path.join(primary.target.dir, L.SKILL_DIR);
+    const haveKey = writeKey || !!L.readKey(lcscMain);
+    if (!exists(path.join(lcscMain, 'SKILL.md'))) {
+      bad('主目标没有 lcsc-agent，无法自检');
+      lcscReport.verify = { ok: false, reason: 'not-installed' };
+    } else if (!haveKey) {
+      log('  · 没有凭据，跳过连通自检');
+      log(`    去 ${L.KEY_PORTAL} 生成 key，再跑：node tools/bootstrap.js --lcsc-key <key> --no-official --no-tests`);
+      lcscReport.verify = { ok: false, reason: 'no-key' };
+    } else {
+      const v = run(process.execPath, [path.join(__dirname, 'lcsc.js'), 'verify', '--roots', lcscMain, '--json'], { timeout: 60000 });
+      let vj = null;
+      const vb = v.out.indexOf('{');
+      if (vb >= 0) { try { vj = JSON.parse(v.out.slice(vb)); } catch (e) { /* 按失败处理 */ } }
+      lcscReport.verify = vj || { ok: false, reason: 'no-output' };
+      if (vj && vj.ok) {
+        log(`  ✓ 连通自检通过：${vj.tools.length} 个工具齐全${vj.sessionId ? '（会话已建立）' : ''}`);
+      } else {
+        bad('连通自检未通过：' + ((vj && vj.error) || '无返回'));
+      }
+    }
+
+    log('  · MCP 注册要改各家客户端自己的配置文件，本脚本不代改（格式与作用域各不相同）：');
+    log('    查看可直接粘贴的片段：node tools/lcsc.js snippets');
+  }
+}
+
 if (DRY) {
   log('\n--dry-run 结束，未做任何改动。');
   process.exit(0);
 }
 
-// ───────────────────────── 7. 回归测试
+// ───────────────────────── 8. 回归测试
 let testsOk = null;
 if (NO_TESTS) {
-  log('\n7. 回归测试 —— 已指定 --no-tests，跳过');
+  log('\n8. 回归测试 —— 已指定 --no-tests，跳过');
 } else {
-  log('\n7. 回归测试');
+  log('\n8. 回归测试');
 
-  // 7a 四个 skill 的领域用例
+  // 8a 四个 skill 的领域用例
   const testFile = path.join(primaryRoot, 'pcb-flow', 'tests', 'all.js');
   if (!exists(testFile)) {
     bad('找不到测试入口：' + testFile);
@@ -507,7 +626,7 @@ if (NO_TESTS) {
     if (!testsOk) bad('回归测试未全绿 —— 如实报告，不要当作已装好');
   }
 
-  // 7b 装配器自己的用例（多目标解析、不写盘、不覆盖）。只在仓库里跑得到。
+  // 8b 装配器自己的用例（多目标解析、不写盘、不覆盖）。只在仓库里跑得到。
   const toolsTests = path.join(repoRoot, 'tools', 'tests', 'run.js');
   if (exists(toolsTests)) {
     const r = run(process.execPath, [toolsTests], { timeout: 300000 });
@@ -520,7 +639,7 @@ if (NO_TESTS) {
   }
 }
 
-// ───────────────────────── 8. 装配报告
+// ───────────────────────── 9. 装配报告
 const report = {
   schema: 'pcb-agent-assembly/1',
   at: new Date().toISOString(),
@@ -551,6 +670,17 @@ const report = {
     meetsMinVersion: edaOk,
   } : null,
   ourSkills: ourState.map((s) => ({ target: s.target, name: s.name, installed: true })),
+  lcsc: {
+    skipped: NO_LCSC,
+    ok: lcscReport.ok,
+    version: lcscReport.version,
+    key: lcscReport.key,
+    endpoint: L.MCP_ENDPOINT,
+    verify: lcscReport.verify,
+    targets: lcscState.map((s) => ({
+      id: s.target.id, dir: s.dir, installed: s.ok, version: s.version, hasKey: s.hasKey,
+    })),
+  },
   tests: testsOk,
 };
 
@@ -571,6 +701,11 @@ const primaryStill = res.scope === 'project'
   : primary.official.filter((o) => o.role === 'required' && !exists(path.join(primary.target.dir, o.dir, 'SKILL.md')));
 if (primaryStill.length) problems.push('主目标仍缺必需官方 skill：' + primaryStill.map((o) => o.dir).join('、'));
 if (testsOk === false) problems.push('回归测试未全绿');
+// 立创 skill 装不上要报出来：S2 没有它就只能靠猜型号参数，不该悄悄降级。
+if (!NO_LCSC && lcscReport.ok === false) problems.push('立创商城 skill 未装上（S2 选型拿不到价格 / 参数）');
+if (lcscReport.verify && lcscReport.verify.reason === 'auth') {
+  problems.push('立创 API Key 无效或过期（去 ' + L.KEY_PORTAL + ' 重新生成）');
+}
 
 // 次目标缺官方 skill 只提示不判失败：它能装、能跑本套件，只是 mech.js 那边会降级。
 const degraded = res.scope === 'project' ? [] : targets.filter((t) => OFFICIAL.some((o) => o.role === 'required'
@@ -593,3 +728,7 @@ if (targets.length > 3) {
   log('  （装得多是因为探测到多个 Agent。只想要某一家：--target claude,workbuddy）');
 }
 log(`  node "${path.join(primaryRoot, 'pcb-flow', 'scripts', 'flow.js')}" status --project <工程>`);
+if (!NO_LCSC && lcscReport.verify && lcscReport.verify.ok) {
+  log('  立创取价（凭据已就位，改锁前先 --show 看现状）：');
+  log(`    node "${path.join(primaryRoot, 'pcb-requirements', 'scripts', 'fetch-price.js')}" --lock <工程>/selection.lock.json --lcsc C2906290 --live`);
+}

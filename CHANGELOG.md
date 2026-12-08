@@ -1,5 +1,46 @@
 # Changelog
 
+## 0.4.0 — 2026-12-08
+
+立创商城不再当「可选依赖」放着让用户自己装 —— 它变成装配第 7 步，一条命令装齐。
+README 出英文版。
+
+### 立创 skill 进装配流程
+
+之前 `bootstrap.js` 只装 4 个 pcb-* skill 与官方 easyeda-* skill，立创那套要用户自己去市场点。
+但 S2 选型的事实来源全在它身上：不装就只能靠猜型号参数，那不叫「降级可用」。
+
+```bash
+node tools/bootstrap.js --lcsc-key <key>   # 装 skill + 落凭据 + 连通自检
+```
+
+- `tools/lcsc.js`：下载官方 zip → 解压到每个 skills 根 → 写凭据 → `tools/list` 自检 13 个工具
+- `tools/zip.js`：最小 zip 解压（store + deflate），不调 `unzip` / `tar` / PowerShell，
+  Windows 上不依赖 Git Bash；拒绝 `../` 与绝对路径
+- 凭据按官方 1.4 规范落 `<skill>/.credentials/lcsc_apikey`（600），
+  **不进环境变量、不进对话、不进 git**；`--scope project` 时不写凭据（工程会被提交/分享）
+- 自检只跑 `initialize → initialized → tools/list`，**只读**，不产生任何业务数据
+- 装不上或 401 都计入结论的 `✗`，不再悄悄降级
+
+### MCP 注册仍不代改
+
+各家客户端 MCP 配置的格式与作用域都不同（`~/.cursor/mcp.json` / `~/.codex/config.toml` /
+`.mcp.json` / WorkBuddy 连接器市场）。自动改用户的配置文件，出错代价远大于省那一次粘贴。
+改为 `node tools/lcsc.js snippets` 打印可直接使用的片段。
+
+### 凭证只认显式来源
+
+`fetch-price.js` 的 key 原来只读 `LCSC_API_KEY`。现在多一个 `LCSC_KEY_FILE`（指到具体文件）。
+**没有做目录扫描**——工具自己到处翻凭据文件，行为上和窃取没有区别，也不该由脚本替用户决定读哪个文件。
+
+### 文档
+
+- 新增 `README.en.md`，与中文版同结构；两边顶部互链
+- 中文 README：立创从「可选」改「必需（随装配装）」，补 `--lcsc-key`、装配第 5 步、目录结构
+- `AGENT.md`：第 1 步加入立创，写清「没有 key 就问用户一次、不要编、不要打进日志」；
+  排查表补两条（下载失败 / 401）
+- 用例数 109 → 110（新增 `LCSC_KEY_FILE` 用例），装配器 17 → 22（zip 与凭据 5 例）
+
 ## 0.3.3 — 2026-12-08
 
 README 重写。原文把「为什么存在」写成了长段自述（12-04 返工 8 轮那套），

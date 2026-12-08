@@ -14,11 +14,11 @@
 `raw.githubusercontent.com` 在国内偶发连不上（实测同一地址连续两次，一次 HTTP 000 一次 200）。抓取失败就换 CDN 镜像：
 
 ```
-读 https://gcore.jsdelivr.net/gh/niuniubighero/pcb-agent-skill@v0.3.3/AGENT.md，
+读 https://gcore.jsdelivr.net/gh/niuniubighero/pcb-agent-skill@v0.4.0/AGENT.md，
 按它说的把这套 PCB skill 装到你的 skills 目录并验证。
 ```
 
-**注意用 `@v0.3.3` 这个 tag，不要用 `@main`。** jsdelivr 对分支引用有缓存滞后——实测推完 `@main` 后仍返回旧版内容，手动 purge 也刷不掉。tag 不可变，无此问题。
+**注意用 `@v0.4.0` 这个 tag，不要用 `@main`。** jsdelivr 对分支引用有缓存滞后——实测推完 `@main` 后仍返回旧版内容，手动 purge 也刷不掉。tag 不可变，无此问题。
 
 ---
 
@@ -77,7 +77,20 @@ node tools/bootstrap.js
 4. 官方 skill 先 clone 进**主目标**（已装官方 skill 最多的那个），再复制到其余目标。
    `easyeda-cli`、`easyeda-eprj3` 必需；`easyeda-api-skill` 建议；
    `easyeda-format-skill`、`easyeda-schematic-review` 可选。已有的**一律不覆盖**
-5. 装本套件 4 个 skill 到**每一个**目标，然后跑 109 个领域用例 + 17 个装配器用例
+5. 装本套件 4 个 skill 到**每一个**目标，然后跑 110 个领域用例 + 22 个装配器用例
+6. 装**立创商城 skill**（`lcsc-agent`，官方 zip 分发）到每一个目标：解压技能包 → 写凭据
+   → `tools/list` 自检 13 个工具。**S2 选型靠它拿真实价格，装不上会报红**
+
+第 6 步要 API Key。**先看环境里有没有 `LCSC_API_KEY`，有就用；没有就问用户一次**——
+去 https://www.szlcsc.com/lc_agent.html 用立创账号生成，然后：
+
+```bash
+node tools/bootstrap.js --lcsc-key <key>
+```
+
+**不要自己编 key，也不要把 key 打进对话或日志。** 用户暂时不给，就先装 skill、留空凭据：
+`bootstrap` 会明确说「没有凭据，跳过连通自检」，这不影响 4 个 pcb-* skill 的完整性。
+`--scope project` 时脚本只装 skill 不写凭据（工程会被提交 / 分享）。
 
 先看会做什么不落地：
 
@@ -111,10 +124,17 @@ PCB_SKILLS_DIR=/opt/skills node tools/bootstrap.js   # 指哪装哪，忽略探�
 
 若 `git` 都没装，脚本会打印手动 `git clone` 命令，交给用户手动执行。
 
-**关于 `lcsc-mcp`（立创商城）**：它是可选依赖，**不绑任何宿主**。标准远程 MCP：
-`https://agent.szlcsc.com/mcp` + `Authorization: Bearer <LCSC_API_KEY>`，无 token 直接 `401 invalid_token`（实测）。
-Key 由用户在 https://www.szlcsc.com/lc_agent.html 用立创账号自己生成。
-缺了它流程能跑，只是 S2 选型拿不到实时价格与参数表——**不要因为没连上就说装失败了**。
+**关于立创商城（`lcsc-agent` skill + `lcsc-mcp`）**：S2 选型的事实来源，标准远程 MCP，
+**不绑任何宿主**：`https://agent.szlcsc.com/mcp` + `Authorization: Bearer <key>`，
+无 token 直接 `401 invalid_token`（实测）。
+
+- 技能包 `https://agent.szlcsc.com/skills/lcsc-agent.zip`，纯指令文档，装进 skills 根就能加载
+- 凭据落 `<skill>/.credentials/lcsc_apikey`（600），**不进环境变量、不进对话、不进 git**
+- Key 在 https://www.szlcsc.com/lc_agent.html 用立创账号生成
+- 装好了但**MCP 还没注册到客户端**时，skill 会引导用户去注册——这一步各家客户端配置文件格式
+  不同，`node tools/lcsc.js snippets` 会打印可直接粘贴的片段，**不要替用户改他的配置文件**
+
+没连上时如实说「选型拿不到实时价格与参数表」，**不要因为没连上就说整套装失败了**。
 
 ### 第 3 步：验证（不要跳过）
 
@@ -124,7 +144,7 @@ node <skills 根>/pcb-flow/tests/all.js
 
 `<skills 根>` 用 bootstrap 报出来的实际目录，例如 `~/.claude/skills` 或 `~/.workbuddy/skills`。
 
-**期望：`合计：109 通过 / 0 失败`。**
+**期望：`合计：110 通过 / 0 失败`。**
 
 - 全绿 → 报告完成，附上四层职责一句话总结。
 - 有失败 → **如实报告失败条数与内容**，不要粉饰。常见原因：Node 版本过低、缺 `easyeda-eprj3`、目标目录权限。
@@ -172,17 +192,22 @@ node $S/pcb-layout-rules/scripts/mech.js check --pcb <pcb.epcb2> --lock selectio
 node $S/pcb-design-review/scripts/review.js verify --project <工程> --deliver <交付包>
 ```
 
-### 价格取数（可选，需立创商城 MCP）
+### 价格取数（S2 需要，凭证两条路）
 
-**只有 S2 选型用到它，其余三层零依赖。** 断掉它选型会变笨，流程不会垮。
+其余三层零依赖，只有 `fetch-price.js` 联网。
 
 ```bash
 # 路线 A（零凭证，WorkBuddy 下只能走这条）：Agent 调 MCP 拿原始返回，喂给脚本
 node $S/pcb-requirements/scripts/fetch-price.js --lock selection.lock.json --from-json raw.json --ref J1
 
-# 路线 B（脚本自己走 MCP）：你手里有 API Key 时首选
+# 路线 B（脚本自己走 MCP）：手里有 key 时首选
 LCSC_API_KEY=xxx node $S/pcb-requirements/scripts/fetch-price.js --lock selection.lock.json --lcsc C2906290 --live
+LCSC_KEY_FILE=~/.claude/skills/lcsc-agent/.credentials/lcsc_apikey \
+  node $S/pcb-requirements/scripts/fetch-price.js --lock selection.lock.json --lcsc C2906290 --live
 ```
+
+凭证只认两个**显式**来源：环境变量，或 `LCSC_KEY_FILE` 指到的那一个文件。**不要自己扫目录找凭据文件**——
+工具到处搜凭据，行为上和窃取没有区别。
 
 MCP 端点对任何客户端都一样，没有私有协议：
 
@@ -235,7 +260,9 @@ WorkBuddy：连接器市场搜「立创商城」，按提示粘 Key。
 | `flow.js` 报 F013 | 上游脚本不可用（**按未通过处理，不回退**） | 检查该 skills 根下四个 skill 是否装全 |
 | 装完某个 Agent 里看不到 skill | 该 Agent 不读这个目录 | `node tools/install.js --list-targets` 看它的实际路径；Cursor 也读 `~/.claude/skills`，可只装那里 |
 | R008 报「design.json 是 1.016×0.762mm」 | 单位搞反 | `design.json` 的 `board` 单位是 **mil** |
-| `fetch-price --live` 报缺凭证 | 没设 `LCSC_API_KEY` | 设它，或改用 `--from-json` 喂 MCP 原始返回 |
+| `fetch-price --live` 报缺凭证 | 没给凭证 | 设 `LCSC_API_KEY`，或 `LCSC_KEY_FILE` 指到凭据文件，或改用 `--from-json` |
+| 装配第 7 步报「下载失败」 | 连不上 `agent.szlcsc.com` | 浏览器直接下那个 zip，解压后把 `lcsc-agent` 目录放进 skills 根；或换网络重跑 |
+| 立创自检报「鉴权失败 401」 | key 无效或过期 | 去 https://www.szlcsc.com/lc_agent.html 重新生成，`--lcsc-key` 重跑（凭据原地覆盖） |
 | 选型结果混进 C99 编号 | 社区库伪编号，不能下单 | 本地过滤 `^C99` |
 | 搜「按键」结果质量差 | 查询词太泛 | 换「轻触开关 贴片」这类具体词 |
 
