@@ -1,0 +1,33 @@
+# ---- 本仓库不纳入版本控制的内容 ----
+
+# 早期调研资料。其中 skill-lcsc-component-selection 自带嵌套 .git（别人的独立仓库），
+# 提交进来会变成 gitlink，clone 出来是空目录。它有自己的上游，不并入本仓库。
+参考/
+
+# 依赖与构建产物
+node_modules/
+*.log
+npm-debug.log*
+
+# 编辑器与系统
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# 本地临时产物
+tmp/
+*.tmp
+*.bak
+.cache/
+
+# 具体板子工程文件（测试用合成 fixture 写在系统临时目录，不落仓库）
+*.eprj3
+*.epcb2
+req.json
+selection.lock.json
+design.json
+layout.json
+pkg.json
+build.json

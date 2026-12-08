@@ -1,0 +1,449 @@
+'use strict';
+/**
+ * pcb-requirements 回归测试（req.js / select.js / fetch-price.js）。
+ *
+ * 这一层的价值全在"该拦的拦住"：需求必填没齐不许开工、选型尺寸没落实不许冻结。
+ * 所以每个用例都在断言具体的缺失项 / 阻断文案，而不是"能跑通"。
+ */
+const path = require('path');
+const H = require('../../pcb-flow/tests/lib/harness');
+const F = require('../../pcb-flow/tests/lib/fixtures');
+
+const S = (f) => H.skillScript('pcb-requirements', f);
+const s = new H.Suite('pcb-requirements');
+
+function tmp() { return H.mkTmp('req'); }
+
+// ---------------------------------------------------------------- req.js
+s.test('req：空模板 → exit 1，必填全部列出（含对象型 max_size_mm）', () => {
+  const d = tmp();
+  try {
+    const tpl = path.join(d, 'req.json');
+    H.code(H.run(S('req.js'), ['template', '--out', tpl]), 0, 'template 应成功');
+    const r = H.run(S('req.js'), ['check', '--req', tpl, '--json']);
+    H.code(r, 1, '空模板必须非零退出');
+    H.ok(r.json && r.json.ready === false, 'ready 必须为 false');
+    const keys = r.json.missing.map((m) => m.key);
+    for (const k of ['function', 'power.input', 'usage.scenario', 'enclosure.has_enclosure',
+      'assembly.who', 'assembly.reflow_sides', 'mechanical.max_size_mm']) {
+      H.ok(keys.includes(k), `必填缺失清单里应有 ${k}，实际: ${keys.join(',')}`);
+    }
+    // 模板自带一条示例接口，所以报的是子字段而不是数组本身
+    H.ok(keys.includes('interfaces_detail[0].overhang_mm'),
+      `插拔接口缺外伸量应报，实际: ${keys.join(',')}`);
+  } finally { H.rmrf(d); }
+});
+
+s.test('req：板框上限 {w:null,h:null} 必须算缺失（M001 依赖它）', () => {
+  const d = tmp();
+  try {
+    const req = F.goodReq();
+    req.mechanical.max_size_mm = { w: null, h: null };
+    const f = path.join(d, 'req.json');
+    H.write(f, req);
+    const r = H.run(S('req.js'), ['check', '--req', f, '--json']);
+    H.code(r, 1, '板框上限没定必须拦');
+    H.ok(r.json.missing.some((m) => m.key === 'mechanical.max_size_mm'), '应报 max_size_mm');
+  } finally { H.rmrf(d); }
+});
+
+s.test('req：板框上限只给一半（w 有 h 无）也算缺失', () => {
+  const d = tmp();
+  try {
+    const req = F.goodReq();
+    req.mechanical.max_size_mm = { w: 45, h: null };
+    const f = path.join(d, 'req.json');
+    H.write(f, req);
+    const r = H.run(S('req.js'), ['check', '--req', f, '--json']);
+    H.code(r, 1, '半个板框上限等于没定，必须拦');
+  } finally { H.rmrf(d); }
+});
+
+s.test('req：interfaces_detail 为空数组 → 报缺失', () => {
+  const d = tmp();
+  try {
+    const req = F.goodReq();
+    req.interfaces_detail = [];
+    const f = path.join(d, 'req.json');
+    H.write(f, req);
+    const r = H.run(S('req.js'), ['check', '--req', f, '--json']);
+    H.code(r, 1, '没有任何接口机械属性必须拦');
+    H.ok(r.json.missing.some((m) => m.key === 'interfaces_detail'), '应报 interfaces_detail 缺失');
+  } finally { H.rmrf(d); }
+});
+
+s.test('req：必填齐全 → exit 0', () => {
+  const d = tmp();
+  try {
+    const f = path.join(d, 'req.json');
+    H.write(f, F.goodReq());
+    const r = H.run(S('req.js'), ['check', '--req', f, '--json']);
+    H.code(r, 0, '必填齐全应通过');
+    H.eq(r.json.ready, true, 'ready 应为 true');
+    H.eq(r.json.missing.length, 0, '不应有必填缺失');
+  } finally { H.rmrf(d); }
+});
+
+s.test('req：缺单项（mechanical.max_size_mm）→ exit 1 且只报这一项', () => {
+  const d = tmp();
+  try {
+    const f = path.join(d, 'req.json');
+    H.write(f, F.reqMissing(['mechanical.max_size_mm']));
+    const r = H.run(S('req.js'), ['check', '--req', f, '--json']);
+    H.code(r, 1, '缺必填必须非零退出');
+    const keys = r.json.missing.map((m) => m.key);
+    H.ok(keys.includes('mechanical.max_size_mm'), '应报 max_size_mm 缺失');
+    H.ok(!keys.includes('function'), '其他项齐全，不该误报');
+  } finally { H.rmrf(d); }
+});
+
+s.test('req：缺 usage.scenario（使用场景）→ exit 1', () => {
+  const d = tmp();
+  try {
+    const f = path.join(d, 'req.json');
+    H.write(f, F.reqMissing(['usage.scenario']));
+    const r = H.run(S('req.js'), ['check', '--req', f, '--json']);
+    H.code(r, 1, '使用场景是必填，缺了必须拦');
+    H.ok(r.json.missing.some((m) => m.key === 'usage.scenario'), '应报 usage.scenario');
+  } finally { H.rmrf(d); }
+});
+
+s.test('req：查不到文件 → exit 2（用法错，不是"未通过"）', () => {
+  const d = tmp();
+  try {
+    const r = H.run(S('req.js'), ['check', '--req', path.join(d, 'nope.json')]);
+    H.code(r, 2, '文件不存在应是用法错误');
+  } finally { H.rmrf(d); }
+});
+
+// ---------------------------------------------------------------- select.js
+function initLock(d, lockOver = {}) {
+  const req = path.join(d, 'req.json');
+  H.write(req, F.goodReq());
+  const lock = path.join(d, 'selection.lock.json');
+  H.write(lock, F.goodLock(lockOver));
+  return lock;
+}
+
+/** 用 add 命令造锁（走真实 CLI，而不是手写 JSON）。 */
+function addItem(d, args) {
+  return H.run(S('select.js'), ['add', '--lock', path.join(d, 'selection.lock.json'), ...args]);
+}
+
+s.test('select：手写合规锁 → check exit 0', () => {
+  const d = tmp();
+  try {
+    const lock = initLock(d);
+    const r = H.run(S('select.js'), ['check', '--lock', lock, '--json']);
+    H.code(r, 0, '合规锁应通过');
+  } finally { H.rmrf(d); }
+});
+
+s.test('select：空锁（无器件）→ exit 1', () => {
+  const d = tmp();
+  try {
+    const lock = path.join(d, 'selection.lock.json');
+    H.write(lock, { ...F.goodLock(), items: [] });
+    const r = H.run(S('select.js'), ['check', '--lock', lock, '--json']);
+    H.code(r, 1, '空锁必须拦');
+    H.ok(/没有任何器件/.test(r.stdout), '应说明没有任何器件');
+  } finally { H.rmrf(d); }
+});
+
+s.test('select：关键件缺 height_mm → 阻断', () => {
+  const d = tmp();
+  try {
+    const lock = F.goodLock();
+    delete lock.items[0].height_mm;
+    const f = path.join(d, 'selection.lock.json');
+    H.write(f, lock);
+    const r = H.run(S('select.js'), ['check', '--lock', f, '--json']);
+    H.code(r, 1, '关键件缺高度必须拦');
+    H.ok(/height_mm/.test(r.stdout), '应点名缺 height_mm');
+  } finally { H.rmrf(d); }
+});
+
+s.test('select：关键件缺 source（尺寸来源）→ 阻断', () => {
+  const d = tmp();
+  try {
+    const lock = F.goodLock();
+    delete lock.items[0].source;
+    const f = path.join(d, 'selection.lock.json');
+    H.write(f, lock);
+    const r = H.run(S('select.js'), ['check', '--lock', f, '--json']);
+    H.code(r, 1, '尺寸来源不明必须拦');
+    H.ok(/source/.test(r.stdout), '应点名缺 source');
+  } finally { H.rmrf(d); }
+});
+
+s.test('select：插拔件缺 overhang_mm → 阻断', () => {
+  const d = tmp();
+  try {
+    const lock = F.goodLock();
+    delete lock.items[0].overhang_mm;
+    const f = path.join(d, 'selection.lock.json');
+    H.write(f, lock);
+    const r = H.run(S('select.js'), ['check', '--lock', f, '--json']);
+    H.code(r, 1, '插拔件缺外伸量必须拦');
+    H.ok(/overhang_mm/.test(r.stdout), '应点名缺 overhang_mm');
+  } finally { H.rmrf(d); }
+});
+
+s.test('select：1.6mm 板配 CB0.8 沉板型号 → 阻断（选型报废级错误）', () => {
+  const d = tmp();
+  try {
+    const lock = F.goodLock();
+    lock.items[0].mpn = 'TYPE-C 16P CB0.8 073';
+    const f = path.join(d, 'selection.lock.json');
+    H.write(f, lock);
+    const r = H.run(S('select.js'), ['check', '--lock', f, '--json']);
+    H.code(r, 1, '板厚与沉板型号不匹配必须拦');
+    H.ok(/CB0\.8/.test(r.stdout), '应点名 CB0.8');
+  } finally { H.rmrf(d); }
+});
+
+s.test('select：单面回流但标 side=back → 阻断', () => {
+  const d = tmp();
+  try {
+    const lock = F.goodLock({ reflow_sides: '单面' });
+    lock.items[0].side = 'back';
+    const f = path.join(d, 'selection.lock.json');
+    H.write(f, lock);
+    const r = H.run(S('select.js'), ['check', '--lock', f, '--json']);
+    H.code(r, 1, '单面回流背面放件必须拦');
+    H.ok(/单面回流/.test(r.stdout), '应说明单面回流冲突');
+  } finally { H.rmrf(d); }
+});
+
+s.test('select：高度超限高 → 阻断', () => {
+  const d = tmp();
+  try {
+    const lock = F.goodLock();
+    lock.items[0].height_mm = 5; // 正面限高 3mm
+    const f = path.join(d, 'selection.lock.json');
+    H.write(f, lock);
+    const r = H.run(S('select.js'), ['check', '--lock', f, '--json']);
+    H.code(r, 1, '超限高必须拦');
+    H.ok(/限高/.test(r.stdout), '应说明超限高');
+  } finally { H.rmrf(d); }
+});
+
+s.test('select：本体比整板还大 → 阻断', () => {
+  const d = tmp();
+  try {
+    const lock = F.goodLock();
+    lock.items[0].body_mm = { l: 60, w: 40 }; // 板框上限 45×30
+    const f = path.join(d, 'selection.lock.json');
+    H.write(f, lock);
+    const r = H.run(S('select.js'), ['check', '--lock', f, '--json']);
+    H.code(r, 1, '器件比板大必须拦');
+    H.ok(/板框上限/.test(r.stdout), '应说明超板框上限');
+  } finally { H.rmrf(d); }
+});
+
+s.test('select：位号重复 → 阻断', () => {
+  const d = tmp();
+  try {
+    const lock = F.goodLock();
+    lock.items.push({ ...lock.items[0] });
+    const f = path.join(d, 'selection.lock.json');
+    H.write(f, lock);
+    const r = H.run(S('select.js'), ['check', '--lock', f, '--json']);
+    H.code(r, 1, '位号重复必须拦');
+    H.ok(/位号重复/.test(r.stdout), '应报位号重复');
+  } finally { H.rmrf(d); }
+});
+
+s.test('select：未冻结的锁 → mech 层拒绝（跨层契约）', () => {
+  const d = tmp();
+  try {
+    const lock = F.goodLock({ frozen: false });
+    const f = path.join(d, 'selection.lock.json');
+    H.write(f, lock);
+    const pcb = F.writePcb(d, 'x.epcb2', { outline: F.board(45, 30), comps: [] });
+    const r = H.run(H.skillScript('pcb-layout-rules', 'mech.js'), ['check', '--pcb', pcb, '--lock', f]);
+    H.code(r, 1, '未冻结的锁不许进布局层');
+    H.ok(/未冻结/.test(r.stdout + r.stderr), '应说明锁未冻结');
+  } finally { H.rmrf(d); }
+});
+
+// ---------------------------------------------------------------- fetch-price.js
+/** 一份真实形状的 lcsc-mcp get_component_detail 返回（2026-12-08 实测裁剪后的）。 */
+const RAW = {
+  code: 200, msg: null,
+  result: {
+    productRecord: {
+      productId: '3179000', productCode: 'C2906290', productName: 'Type-C 母 沉板',
+      productType: 'USB连接器', productUnit: '个', productModel: 'TYPE-C 16P CB1.6 073',
+      productGradePlateName: 'SHOU HAN(首韩)', encapsulationModel: 'SMD', productArrange: '编带',
+      minBuyNumber: 1, minOrderQuantity: 5, minWholeNumber: 1000, lowestPrice: 0.2641,
+      productPriceList: [{
+        startPurchasedNumber: 5000, endPurchasedNumber: -1, productPrice: 0.2641,
+        spNumber: 5000, epNumber: -1, thePrice: 0.2641,
+      }],
+      productMinEncapsulationUnit: '圆盘', productMinEncapsulationNumber: 1000, encaptionPrice: 264.1,
+      smtLabel: 'SMT扩展库',
+    },
+    pdfFileDetailVO: { fileName: 'wj1837448.PDF', fileUrl: '/upload/public/pdf/source/20260121/9E52.pdf', urlSign: '?Expires=4070880000&Signature=abc%3D' },
+    brandVO: { brandId: 11955, brandName: 'SHOU HAN(首韩)' },
+    paramList: [
+      { parameterName: '连接器类型', parameterValue: 'Type-C' },
+      { parameterName: '安装方式', parameterValue: '沉板' },
+    ],
+    productUrl: 'https://item.szlcsc.com/3179000.html',
+    stockStatus: '充足',
+  },
+};
+
+s.test('fetch-price：--show 空锁不崩', () => {
+  const d = tmp();
+  try {
+    const f = path.join(d, 'selection.lock.json');
+    H.write(f, { ...F.goodLock(), items: [] });
+    const r = H.run(S('fetch-price.js'), ['--lock', f, '--show']);
+    H.code(r, 0, '空锁 show 应正常退出');
+  } finally { H.rmrf(d); }
+});
+
+s.test('fetch-price：老格式 price（无 tiers 字段）--show 不崩', () => {
+  const d = tmp();
+  try {
+    const lock = F.goodLock();
+    lock.items[0].price = { lowest: 0.99, snapshot: '2026-01-01 00:00:00 +08:00' }; // 无 tiers
+    const f = path.join(d, 'selection.lock.json');
+    H.write(f, lock);
+    const r = H.run(S('fetch-price.js'), ['--lock', f, '--show']);
+    H.code(r, 0, '老格式 price 不该让 show 崩溃（这是 12-08 修过的 bug）');
+  } finally { H.rmrf(d); }
+});
+
+s.test('fetch-price：写入价格 → 自动把锁退回未冻结', () => {
+  const d = tmp();
+  try {
+    const lock = F.goodLock();
+    delete lock.items[0].price;
+    const f = path.join(d, 'selection.lock.json');
+    H.write(f, lock);
+    const raw = path.join(d, 'raw.json');
+    H.write(raw, RAW);
+    const r = H.run(S('fetch-price.js'), ['--lock', f, '--from-json', raw, '--ref', 'J1']);
+    H.code(r, 0, '写入应成功');
+    const after = JSON.parse(require('fs').readFileSync(f, 'utf8'));
+    H.eq(after.frozen, false, '价格变了锁就变了，必须重跑 check+freeze');
+    H.ok(after.items[0].price, 'price 应已写入');
+    H.ok(after.items[0].price.snapshot, 'price 必须带快照时间');
+  } finally { H.rmrf(d); }
+});
+
+s.test('fetch-price：料号不符 → exit 2，--force 也拦', () => {
+  const d = tmp();
+  try {
+    const lock = F.goodLock();
+    lock.items.push({
+      ref: 'SW1', lcsc: 'C2681476', role: 'switch', critical: false,
+      mpn: 'TS3425BA', package: 'SMD', snapshot: '2026-01-01 00:00:00 +08:00',
+    });
+    const f = path.join(d, 'selection.lock.json');
+    H.write(f, lock);
+    const raw = path.join(d, 'raw.json');
+    H.write(raw, RAW); // C2906290 的返回
+    const r = H.run(S('fetch-price.js'), ['--lock', f, '--from-json', raw, '--ref', 'SW1']);
+    H.code(r, 2, '把 A 的返回写给 B 必须拒绝');
+    const forced = H.run(S('fetch-price.js'), ['--lock', f, '--from-json', raw, '--ref', 'SW1', '--force']);
+    H.code(forced, 2, '--force 不许绕过料号校验');
+  } finally { H.rmrf(d); }
+});
+
+s.test('fetch-price：price 已存在 → 跳过，不静默覆盖', () => {
+  const d = tmp();
+  try {
+    const lock = F.goodLock();
+    lock.items[0].price = { lowest: 9.99, snapshot: '2020-01-01 00:00:00 +08:00', tiers: [] };
+    const f = path.join(d, 'selection.lock.json');
+    H.write(f, lock);
+    const raw = path.join(d, 'raw.json');
+    H.write(raw, RAW);
+    H.run(S('fetch-price.js'), ['--lock', f, '--from-json', raw, '--ref', 'J1']);
+    const after = JSON.parse(require('fs').readFileSync(f, 'utf8'));
+    H.eq(after.items[0].price.lowest, 9.99, '已存在的 price 不该被静默覆盖（要刷新得显式 --force）');
+  } finally { H.rmrf(d); }
+});
+
+s.test('fetch-price：--force 才覆盖', () => {
+  const d = tmp();
+  try {
+    const lock = F.goodLock();
+    lock.items[0].price = { lowest: 9.99, snapshot: '2020-01-01 00:00:00 +08:00', tiers: [] };
+    const f = path.join(d, 'selection.lock.json');
+    H.write(f, lock);
+    const raw = path.join(d, 'raw.json');
+    H.write(raw, RAW);
+    const r = H.run(S('fetch-price.js'), ['--lock', f, '--from-json', raw, '--ref', 'J1', '--force']);
+    H.code(r, 0, '--force 应成功写入');
+    const after = JSON.parse(require('fs').readFileSync(f, 'utf8'));
+    H.eq(after.items[0].price.lowest, 0.2641, '--force 应覆盖为新价格');
+  } finally { H.rmrf(d); }
+});
+
+s.test('fetch-price：绝不改尺寸字段（body_mm/height_mm/overhang_mm）', () => {
+  const d = tmp();
+  try {
+    const lock = F.goodLock();
+    delete lock.items[0].price;
+    const before = JSON.parse(JSON.stringify(lock.items[0]));
+    const f = path.join(d, 'selection.lock.json');
+    H.write(f, lock);
+    const raw = path.join(d, 'raw.json');
+    H.write(raw, RAW);
+    H.run(S('fetch-price.js'), ['--lock', f, '--from-json', raw, '--ref', 'J1', '--fill-mount']);
+    const after = JSON.parse(require('fs').readFileSync(f, 'utf8')).items[0];
+    for (const k of ['body_mm', 'height_mm', 'overhang_mm']) {
+      H.eq(JSON.stringify(after[k]), JSON.stringify(before[k]), `${k} 只能来自图纸/STEP，联网取数不许改它`);
+    }
+  } finally { H.rmrf(d); }
+});
+
+s.test('fetch-price：官方 MCP 已裁剪库存与阶梯价 → 必须如实标注', () => {
+  const d = tmp();
+  try {
+    const lock = F.goodLock();
+    delete lock.items[0].price;
+    const f = path.join(d, 'selection.lock.json');
+    H.write(f, lock);
+    const raw = path.join(d, 'raw.json');
+    H.write(raw, RAW);
+    H.run(S('fetch-price.js'), ['--lock', f, '--from-json', raw, '--ref', 'J1']);
+    const p = JSON.parse(require('fs').readFileSync(f, 'utf8')).items[0].price;
+    H.eq(p.tiersComplete, false, '只有最大区间一档，必须标注阶梯不完整');
+    H.eq(p.stockQty, null, '库存数量已被服务端裁剪，不许编造');
+  } finally { H.rmrf(d); }
+});
+
+s.test('fetch-price：--live 无凭证 → exit 1，提示改用 --from-json', () => {
+  const d = tmp();
+  try {
+    const f = path.join(d, 'selection.lock.json');
+    H.write(f, F.goodLock());
+    const r = H.run(S('fetch-price.js'), ['--lock', f, '--lcsc', 'C2906290', '--live'], {
+      env: { LCSC_API_KEY: '', LCSC_AUTH_HEADER: '' },
+    });
+    H.code(r, 1, '无凭证必须失败而不是假装成功');
+    H.ok(/from-json/.test(r.stdout + r.stderr), '应提示改用 --from-json');
+  } finally { H.rmrf(d); }
+});
+
+s.test('fetch-price：select.js check/freeze 保持离线（不联网）', () => {
+  const d = tmp();
+  try {
+    const f = path.join(d, 'selection.lock.json');
+    H.write(f, F.goodLock());
+    // 清掉所有可能的凭证，check 仍必须通过 —— 门禁不能依赖网络
+    const r = H.run(S('select.js'), ['check', '--lock', f, '--json'], {
+      env: { LCSC_API_KEY: '', LCSC_AUTH_HEADER: '' },
+    });
+    H.code(r, 0, '门禁必须离线可复现');
+  } finally { H.rmrf(d); }
+});
+
+module.exports = s;
+if (require.main === module) process.exit(s.runAll() ? 1 : 0);

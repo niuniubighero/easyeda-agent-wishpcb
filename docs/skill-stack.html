@@ -1,0 +1,780 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PCB Create on AI Agent — 五个 Skill 的能力与关系</title>
+<style>
+:root{
+  --bg:#06070A; --bg2:#0B0D11; --panel:#101319; --panel2:#151921;
+  --line:rgba(255,255,255,.07); --line2:rgba(255,255,255,.13);
+  --fg:#ECEEF2; --dim:#9BA3AF; --mute:#5E6672;
+  --acc:#5EEAD4; --acc2:#7AA2FF; --err:#FF6B6B; --warn:#F5B942; --ok:#4ADE80;
+  --mono:ui-monospace,"SF Mono","JetBrains Mono",Cascadia,Consolas,"Liberation Mono",Menlo,monospace;
+  --sans:"Inter","PingFang SC","HarmonyOS Sans SC","Microsoft YaHei",system-ui,-apple-system,"Segoe UI",sans-serif;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html{scroll-behavior:smooth;background:var(--bg)}
+body{
+  font-family:var(--sans);background:var(--bg);color:var(--fg);
+  -webkit-font-smoothing:antialiased;line-height:1.65;font-size:15px;
+  overflow-x:hidden;
+}
+::selection{background:rgba(94,234,212,.25)}
+a{color:inherit;text-decoration:none}
+
+/* ---------- 全局氛围 ---------- */
+.glow{position:fixed;inset:0;pointer-events:none;z-index:0;overflow:hidden}
+.glow i{position:absolute;border-radius:50%;filter:blur(120px);opacity:.5}
+.glow i:nth-child(1){width:620px;height:620px;top:-220px;left:-120px;background:radial-gradient(circle,#12352f,transparent 70%)}
+.glow i:nth-child(2){width:560px;height:560px;top:-160px;right:-140px;background:radial-gradient(circle,#131c3d,transparent 70%)}
+.glow i:nth-child(3){width:700px;height:700px;bottom:-380px;left:30%;background:radial-gradient(circle,#0d1626,transparent 70%)}
+.grid{position:fixed;inset:0;pointer-events:none;z-index:0;opacity:.5;
+  background-image:linear-gradient(rgba(255,255,255,.028) 1px,transparent 1px),
+                   linear-gradient(90deg,rgba(255,255,255,.028) 1px,transparent 1px);
+  background-size:56px 56px;
+  -webkit-mask-image:radial-gradient(ellipse 80% 60% at 50% 0%,#000 20%,transparent 78%);
+          mask-image:radial-gradient(ellipse 80% 60% at 50% 0%,#000 20%,transparent 78%);}
+.wrap{position:relative;z-index:1;max-width:1160px;margin:0 auto;padding:0 28px}
+
+/* ---------- 顶栏 ---------- */
+nav{position:sticky;top:0;z-index:50;backdrop-filter:blur(18px) saturate(160%);
+  background:rgba(6,7,10,.72);border-bottom:1px solid var(--line)}
+nav .in{max-width:1160px;margin:0 auto;padding:0 28px;height:58px;display:flex;align-items:center;gap:28px}
+.logo{display:flex;align-items:center;gap:10px;font-weight:600;letter-spacing:.2px;font-size:14px}
+.logo .chip{width:22px;height:22px;border:1.5px solid var(--acc);border-radius:5px;position:relative;
+  display:grid;place-items:center;box-shadow:0 0 18px rgba(94,234,212,.28)}
+.logo .chip::after{content:"";width:7px;height:7px;background:var(--acc);border-radius:1.5px}
+nav .links{display:flex;gap:22px;margin-left:auto;font-size:13px;color:var(--dim)}
+nav .links a{transition:color .18s}
+nav .links a:hover{color:var(--fg)}
+nav .tag{font-family:var(--mono);font-size:11px;color:var(--mute);border:1px solid var(--line2);
+  padding:3px 8px;border-radius:999px}
+
+/* ---------- 通用 ---------- */
+section{padding:96px 0;border-top:1px solid var(--line)}
+section:first-of-type{border-top:0}
+.eyebrow{font-family:var(--mono);font-size:11.5px;letter-spacing:.18em;text-transform:uppercase;
+  color:var(--acc);display:flex;align-items:center;gap:10px;margin-bottom:18px}
+.eyebrow::before{content:"";width:22px;height:1px;background:var(--acc);opacity:.6}
+h2{font-size:34px;line-height:1.24;font-weight:600;letter-spacing:-.4px}
+h2 em{font-style:normal;color:var(--dim);font-weight:400}
+.sub{color:var(--dim);margin-top:14px;max-width:760px;font-size:15.5px}
+.mono{font-family:var(--mono)}
+
+/* ---------- Hero ---------- */
+.hero{padding:120px 0 92px;position:relative}
+.hero h1{font-size:clamp(40px,6.6vw,78px);line-height:1.06;font-weight:600;letter-spacing:-2.2px}
+.hero h1 .l2{display:block;color:transparent;
+  background:linear-gradient(96deg,#fff 0%,#B9FFF3 34%,#7AA2FF 78%);-webkit-background-clip:text;background-clip:text}
+.hero p.lead{margin-top:26px;font-size:17px;color:var(--dim);max-width:700px}
+.hero .cta{margin-top:34px;display:flex;gap:12px;flex-wrap:wrap}
+.btn{display:inline-flex;align-items:center;gap:8px;height:42px;padding:0 20px;border-radius:999px;
+  font-size:13.5px;font-weight:500;transition:.2s;border:1px solid var(--line2);color:var(--fg)}
+.btn:hover{border-color:rgba(255,255,255,.3);background:rgba(255,255,255,.04)}
+.btn.pri{background:var(--fg);color:#06070A;border-color:var(--fg)}
+.btn.pri:hover{background:#fff;transform:translateY(-1px)}
+
+.stats{margin-top:64px;display:grid;grid-template-columns:repeat(5,1fr);gap:1px;
+  background:var(--line);border:1px solid var(--line);border-radius:14px;overflow:hidden}
+.stats div{background:var(--bg2);padding:22px 20px}
+.stats b{display:block;font-family:var(--mono);font-size:30px;font-weight:500;letter-spacing:-1px;
+  font-variant-numeric:tabular-nums}
+.stats span{font-size:12px;color:var(--mute);display:block;margin-top:5px;letter-spacing:.2px}
+
+/* ---------- 卡片 ---------- */
+.cards{display:grid;gap:16px;margin-top:44px}
+.c3{grid-template-columns:repeat(3,1fr)}
+.c2{grid-template-columns:repeat(2,1fr)}
+.card{background:linear-gradient(180deg,rgba(255,255,255,.035),rgba(255,255,255,.012));
+  border:1px solid var(--line);border-radius:16px;padding:26px;position:relative;transition:.25s}
+.card:hover{border-color:var(--line2);transform:translateY(-2px)}
+.card h3{font-size:17px;font-weight:600;display:flex;align-items:center;gap:10px}
+.card p{color:var(--dim);font-size:14px;margin-top:10px}
+.num{font-family:var(--mono);font-size:11px;color:var(--mute);border:1px solid var(--line2);
+  border-radius:6px;padding:2px 7px;letter-spacing:.5px}
+.kv{margin-top:16px;display:grid;gap:8px;font-size:13px}
+.kv div{display:flex;gap:10px;align-items:baseline}
+.kv k{font-family:var(--mono);font-size:11px;color:var(--mute);min-width:64px;letter-spacing:.4px}
+.kv v{color:var(--dim)}
+
+/* ---------- 流水线 ---------- */
+.pipe{margin-top:46px;display:grid;grid-template-columns:repeat(6,1fr);gap:10px}
+.stage{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:18px 16px;
+  cursor:pointer;transition:.22s;position:relative;text-align:left;color:inherit;font-family:inherit}
+.stage:hover{border-color:var(--line2);background:var(--panel2)}
+.stage.on{border-color:var(--acc);background:rgba(94,234,212,.07);box-shadow:0 0 0 1px rgba(94,234,212,.18),0 12px 40px -18px rgba(94,234,212,.5)}
+.stage .sid{font-family:var(--mono);font-size:11px;color:var(--mute);letter-spacing:.6px}
+.stage.on .sid{color:var(--acc)}
+.stage .snm{font-size:15px;font-weight:600;margin-top:6px}
+.stage .sow{font-size:11.5px;color:var(--mute);margin-top:8px;font-family:var(--mono)}
+.stage .bar{height:2px;border-radius:2px;background:rgba(255,255,255,.08);margin-top:14px;overflow:hidden}
+.stage .bar i{display:block;height:100%;width:0;background:var(--acc);transition:width .5s .1s}
+.stage.on .bar i{width:100%}
+.stage.human{border-style:dashed}
+.detail{margin-top:18px;background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:28px}
+.detail .hd{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.detail .hd h3{font-size:21px;font-weight:600}
+.pill{font-family:var(--mono);font-size:11px;padding:3px 9px;border-radius:999px;border:1px solid var(--line2);color:var(--dim)}
+.pill.acc{color:var(--acc);border-color:rgba(94,234,212,.35);background:rgba(94,234,212,.08)}
+.pill.hum{color:var(--warn);border-color:rgba(245,185,66,.35);background:rgba(245,185,66,.08)}
+.dgrid{margin-top:22px;display:grid;grid-template-columns:repeat(2,1fr);gap:14px}
+.dbox{background:rgba(255,255,255,.025);border:1px solid var(--line);border-radius:12px;padding:16px}
+.dbox h4{font-family:var(--mono);font-size:11px;color:var(--mute);letter-spacing:.14em;text-transform:uppercase;font-weight:500}
+.dbox p{margin-top:9px;font-size:14px;color:var(--dim)}
+.dbox code{font-family:var(--mono);font-size:12.5px;color:var(--acc);background:rgba(94,234,212,.08);
+  padding:2px 6px;border-radius:5px;margin-right:4px;display:inline-block;margin-bottom:4px}
+.dbox.hi{border-color:rgba(245,185,66,.28);background:rgba(245,185,66,.05)}
+.dbox.hi h4{color:var(--warn)}
+.dbox.hi p{color:#E7D3A8}
+.rulechips{margin-top:16px;display:flex;gap:7px;flex-wrap:wrap}
+.chip{font-family:var(--mono);font-size:11px;padding:3px 8px;border-radius:6px;
+  border:1px solid rgba(255,107,107,.3);color:#FF9C9C;background:rgba(255,107,107,.07)}
+.chip.w{border-color:rgba(245,185,66,.3);color:#F0CB7E;background:rgba(245,185,66,.07)}
+
+/* ---------- 表格 ---------- */
+.tbl{margin-top:36px;border:1px solid var(--line);border-radius:14px;overflow:hidden}
+table{width:100%;border-collapse:collapse;font-size:13.5px}
+th{text-align:left;font-family:var(--mono);font-size:11px;letter-spacing:.12em;text-transform:uppercase;
+  color:var(--mute);font-weight:500;padding:13px 16px;background:var(--bg2);border-bottom:1px solid var(--line)}
+td{padding:13px 16px;border-bottom:1px solid var(--line);color:var(--dim);vertical-align:top}
+tr:last-child td{border-bottom:0}
+tbody tr:hover{background:rgba(255,255,255,.022)}
+td.strong{color:var(--fg);font-weight:500}
+td .mono{font-size:12.5px;color:var(--acc)}
+td .mono.d{color:var(--dim)}
+
+/* ---------- 规则浏览器 ---------- */
+.tabs{margin-top:40px;display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.tab{height:36px;padding:0 16px;border-radius:999px;border:1px solid var(--line2);background:transparent;
+  color:var(--dim);font-size:13px;font-family:inherit;cursor:pointer;transition:.18s;display:inline-flex;align-items:center;gap:8px}
+.tab:hover{color:var(--fg);border-color:rgba(255,255,255,.28)}
+.tab.on{background:var(--fg);color:#06070A;border-color:var(--fg);font-weight:500}
+.tab .c{font-family:var(--mono);font-size:11px;opacity:.65}
+.tools{margin-left:auto;display:flex;gap:8px;align-items:center}
+.tools input{height:36px;width:200px;border-radius:999px;border:1px solid var(--line2);background:rgba(255,255,255,.03);
+  color:var(--fg);padding:0 14px;font-size:13px;font-family:inherit;outline:none}
+.tools input:focus{border-color:var(--acc)}
+.tools input::placeholder{color:var(--mute)}
+.filt{height:36px;padding:0 13px;border-radius:999px;border:1px solid var(--line2);background:transparent;
+  color:var(--dim);font-size:12px;font-family:var(--mono);cursor:pointer}
+.filt.on{border-color:var(--err);color:#FF9C9C;background:rgba(255,107,107,.08)}
+.filt.on.w{border-color:var(--warn);color:#F0CB7E;background:rgba(245,185,66,.08)}
+.rlist{margin-top:20px;border:1px solid var(--line);border-radius:14px;overflow:hidden}
+.rrow{display:grid;grid-template-columns:74px 66px 1fr;gap:14px;padding:13px 18px;
+  border-bottom:1px solid var(--line);align-items:start;transition:background .15s}
+.rrow:last-child{border-bottom:0}
+.rrow:hover{background:rgba(255,255,255,.025)}
+.rrow.hide{display:none}
+.rcode{font-family:var(--mono);font-size:12.5px;color:var(--fg);letter-spacing:.4px}
+.lv{font-family:var(--mono);font-size:10.5px;padding:2px 7px;border-radius:5px;text-align:center;letter-spacing:.4px}
+.lv.error{color:#FF9C9C;background:rgba(255,107,107,.1);border:1px solid rgba(255,107,107,.28)}
+.lv.warn{color:#F0CB7E;background:rgba(245,185,66,.1);border:1px solid rgba(245,185,66,.28)}
+.rtext{color:var(--dim);font-size:13.5px}
+.rtext .why{display:block;color:var(--mute);font-size:12px;margin-top:4px}
+.rtext .why b{color:#8C93A0;font-weight:500}
+.empty{padding:34px;text-align:center;color:var(--mute);font-size:13px;display:none}
+
+/* ---------- 硬规则 ---------- */
+.hard{margin-top:40px;display:grid;grid-template-columns:repeat(2,1fr);gap:1px;background:var(--line);
+  border:1px solid var(--line);border-radius:14px;overflow:hidden}
+.hard div{background:var(--bg2);padding:20px 22px;display:flex;gap:14px}
+.hard .n{font-family:var(--mono);font-size:12px;color:var(--acc);min-width:22px;padding-top:2px}
+.hard p{font-size:14px;color:var(--dim)}
+.hard p b{color:var(--fg);font-weight:600}
+
+/* ---------- 边界 ---------- */
+.limits{margin-top:40px;display:grid;grid-template-columns:1fr 1fr;gap:16px}
+.lim{border:1px solid var(--line);border-radius:14px;padding:24px}
+.lim.no{border-color:rgba(255,107,107,.22);background:rgba(255,107,107,.035)}
+.lim.yes{border-color:rgba(74,222,128,.2);background:rgba(74,222,128,.03)}
+.lim h4{font-size:15px;font-weight:600;display:flex;align-items:center;gap:9px}
+.lim.no h4{color:#FF9C9C}.lim.yes h4{color:#7EE2A6}
+.lim ul{margin-top:14px;list-style:none;display:grid;gap:9px}
+.lim li{font-size:13.5px;color:var(--dim);padding-left:16px;position:relative}
+.lim li::before{content:"";position:absolute;left:0;top:9px;width:5px;height:5px;border-radius:50%;background:var(--mute)}
+.lim.no li::before{background:#FF8A8A}
+.lim.yes li::before{background:#6BD99A}
+
+/* ---------- 终端 ---------- */
+.term{margin-top:36px;background:#080A0E;border:1px solid var(--line);border-radius:14px;overflow:hidden}
+.term .bar{display:flex;align-items:center;gap:7px;padding:11px 14px;border-bottom:1px solid var(--line);background:var(--bg2)}
+.term .bar i{width:10px;height:10px;border-radius:50%;background:rgba(255,255,255,.13)}
+.term .bar span{margin-left:8px;font-family:var(--mono);font-size:11.5px;color:var(--mute)}
+.term pre{padding:20px 22px;font-family:var(--mono);font-size:12.5px;line-height:1.9;color:var(--dim);overflow-x:auto}
+.term pre .c{color:var(--mute)}
+.term pre .o{color:var(--ok)}
+.term pre .k{color:var(--acc)}
+.term pre .w{color:var(--warn)}
+
+/* ---------- bug 列表 ---------- */
+.bugs{margin-top:40px;display:grid;gap:12px}
+.bug{display:grid;grid-template-columns:96px 1fr;gap:18px;background:var(--panel);border:1px solid var(--line);
+  border-radius:14px;padding:20px 22px}
+.bug .sev{font-family:var(--mono);font-size:11px;letter-spacing:.5px;padding:4px 8px;border-radius:6px;
+  height:fit-content;text-align:center}
+.bug .sev.crit{color:#FF9C9C;background:rgba(255,107,107,.1);border:1px solid rgba(255,107,107,.28)}
+.bug .sev.mid{color:#F0CB7E;background:rgba(245,185,66,.1);border:1px solid rgba(245,185,66,.28)}
+.bug h4{font-size:15px;font-weight:600}
+.bug p{font-size:13.5px;color:var(--dim);margin-top:7px}
+.bug .src{font-family:var(--mono);font-size:11px;color:var(--mute);margin-top:9px}
+
+/* ---------- footer ---------- */
+footer{padding:56px 0 80px;border-top:1px solid var(--line);color:var(--mute);font-size:12.5px}
+footer .in{display:flex;justify-content:space-between;gap:20px;flex-wrap:wrap}
+
+@media(max-width:980px){
+  .c3,.c2,.dgrid,.hard,.limits{grid-template-columns:1fr}
+  .pipe{grid-template-columns:repeat(2,1fr)}
+  .stats{grid-template-columns:repeat(2,1fr)}
+  nav .links{display:none}
+  section{padding:70px 0}
+  .rrow{grid-template-columns:64px 58px 1fr;gap:10px;padding:12px 14px}
+  .bug{grid-template-columns:1fr;gap:8px}
+  .bug .sev{width:fit-content}
+  .tools{margin-left:0;width:100%}
+  .tools input{flex:1;width:auto}
+}
+</style>
+</head>
+<body>
+<div class="glow"><i></i><i></i><i></i></div>
+<div class="grid"></div>
+
+<nav><div class="in">
+  <div class="logo"><span class="chip"></span>PCB × Agent</div>
+  <div class="links">
+    <a href="#why">为什么</a>
+    <a href="#stack">能力矩阵</a>
+    <a href="#pipe">六阶段</a>
+    <a href="#handoff">交接物</a>
+    <a href="#rules">规则库</a>
+    <a href="#limits">边界</a>
+    <a href="#proof">实测</a>
+  </div>
+  <span class="tag">v0.1.0 · 105 tests green</span>
+</div></nav>
+
+<div class="wrap">
+
+<!-- ============ HERO ============ -->
+<div class="hero">
+  <div class="eyebrow">Agent Skill Stack · 2026-12-08</div>
+  <h1>PCB Create<br><span class="l2">on AI Agent</span></h1>
+  <p class="lead">
+    让 Agent 做 PCB，不是让它「画得像」。<br>
+    五个 skill 组成一条不可跳步的门禁链：需求先被逼出来，尺寸先被冻结，物理规则先被机器判定，
+    交付前由无继承上下文的评审者复核。每一层都不许自己给自己发合格证。
+  </p>
+  <div class="cta">
+    <a class="btn pri" href="#pipe">看六阶段链路</a>
+    <a class="btn" href="#rules">查 40 条规则</a>
+    <a class="btn mono" href="#proof">105 用例全绿</a>
+  </div>
+
+  <div class="stats">
+    <div><b>5</b><span>Skill（含薄编排层）</span></div>
+    <div><b>6</b><span>阶段 S1–S6</span></div>
+    <div><b>40</b><span>可执行规则 M/R/F</span></div>
+    <div><b>5,270</b><span>行脚本与测试</span></div>
+    <div><b>105</b><span>回归用例全绿</span></div>
+  </div>
+</div>
+
+<!-- ============ 为什么 ============ -->
+<section id="why">
+  <div class="eyebrow">Root Cause</div>
+  <h2>这套东西存在，是因为一块板子返工了 8 轮</h2>
+  <p class="sub">
+    2026-12-04 的 ESP32-S3 项目：原理图没问题，布局阶段崩盘。真实工程文件核对的结论是——
+    主因不是电气需求不清，而是<strong style="color:var(--fg)">非电气需求从未被采集</strong>、
+    <strong style="color:var(--fg)">物理世界规则被系统性忽略</strong>、
+    <strong style="color:var(--fg)">验证是自证式的</strong>。三条各对应一个 skill。
+  </p>
+  <div class="cards c3">
+    <div class="card">
+      <h3><span class="num">01</span>需求从未采集</h3>
+      <p>板子怎么用、装不装壳、谁焊、回流几面、板框上限、接口朝哪边开孔、插拔后外伸多少——一个字段都没有。电气 intake 填不了这个洞。</p>
+      <div class="kv">
+        <div><k>后果</k><v>选型错的成本被转嫁到布局阶段</v></div>
+        <div><k>对策</k><v>pcb-requirements</v></div>
+      </div>
+    </div>
+    <div class="card">
+      <h3><span class="num">02</span>物理规则被忽略</h3>
+      <p>沉板概念错（把 1.6mm 当开槽深度）、唇口外伸 0.002mm 却写成 0.80mm、USB-C 正下方塞 SD 卡座、Z 向零覆盖。DRC 全绿。</p>
+      <div class="kv">
+        <div><k>后果</k><v>几何不重叠 ≠ 物理上成立</v></div>
+        <div><k>对策</k><v>pcb-layout-rules</v></div>
+      </div>
+    </div>
+    <div class="card">
+      <h3><span class="num">03</span>自证式验证</h3>
+      <p>同一个 Agent 既当作者又当裁判，「检查器没报错」被当成「没问题」。BOM 属于旧版本、Y 轴整体偏移 4mm、文档描述已推翻方案——全部放行。</p>
+      <div class="kv">
+        <div><k>后果</k><v>带错交付被背书</v></div>
+        <div><k>对策</k><v>pcb-design-review</v></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ============ 能力矩阵 ============ -->
+<section id="stack">
+  <div class="eyebrow">Capability Matrix</div>
+  <h2>五个 skill，各自只管一段 <em>— 越界即违规</em></h2>
+  <p class="sub">
+    拆成三段领域 skill 加一个薄编排层，而不是一个大 skill：三类能力的输入阶段不同、失败代价不同，
+    而且必须避免「作者兼裁判」。编排层只管顺序与交接物完整性，<strong style="color:var(--fg)">零领域规则</strong>——
+    复制判据进来必然和上游漂移，两层给矛盾结论时你无法判断信谁。
+  </p>
+
+  <div class="cards c2">
+    <div class="card">
+      <h3><span class="num">S1·S2</span>pcb-requirements</h3>
+      <p>开工前。把非电气需求逼出来结构化成 <span class="mono" style="color:var(--acc)">req.json</span>，再用立创官方 MCP 做选型，把关键件的本体尺寸／高度／安装方式／插拔包络冻结成 <span class="mono" style="color:var(--acc)">selection.lock.json</span>。</p>
+      <div class="kv">
+        <div><k>做</k><v>需求采集、器件检索比价、冻结关键件尺寸、标注「API 拿不到必须人工补」</v></div>
+        <div><k>不做</k><v>不排布局、不写 design.json、不布线、不替用户拍板选型</v></div>
+        <div><k>脚本</k><v>req.js · select.js · fetch-price.js</v></div>
+        <div><k>要点</k><v>check / freeze 纯离线；联网取价只在 fetch-price.js</v></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3><span class="num">S4</span>pcb-layout-rules</h3>
+      <p>布局后、交付前。抓 eprj3 的 DRC 结构上抓不到的那一半：Z 向干涉与限高、双面管控、插拔包络、沉板结构、禁布区、板厚与沉板型号匹配、装配顺序矛盾。</p>
+      <div class="kv">
+        <div><k>做</k><v>M001–M012 机械门禁；复用 eprj3 的 pcbGeometry，不重写第三份几何代码</v></div>
+        <div><k>不做</k><v>不布线不铺铜不改坐标；电气 DRC 归 eprj3；不改约束来过关</v></div>
+        <div><k>脚本</k><v>mech.js</v></div>
+        <div><k>要点</k><v>锁未冻结直接拒绝跑门禁——没有尺寸基准的检查是空转</v></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3><span class="num">S5</span>pcb-design-review</h3>
+      <p>交付前。收集自包含事实包，做跨交付物一致性评审：版本漂移、料号／贴装面／坐标不一致、文档残留已推翻方案、评审图标签错位、缺 1:1 纸样。</p>
+      <div class="kv">
+        <div><k>做</k><v>R001–R016；强制列出「本地无证据、必须人工验证」项；只读，绝不写工程目录</v></div>
+        <div><k>不做</k><v>不修任何东西；不给最终结论；能不能打样由用户决定</v></div>
+        <div><k>脚本</k><v>review.js</v></div>
+        <div><k>要点</k><v>评审者必须无继承上下文（fresh sub-agent 读 pkg.json）</v></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3><span class="num">编排</span>pcb-flow</h3>
+      <p>薄编排层。只判断「现在该在哪一阶段」和「交接物齐不齐」，F001–F016 全部只管时序与完整性，永不说「可以打样」。</p>
+      <div class="kv">
+        <div><k>做</k><v>阶段判定、上游 exit code 汇总、时序倒挂检测、跳阶段检测、脚本不可用按未通过</v></div>
+        <div><k>不做</k><v>零领域规则。电气与几何质量交给 eprj3，机械交给 mech，一致性交给 review</v></div>
+        <div><k>脚本</k><v>flow.js</v></div>
+        <div><k>要点</k><v>上游 S1/S2 未通过则下游门禁一律不放行——空转出的「通过」比不跑更危险</v></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="card" style="margin-top:16px">
+    <h3><span class="num">S3</span>easyeda-eprj3 <span style="color:var(--mute);font-weight:400;font-size:13px">— 既有 skill，本链路中被复用，不重写</span></h3>
+    <p>
+      链路里唯一负责「动手」的一层：AI 作为资深电子工程师决定符号坐标与连线、作为资深 Layout 工程师决定板框与器件位置，
+      脚本只负责写入与检查。电气 DRC（D001–D014）、网表比对（E001–E007）、设计意图（I001–I008）都在它这里。
+      <strong style="color:var(--fg)">pcb-layout-rules 直接 require 它的 <span class="mono">drc.pcbGeometry()</span> 和 <span class="mono">eprj3.js</span></strong>，
+      只在外层补三个它没给的字段（通孔标记、焊盘 thru 层、统一 copper 形状）。它判的是 PART BBOX 旋转后的 AABB（源码自称 <span class="mono">courtyard proxy</span>），
+      真实 courtyard 与 3D 干涉它给不了——那正是 M 层的存在理由。
+    </p>
+  </div>
+</section>
+
+<!-- ============ 六阶段 ============ -->
+<section id="pipe">
+  <div class="eyebrow">Pipeline</div>
+  <h2>S1 → S6 <em>— 每一阶段都有入口条件、出口判据和人工确认点</em></h2>
+  <p class="sub">点任一阶段看它的交接契约。虚线框是人工阶段：脚本结构上给不出「可以打样」这个结论。</p>
+
+  <div class="pipe" id="stages"></div>
+  <div class="detail" id="detail"></div>
+</section>
+
+<!-- ============ 交接物 ============ -->
+<section id="handoff">
+  <div class="eyebrow">Handoff Contract</div>
+  <h2>交接物 <em>— 每一份都有唯一生产者、唯一消费者、缺失后果</em></h2>
+  <p class="sub">层与层之间只通过文件说话。文件不齐就是阻断，不靠「我记得上次跑过了」。</p>
+
+  <div class="tbl">
+    <table>
+      <thead><tr><th style="width:210px">交接物</th><th style="width:150px">生产者</th><th style="width:170px">消费者</th><th>内容 / 缺失后果</th></tr></thead>
+      <tbody>
+        <tr><td class="strong"><span class="mono">req.json</span></td><td>pcb-requirements</td><td>easyeda-eprj3<br>pcb-layout-rules</td><td>电气 + 非电气需求全集：使用场景、外壳、谁焊、回流几面、板框上限、限高、每个接口的插拔方向与外伸。缺失 → F001，需求从未采集</td></tr>
+        <tr><td class="strong"><span class="mono">selection.lock.json</span></td><td>pcb-requirements</td><td>pcb-layout-rules<br>pcb-design-review</td><td>关键件本体尺寸／高度／安装方式／插拔包络 + 板厚／回流面／板框上限／限高。必须 <span class="mono">frozen=true</span>。缺失或未冻结 → F003/F004，mech.js 直接拒绝跑</td></tr>
+        <tr><td class="strong"><span class="mono">design.json</span></td><td>easyeda-eprj3</td><td>pcb-design-review</td><td>电路定义与布局意图。注意 <span class="mono">board</span> 字段单位是 <b style="color:var(--fg)">mil</b>（真实工程 1770×1496），不是 mm</td></tr>
+        <tr><td class="strong"><span class="mono">pcb/*.epcb2</span></td><td>easyeda-eprj3</td><td>pcb-layout-rules<br>pcb-design-review</td><td>PCB 几何真源。格式 <span class="mono">{header}||{body}|</span> 逐行，mil 单位。缺失 → F007</td></tr>
+        <tr><td class="strong"><span class="mono">layout.json</span><span style="color:var(--mute)">（可选）</span></td><td>人工 / Agent</td><td>pcb-layout-rules</td><td>禁布区 <span class="mono">keepouts</span> 与装配顺序 <span class="mono">assembly_order</span>。不提供则 M008/M011 无判据</td></tr>
+        <tr><td class="strong"><span class="mono">mech findings</span></td><td>pcb-layout-rules</td><td>pcb-design-review</td><td>机械门禁结论。阻断项未清零就进评审 → R015 报警（带错评审等于给错误背书）</td></tr>
+        <tr><td class="strong"><span class="mono">pkg.json + review.md</span></td><td>pcb-design-review</td><td>无继承上下文的评审者</td><td>自包含事实包：设计、需求、锁、BOM、README、SVG、PCB 几何、机械结论、无本地证据项</td></tr>
+        <tr><td class="strong"><span class="mono">1:1 纸样 + 签字</span></td><td>人工</td><td>用户</td><td>唯一真正独立于执行者的验证。存在 SVG ≠ 做过纸样比对 → R012</td></tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<!-- ============ 规则库 ============ -->
+<section id="rules">
+  <div class="eyebrow">Rule Base</div>
+  <h2>40 条可执行规则 <em>— 文字承诺不算规则，能 exit 1 才算</em></h2>
+  <p class="sub">
+    三层规则互不重叠：M 管物理世界，R 管文件之间对不对得上，F 管顺序与交接。
+    每条都能被脚本判定并给出修复方向。
+  </p>
+
+  <div class="tabs">
+    <button class="tab on" data-t="M">机械门禁 M<span class="c">12</span></button>
+    <button class="tab" data-t="R">交付评审 R<span class="c">16</span></button>
+    <button class="tab" data-t="F">编排时序 F<span class="c">16</span></button>
+    <div class="tools">
+      <input id="q" placeholder="搜规则 / 关键词…" autocomplete="off">
+      <button class="filt" data-f="error">error</button>
+      <button class="filt" data-f="warn">warn</button>
+    </div>
+  </div>
+  <div class="rlist" id="rlist"></div>
+  <div class="empty" id="empty">没有匹配的规则</div>
+</section>
+
+<!-- ============ 硬规则 ============ -->
+<section id="hard">
+  <div class="eyebrow">Non-negotiable</div>
+  <h2>不可协商的十条</h2>
+  <p class="sub">跨四个 skill 提炼出来的共同底线。违反其中任何一条，这一层给出的「通过」都不可信。</p>
+  <div class="hard">
+    <div><span class="n">01</span><p><b>必填需求未齐不许进选型。</b> <span class="mono">req.js check</span> exit 1 就是 exit 1，不许「先做做看」。</p></div>
+    <div><span class="n">02</span><p><b>阻断项未清零不许冻结、不许进布局、不许交付。</b> 每一层的 exit 1 都是硬门。</p></div>
+    <div><span class="n">03</span><p><b>尺寸不许猜。</b> API 没有 3D 几何（实测 <span class="mono">courtyardBBox</span> 返回 null）。高度／本体／外伸只能来自图纸或 STEP，拿不到就标「未获取」。</p></div>
+    <div><span class="n">04</span><p><b>不许为过门禁放宽约束。</b> 把 <span class="mono">max_size_mm</span> 改大来消 M001 是自欺；要改必须回需求阶段并经用户确认。</p></div>
+    <div><span class="n">05</span><p><b>单面回流 = 背面禁件；插拔件投影区两面禁件。</b> 壳体夹住板子两面，USB-C 正下方塞 SD 卡座这类结构死锁必须机器拦。</p></div>
+    <div><span class="n">06</span><p><b>沉板连接器必须唇口伸出板边。</b> 沉板 = 板子插进连接器卡槽，不是「在板边开槽把连接器塞进去」。完全在板内 = 插头插不进。</p></div>
+    <div><span class="n">07</span><p><b>接口件焊盘间距不许跳过。</b> 12-04 就是因为旧检查器 <span class="mono">if a in ('J1','J2'): continue</span> 漏掉的。</p></div>
+    <div><span class="n">08</span><p><b>评审者必须无继承上下文。</b> 自己评自己 = 假绿。评审 skill 只读，任何「顺手修一下」都要回上游。</p></div>
+    <div><span class="n">09</span><p><b>门禁不联网。</b> 联网取数只在 <span class="mono">fetch-price.js</span>；否则「冻结」就退化成「冻结那一刻网络通不通」。</p></div>
+    <div><span class="n">10</span><p><b>不许把单档价格说成阶梯，不许编库存数字。</b> 官方 MCP 已服务端裁剪，如实标注 <span class="mono">tiersComplete:false</span> / <span class="mono">stockQty:null</span>。</p></div>
+  </div>
+</section>
+
+<!-- ============ 边界 ============ -->
+<section id="limits">
+  <div class="eyebrow">Honest Boundaries</div>
+  <h2>这套能力管什么、<em>不管什么</em></h2>
+  <p class="sub">把边界写清楚比把能力吹大更有用。下面这些是结构上做不到的，不是「还没来得及做」。</p>
+  <div class="limits">
+    <div class="lim yes">
+      <h4>● 机器能判定的</h4>
+      <ul>
+        <li>非电气需求是否齐备、板框上限是否被超、限高是否冲突</li>
+        <li>关键件尺寸是否与选型锁一致、板厚与沉板型号是否匹配</li>
+        <li>焊盘到板边间距（含接口件）、Z 向叠放、单双面违规、插拔包络被占、沉板唇口是否出板</li>
+        <li>BOM 与 design / PCB 的位号、料号、贴装面、坐标是否一致</li>
+        <li>同名交付物多副本漂移、文档残留已推翻方案、评审图标签错位</li>
+        <li>阶段顺序：跳阶段、时序倒挂、上游未通过就往下走</li>
+        <li>文件在不在（纸样、评审报告、交付包）</li>
+      </ul>
+    </div>
+    <div class="lim no">
+      <h4>● 结构上做不到的</h4>
+      <ul>
+        <li><b style="color:var(--fg)">3D 几何</b>：真实 courtyard、3D 干涉、外壳配合——API 从来没有，只能供应商图纸或 STEP</li>
+        <li><b style="color:var(--fg)">自动布线与铺铜</b>：该 skill 栈不能，叠层配置缺失，信号布线属手工工作量</li>
+        <li><b style="color:var(--fg)">电气质量</b>：阻抗、SI/PI、EMC、回流连续性、真实客户端 DRC——本地无证据</li>
+        <li><b style="color:var(--fg)">完整阶梯价与库存数量</b>：官方 MCP 服务端已裁剪，只剩单档价 + 三档库存状态</li>
+        <li><b style="color:var(--fg)">「可以打样」这个结论</b>：S6 是人工阶段，脚本结构上给不出</li>
+        <li><b style="color:var(--fg)">替代 1:1 纸样</b>：纸样比划是唯一独立于执行者的验证，不许省</li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<!-- ============ 实测 ============ -->
+<section id="proof">
+  <div class="eyebrow">Evidence</div>
+  <h2>不是设计文档，是跑出来的</h2>
+  <p class="sub">
+    四个 skill 都在真实 ESP32-S3 工程上跑过，并各有一套合成 fixture 回归。
+    更值钱的是：真实运行和测试本身又抓出了 7 个真 bug——其中三个会让「带错交付」被放行。
+  </p>
+
+  <div class="term">
+    <div class="bar"><i></i><i></i><i></i><span>~/.workbuddy/skills/pcb-flow/tests</span></div>
+<pre><span class="c"># 全部套件，一个入口，失败非零退出</span>
+$ node all.js
+  pcb-requirements      <span class="o">29 通过 / 0 失败</span>
+  pcb-layout-rules      <span class="o">32 通过 / 0 失败</span>
+  pcb-design-review     <span class="o">26 通过 / 0 失败</span>
+  pcb-flow              <span class="o">18 通过 / 0 失败</span>
+════════════════════════════════════════════════════════════
+合计：<span class="k">105 通过 / 0 失败</span>（4 个套件，10.7s）
+
+<span class="c"># 只跑一套</span>
+$ node all.js mech
+
+<span class="c"># 全绿不等于断言太松 —— 做了变异测试：把每个修复退回旧行为，对应用例必须变红</span>
+<span class="w">✓</span> flow upstreamOk 退回只看 frozen        → 2 条变红
+<span class="w">✓</span> flow 去掉 deliver 优先 / 不排除归档     → 各 1 条
+<span class="w">✓</span> flow env 静默回退默认路径               → 1 条
+<span class="w">✓</span> req 严格判定退回 empty()                → 3 条
+<span class="w">✓</span> mech 板边间距 20mil→0 / 关掉单面检查    → 各 1 条
+<span class="w">✓</span> review R015 退回 else-if (.length)      → 1 条</pre>
+  </div>
+
+  <div class="bugs">
+    <div class="bug">
+      <span class="sev crit">CRITICAL</span>
+      <div>
+        <h4>R015「机械门禁有阻断未清零」永远不触发</h4>
+        <p><span class="mono">mech.check()</span> 返回对象 <span class="mono">{ok, findings, errors, warns}</span>，代码却按数组判 <span class="mono">.length</span> → <span class="mono">undefined</span> → falsy，整个分支被跳过。后果：机械门禁带着阻断项时评审层不报任何警告 = 带错评审被放行，正是这一层要防的事。</p>
+        <div class="src">pcb-design-review/scripts/review.js · 由回归测试抓出</div>
+      </div>
+    </div>
+    <div class="bug">
+      <span class="sev crit">CRITICAL</span>
+      <div>
+        <h4><span class="mono">--deliver</span> 被忽略，产出假阳性</h4>
+        <p>27 份 <span class="mono">.epcb2</span> 同深度时按字母序，<span class="mono">_archive_2layer</span> 排在 <span class="mono">deliver_v3</span> 前面被选中。于是 F008 拿归档件（12-04 16:05）比 <span class="mono">design.json</span>（12-05 01:10），报「设计改了没重建 PCB」——而真正的交付件 12-05 01:12 比 design 新，F008 根本不该报。假阳性会骗你去重建一块没问题的板。</p>
+        <div class="src">pcb-flow/scripts/flow.js · 由真实工程运行抓出 · 修：排除归档目录 + deliver 内 &gt; 最浅 &gt; mtime 最新</div>
+      </div>
+    </div>
+    <div class="bug">
+      <span class="sev crit">CRITICAL</span>
+      <div>
+        <h4>门禁入口只看 <span class="mono">frozen</span>，自相矛盾</h4>
+        <p>假锁 <span class="mono">{"frozen":true,"items":[]}</span> 就能放行 S4/S5。报告一边报 F012「上游从未通过、后面的通过没有基准」，一边自己给出了 F011 评审结论。修：新增 <span class="mono">upstreamOk = req exit0 &amp;&amp; select exit0 &amp;&amp; frozen</span>。</p>
+        <div class="src">pcb-flow/scripts/flow.js · 由构造工程抓出</div>
+      </div>
+    </div>
+    <div class="bug">
+      <span class="sev mid">HIGH</span>
+      <div>
+        <h4>板框上限 <span class="mono">{w:null,h:null}</span> 被当成「已填」放过</h4>
+        <p><span class="mono">empty()</span> 对非空对象返回 false，<span class="mono">mechanical.max_size_mm</span> 静默过关——而布局层的 M001 完全依赖这个值，等于板框上限门禁失效。修：递归版 <span class="mono">missingValue()</span>，只给一半（<span class="mono">{w:45,h:null}</span>）同样算缺失。</p>
+        <div class="src">pcb-requirements/scripts/req.js · 由回归测试抓出</div>
+      </div>
+    </div>
+    <div class="bug">
+      <span class="sev mid">HIGH</span>
+      <div>
+        <h4>环境变量静默回退默认路径</h4>
+        <p><span class="mono">scriptPath</span> 把 env 当第一候选，不存在就回退默认路径——显式指定的实现会被悄悄换掉，而且 F013「脚本不可用按未通过处理」这条承诺永远触发不了。修：给了 env 就独占。</p>
+        <div class="src">pcb-flow/scripts/flow.js · 由 F013 用例抓出</div>
+      </div>
+    </div>
+    <div class="bug">
+      <span class="sev mid">HIGH</span>
+      <div>
+        <h4>合成 <span class="mono">.epcb2</span> 文档顺序错，导致 10 条断言静默为空</h4>
+        <p>生成器把每个器件的 FOOTPRINT 文档紧跟其 ATTR 之后，第二个器件的 COMPONENT 落进上一个 FOOTPRINT 文档，<span class="mono">pcbGeometry</span> 只解析出 1 个 footprint——所有「额外器件违规」用例变成空断言。真实文件里所有 COMPONENT 都在 PCB 文档内。</p>
+        <div class="src">tests/lib/fixtures.js · 32 条里 10 条失败才暴露</div>
+      </div>
+    </div>
+    <div class="bug">
+      <span class="sev mid">MID</span>
+      <div>
+        <h4>文件不存在时 <span class="mono">req.js check</span> 崩溃</h4>
+        <p>抛未捕获异常（exit 1 + 堆栈），不是友好的用法错误。改为 exit 2 并说明读不到哪个文件。</p>
+        <div class="src">pcb-requirements/scripts/req.js · 由回归测试抓出</div>
+      </div>
+    </div>
+  </div>
+
+  <div class="cards c2" style="margin-top:16px">
+    <div class="card">
+      <h3>真实工程上的结论</h3>
+      <p>ESP32-S3 工程根目录<b style="color:var(--fg)">没有</b> <span class="mono">req.json</span> 和 <span class="mono">selection.lock.json</span>——这个项目从头到尾没走过 S1/S2。F012 判定为跳阶段是对的，这就是 12-04 返工 8 轮的根因。另有 <span class="mono">design.json</span> 3 份副本、<span class="mono">.epcb2</span> 26 份副本，版本漂移风险仍在。</p>
+    </div>
+    <div class="card">
+      <h3>测试纪律</h3>
+      <p>全部用合成 fixture 写在系统临时目录，跑完清理，<b style="color:var(--fg)">绝不读写真实工程</b>（已核对真实工程时间戳未变）。合成 <span class="mono">.epcb2</span> 能被真实解析器读出几何，不依赖真实工程快照。</p>
+    </div>
+  </div>
+</section>
+
+<footer><div class="in">
+  <div>PCB × Agent Skill Stack · pcb-requirements / pcb-layout-rules / pcb-design-review / pcb-flow + easyeda-eprj3</div>
+  <div class="mono">数据来源：四个 skill 的 SKILL.md 与脚本实测（2026-12-08）</div>
+</div></footer>
+
+</div>
+
+<script>
+/* ================= 数据（全部来自脚本实测导出） ================= */
+const STAGES = [
+ {id:'S1',name:'需求采集',owner:'pcb-requirements',human:false,
+  entry:'无（项目起点）',
+  exit:'req.json 存在且 req.js check exit 0',
+  handoff:['req.json'],
+  confirm:'需求摘要必须由用户回「可以」才能进 S2。不许 Agent 自己确认',
+  note:'电气档直接复用 easyeda-eprj3 的 intake.check()，不重写一份。必填缺失一次性全发，不许串行追问。'},
+ {id:'S2',name:'选型冻结',owner:'pcb-requirements',human:false,
+  entry:'S1 通过',
+  exit:'selection.lock.json 存在、select.js check exit 0 且 frozen=true',
+  handoff:['selection.lock.json'],
+  confirm:'选型由用户拍板；关键件尺寸必须来自图纸/STEP，不许猜',
+  note:'只给「优先验证 / 均衡备选 / 供应风险」三档建议。写价格会自动重置 frozen，必须重跑 check + freeze。'},
+ {id:'S3',name:'原理图与布局',owner:'easyeda-eprj3',human:false,
+  entry:'S2 通过（锁已冻结）',
+  exit:'design.json 与 pcb/*.epcb2 存在',
+  handoff:['design.json','pcb/*.epcb2'],
+  confirm:'本层不判电气与几何质量，交给 easyeda-eprj3 自己的门禁',
+  note:'编排层只看产物存在性。电气 DRC（D001–D014）、网表比对（E001–E007）、设计意图（I001–I008）都在这一层。'},
+ {id:'S4',name:'机械门禁',owner:'pcb-layout-rules',human:false,
+  entry:'S3 产物齐 + 锁已冻结 + 上游 S1/S2 均通过',
+  exit:'mech.js check exit 0（阻断项清零）',
+  handoff:['mech findings = 0 error'],
+  confirm:'放宽约束（板框上限/限高/回流面）必须回 S1/S2 并经用户确认，不许为过门禁改约束',
+  note:'未冻结的锁直接拒绝跑门禁。修法分两类：改布局回 eprj3，改约束回 requirements。'},
+ {id:'S5',name:'交付评审',owner:'pcb-design-review',human:false,
+  entry:'S4 通过',
+  exit:'review.js verify exit 0，且 report.md / pkg.json 已产出',
+  handoff:['review.md','pkg.json'],
+  confirm:'评审者必须无继承上下文（fresh sub-agent 读 pkg.json）。自己评自己 = 假绿',
+  note:'本 skill 只读。R006 整轴偏移不许逐个改坐标——那是版本问题，重新导出。'},
+ {id:'S6',name:'纸样与打样决定',owner:'人工',human:true,
+  entry:'S5 通过',
+  exit:'1:1 纸样真打印并贴实物比划；「本地无证据」清单逐项签字',
+  handoff:['1:1 纸样','人工签字'],
+  confirm:'打样决定权在用户。本脚本永远不说「可以打样」',
+  note:'存在 SVG 文件不等于做过纸样比对。机械门禁通过也 ≠ 可以打样。'}
+];
+
+const RULES = {
+ M:[
+  ['M001','error','器件超出板框上限','依赖 req.json 的 mechanical.max_size_mm。12-08 修过：{w:null,h:null} 曾被当成已填放过去'],
+  ['M002','error','器件本体超出板框','沉板件除外，交给 M007 判'],
+  ['M003','error','焊盘超出板框或距板边不足','按焊盘算，接口件不跳过。12-04 旧检查器 if a in (\'J1\',\'J2\'): continue 就是这么漏的'],
+  ['M004','error','Z 向干涉 / 超限高','eprj3 的 height() 是死代码，Z 向零覆盖'],
+  ['M005','error','双面违规','单面回流背面有件；插拔件投影区两面有件；lock 的 side 与实际 layer 漂移。12-04：USB-C 底下塞 SD 卡座'],
+  ['M006','error','插拔包络被占用','外伸 / 手指空间 / 线缆出线方向。12-04 卡包络只测 back 面，漏了通孔件背面引脚'],
+  ['M007','error','沉板结构错误','唇口未伸出板边 / XY 区内两面有件。12-04 唇口外伸 0.002mm，文档却写 0.80mm'],
+  ['M008','error','禁布区被占用','天线净空、结构凸台。需 layout.json 提供 keepouts'],
+  ['M009','error','板厚与沉板型号不匹配','CB1.6↔1.6 / CB0.8↔0.8。12-05 选型险些报废'],
+  ['M010','error','关键件尺寸与选型锁不一致','或锁里有但 PCB 上没有'],
+  ['M011','error','装配顺序矛盾','通孔件标最后手焊但要求单面回流'],
+  ['M012','warn','竖向长条板接口位置不当','连接器不在长边；按键要保证插线时手指可及']
+ ],
+ R:[
+  ['R001','error','同名交付物存在内容不同的多个副本','真实工程：design.json 3 份、.epcb2 26 份'],
+  ['R002','error','交付包内文件比工程根目录的同名文件旧',''],
+  ['R003','error','BOM 与 design.json 的位号集合不一致',''],
+  ['R004','error','BOM 料号与 design.json / 选型锁不一致','真实工程抓到关键料号不一致'],
+  ['R005','error','BOM 贴装面与 PCB 实际 layer 不一致','真实工程：BOM 标 Bottom 的器件实际在正面'],
+  ['R006','error','BOM 坐标与 PCB 实际坐标不一致','真实工程：Y 轴整体偏移约 −4.01mm。逐轴统计 + 中位数识别整轴偏移'],
+  ['R007','error','文档仍描述已被推翻的机械方案','真实工程：README 仍含沉板缺口/开窗描述'],
+  ['R008','error','文档声称的板框尺寸与 design.json 不一致','注意 design.board 单位是 mil'],
+  ['R009','error','评审图标签与 design.json / 选型锁的关键件不对应','位号前缀白名单，防止把 ESP32 这类词当位号'],
+  ['R010','warn','评审图缺少插拔包络标注','必须画出唇口外伸、插头包络 12.6×6.6、板边插入深度'],
+  ['R011','error','声明已布线但未布线网络占比过高',''],
+  ['R012','error','缺少 1:1 纸样','存在 SVG ≠ 做过纸样比对'],
+  ['R013','warn','选型锁的 frozenWarnings 未在评审包中展示','带病冻结的警告项必须强制展示'],
+  ['R014','error','关键件高度无来源（source 缺失或为 estimated）',''],
+  ['R015','warn','机械门禁 findings 未清零即进入评审','12-08 修过：曾因对象当数组判 .length 而永远不触发'],
+  ['R016','error','交付包缺少上游交接工件','']
+ ],
+ F:[
+  ['F001','error','S1','缺 req.json —— 需求从未采集'],
+  ['F002','error','S1','req.js check 未通过（必填缺失）'],
+  ['F003','error','S2','缺 selection.lock.json —— 选型未做'],
+  ['F004','error','S2','select.js check 未通过，或选型锁未冻结'],
+  ['F005','error','S2','req.json 比选型锁新 —— 需求在冻结之后被改过'],
+  ['F006','error','S3','缺 design.json'],
+  ['F007','error','S3','缺 PCB 几何（pcb/*.epcb2）'],
+  ['F008','error','S3','design.json 比 PCB 新 —— 设计改了没重建 PCB'],
+  ['F009','warn','S3','选型锁比 PCB 新 —— 布局可能基于旧尺寸（--strict 升为阻断）'],
+  ['F010','error','S4','mech.js check 未通过（机械阻断项未清零）'],
+  ['F011','error','S5','review.js verify 未通过（跨交付物不一致）'],
+  ['F012','error','S2','跳阶段：已有布局产物，但上游门禁从未通过'],
+  ['F013','error','—','上游 skill 脚本不可用 —— 无法判定，按未通过处理'],
+  ['F014','warn','S5','缺评审报告 / 评审包 / 1:1 纸样（人工项，本层只能看文件在不在）'],
+  ['F015','warn','S6','未指定交付包目录（--deliver），交付包完整性未检查'],
+  ['F016','warn','—','同名交接物有多份 —— 本层取最浅一份，版本一致性由 R001 判定']
+ ]
+};
+
+/* ================= 流水线 ================= */
+const pipe = document.getElementById('stages');
+const detail = document.getElementById('detail');
+let cur = 0;
+
+function renderPipe(){
+  pipe.innerHTML = STAGES.map((s,i)=>
+    `<button class="stage${i===cur?' on':''}${s.human?' human':''}" data-i="${i}">
+      <div class="sid">${s.id}</div>
+      <div class="snm">${s.name}</div>
+      <div class="sow">${s.owner}</div>
+      <div class="bar"><i></i></div>
+    </button>`).join('');
+  pipe.querySelectorAll('.stage').forEach(b=>
+    b.addEventListener('click',()=>{cur=+b.dataset.i;renderPipe();renderDetail();}));
+}
+function renderDetail(){
+  const s = STAGES[cur];
+  const fr = RULES.F.filter(r=>r[2]===s.id);
+  detail.innerHTML = `
+    <div class="hd">
+      <span class="pill">${s.id}</span>
+      <h3>${s.name}</h3>
+      <span class="pill ${s.human?'hum':'acc'}">${s.human?'人工阶段':'owner · '+s.owner}</span>
+    </div>
+    <div class="dgrid">
+      <div class="dbox"><h4>入口条件</h4><p>${s.entry}</p></div>
+      <div class="dbox"><h4>出口判据</h4><p>${s.exit}</p></div>
+      <div class="dbox"><h4>交接物</h4><p>${s.handoff.map(h=>`<code>${h}</code>`).join('')}</p></div>
+      <div class="dbox hi"><h4>人工确认点</h4><p>${s.confirm}</p></div>
+    </div>
+    <div class="dbox" style="margin-top:14px"><h4>补充</h4><p>${s.note}</p></div>
+    ${fr.length?`<div class="rulechips">${fr.map(r=>
+      `<span class="chip${r[1]==='warn'?' w':''}" title="${r[3]}">${r[0]} · ${r[3]}</span>`).join('')}</div>`
+      :`<div class="rulechips"><span class="chip w" style="border-color:var(--line2);color:var(--mute);background:none">本阶段无 F 规则（人工阶段）</span></div>`}
+  `;
+}
+renderPipe(); renderDetail();
+
+/* ================= 规则浏览器 ================= */
+let tab='M', fErr=false, fWarn=false, kw='';
+const rlist=document.getElementById('rlist'), empty=document.getElementById('empty');
+
+function rows(){
+  if(tab==='F') return RULES.F.map(r=>[r[0],r[1],r[3],'']);
+  return RULES[tab];
+}
+function renderRules(){
+  const data = rows();
+  let n=0;
+  rlist.innerHTML = data.map(r=>{
+    const [code,lv,text,why] = r;
+    const hay = (code+' '+text+' '+(why||'')).toLowerCase();
+    const passKw = !kw || hay.includes(kw);
+    const passLv = (fErr&&lv==='error') || (fWarn&&lv==='warn') || (!fErr&&!fWarn);
+    const show = passKw && passLv;
+    if(show) n++;
+    return `<div class="rrow${show?'':' hide'}">
+      <span class="rcode">${code}</span>
+      <span class="lv ${lv}">${lv}</span>
+      <span class="rtext">${text}${why?`<span class="why">${why}</span>`:''}</span>
+    </div>`;
+  }).join('');
+  empty.style.display = n?'none':'block';
+}
+document.querySelectorAll('.tab').forEach(b=>b.addEventListener('click',()=>{
+  document.querySelectorAll('.tab').forEach(x=>x.classList.remove('on'));
+  b.classList.add('on'); tab=b.dataset.t; renderRules();
+}));
+document.getElementById('q').addEventListener('input',e=>{kw=e.target.value.trim().toLowerCase();renderRules();});
+document.querySelectorAll('.filt').forEach(b=>b.addEventListener('click',()=>{
+  const f=b.dataset.f;
+  if(f==='error'){fErr=!fErr;b.classList.toggle('on',fErr);}
+  else{fWarn=!fWarn;b.classList.toggle('on',fWarn);}
+  renderRules();
+}));
+renderRules();
+</script>
+</body>
+</html>

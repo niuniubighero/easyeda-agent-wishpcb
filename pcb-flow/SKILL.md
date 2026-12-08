@@ -1,0 +1,181 @@
+---
+name: pcb-flow
+description: >-
+  PCB 三段式流程的薄编排层。只负责两件事：判断项目现在停在哪一阶段、下一步该哪个 skill 上；
+  检查进下一阶段所需的交接物在不在、有没有跳阶段、有没有比上游旧。领域规则一律不承载 ——
+  需求必填归 pcb-requirements，机械干涉归 pcb-layout-rules，跨交付物一致性归 pcb-design-review，
+  本 skill 只读它们的 exit code。当用户说"现在到哪一步了""接下来做什么""能不能进布局"
+  "流程走到哪了""先跑哪个""check the PCB flow status, what stage are we at, what next"
+  时使用。本 skill 只读，不改工程文件、不 freeze、不出结论说"可以打样"。
+metadata:
+  version: "0.1.0"
+---
+
+# PCB 流程编排（薄层）
+
+**三层 skill 各自都合格，但没有任何一层负责顺序。**
+
+本 skill 存在的唯一理由：12-04 的 ESP32-S3 项目不是某一层做错，是**顺序错**——
+没有冻结的选型锁就开始排件，尺寸基准是空的。后面机械门禁跑出来的"通过"因此毫无意义。
+`pcb-requirements` 不会拦你跳过它，`pcb-layout-rules` 只在锁存在时才拒绝，
+`pcb-design-review` 只看文件之间对不对得上。**没人说"你跳过了 S2"。**
+
+## 我做什么 / 不做什么
+
+| 做 | 不做（交给谁） |
+|---|---|
+| 判定当前阶段 | 需求必填判定 → `pcb-requirements` 的 `req.js` |
+| 检查交接物存在性 / 新鲜度 / 跳阶段 | 选型阻断项 → `pcb-requirements` 的 `select.js` |
+| 调上游门禁，只读 exit code 与 `--json` | 机械干涉、Z 向、双面、沉板 → `pcb-layout-rules` |
+| 给出下一步该跑的确切命令 | 跨交付物一致性 → `pcb-design-review` |
+| 列出每阶段的人工确认点 | 电气 DRC、布线、铺铜 → `easyeda-eprj3` / 客户端 |
+| | 能不能打样 → **用户** |
+
+**不含任何领域规则。** 复制一行判据进来就会和上游漂移，漂移之后两层给出矛盾结论，
+用户无法判断该信谁。这是本层存在的反面教材。
+
+## 用法
+
+```bash
+S=~/.workbuddy/skills/pcb-flow/scripts
+
+node $S/flow.js stages
+node $S/flow.js rules
+node $S/flow.js explain F012
+
+node $S/flow.js status --project <工程目录> [--deliver <交付包目录>] [--strict] [--json]
+node $S/flow.js next   --project <工程目录> [--deliver <交付包目录>] [--strict]
+```
+
+`--strict` 把 F009（选型锁比 PCB 新）从警告升为阻断。
+**exit 1 = 有阻断项，不许进下一阶段。**
+
+上游脚本路径可用环境变量覆盖：`PCB_REQUIREMENTS_SCRIPTS`、`PCB_LAYOUT_RULES_SCRIPTS`、
+`PCB_DESIGN_REVIEW_SCRIPTS`。找不到脚本时按**未通过**处理，绝不当成通过。
+
+## 六个阶段
+
+| 阶段 | 名称 | 负责 | 出口判据 |
+|---|---|---|---|
+| **S1** | 需求采集 | `pcb-requirements` | `req.json` 存在且 `req.js check` exit 0 |
+| **S2** | 选型冻结 | `pcb-requirements` | `selection.lock.json` 存在、`select.js check` exit 0 且 `frozen=true` |
+| **S3** | 原理图与布局 | `easyeda-eprj3` | `design.json` 与 `pcb/*.epcb2` 存在 |
+| **S4** | 机械门禁 | `pcb-layout-rules` | `mech.js check` exit 0 |
+| **S5** | 交付评审 | `pcb-design-review` | `review.js verify` exit 0，且 `review.md` / `pkg.json` 已产出 |
+| **S6** | 纸样与打样决定 | **人工** | 1:1 纸样真打印比划；"本地无证据"清单逐项签字 |
+
+**S3 的出口只看产物在不在。** 本层不判电气与几何质量 —— 那是 `easyeda-eprj3` 自己的门禁。
+越界判了就会和它给出两套结论。
+
+## 16 条检查项（只管交接与顺序）
+
+| 代码 | 级别 | 阶段 | 检查什么 |
+|---|---|---|---|
+| **F001** | error | S1 | 缺 `req.json` —— 需求从未采集 |
+| **F002** | error | S1 | `req.js check` 未通过 |
+| **F003** | error | S2 | 缺 `selection.lock.json` |
+| **F004** | error | S2 | `select.js check` 未通过，或锁未冻结 |
+| **F005** | error | S2 | `req.json` 比选型锁新 —— 需求在冻结之后被改过 |
+| **F006** | error | S3 | 缺 `design.json` |
+| **F007** | error | S3 | 缺 PCB 几何（`pcb/*.epcb2`） |
+| **F008** | error | S3 | `design.json` 比 PCB 新 —— 设计改了没重建 |
+| **F009** | warn | S3 | 选型锁比 PCB 新（`--strict` 升为阻断） |
+| **F010** | error | S4 | `mech.js check` 未通过 |
+| **F011** | error | S5 | `review.js verify` 未通过 |
+| **F012** | error | S2 | **跳阶段**：已有布局产物，但上游门禁从未通过 |
+| **F013** | error | — | 上游脚本不可用 —— 无法判定，按未通过处理 |
+| **F014** | warn | S5 | 缺评审报告 / 评审包 / 1:1 纸样 |
+| **F015** | warn | S6 | 未给 `--deliver`，交付包完整性未检查 |
+| **F016** | warn | — | 同名交接物有多份（版本一致性归 R001，本层不重复） |
+
+## 三条最容易被低估的
+
+**F012 跳阶段。** 这是本层的核心价值。`design.json` 和 `.epcb2` 都在，但 `req.json` 从来没过 check、
+或者锁从来没 freeze —— 这不是"做完了"，是跳过了。补齐上游再继续。
+
+**F005 / F008 / F009 时序。** 三层 skill 都只看自己那一刻的输入，不看谁先谁后。
+需求在冻结后被改过、设计改了没重建 PCB、选型在布局之后动过 —— 这些错在下游全部表现为
+"文件之间对不上"，但根因在顺序。
+
+**F013 脚本不可用。** 找不到上游脚本时当通过处理，等于把整条链的判定权交给"什么都没跑"。
+所以本层一律按未通过处理。
+
+## 每阶段的人工确认点（脚本判不了）
+
+| 阶段 | 必须由人做的 |
+|---|---|
+| S1 | 需求摘要由用户回"可以"。不许 Agent 自己确认 |
+| S2 | 选型由用户拍板；关键件尺寸来自图纸/STEP，不许猜 |
+| S3 | 电气与几何质量由 `easyeda-eprj3` 门禁判，本层不介入 |
+| S4 | 放宽约束（板框上限/限高/回流面）必须回 S1/S2 并经用户确认 |
+| S5 | 评审者必须无继承上下文（fresh sub-agent 读 `pkg.json`） |
+| S6 | 1:1 纸样真打印贴实物比划；打样决定权在用户 |
+
+## 硬规则（不可协商）
+
+1. **不含领域规则。** 需要判据就去调上游脚本，不许复制进来。
+2. **只读。** 不写工程目录、不 freeze、不改坐标、不出图。
+3. **上游脚本不可用 = 未通过。** 绝不当成通过。
+4. **exit 1 不许进下一阶段。**
+5. **不许说"可以打样"。** 纸样与人工签字在 S6，本层结构上给不出这个结论。
+6. **不替用户确认任何人工确认点。**
+
+## 常见错误
+
+| 症状 | 原因 | 处置 |
+|---|---|---|
+| F013 报脚本不可用 | 路径不对 | 设对应环境变量指向 scripts 目录 |
+| F012 报跳阶段 | 手工跳过 S1/S2 直接画板 | 补 `req.json` + 冻结锁，再重跑 |
+| F005 报 req 比锁新 | 冻结后又改了需求 | 重跑 `select.js check` + `freeze` |
+| F009 一直警告 | 选型锁在布局后动过 | 重跑 `mech.js check`；要卡死就加 `--strict` |
+| F016 报多份副本 | 工程根与交付包各一份 | 本层取 `--deliver` 内那份，其次最浅；一致性交给 `review.js` 的 R001 |
+| 门禁显示"未运行" | 入口条件不满足（按设计不跑） | 先补上游阶段 |
+| F014 报缺纸样 | 只有 SVG 没打印 | 真打印出来贴实物比划 |
+| F016 报的 pcb 份数很多 | `work/` 下留了二十多份试验板 | 清掉试验目录；本层只取权威一份，不代表其余已同步 |
+
+## 产物选取规则（2026-12-08 实测后加严）
+
+选错一份文件，后面所有时序判定都是错的，所以顺序写死：
+
+1. **落在 `--deliver` 里的优先** —— 用户显式指定的交付包最权威。
+2. **路径最浅的** —— 根目录 > 交付包 > `work/` 试验目录。
+3. **同深度取 mtime 最新。**
+
+**归档与临时目录直接排除**，不进候选：`.git` `node_modules` `.workbuddy` `_archive*` `archive*` `_trash` `trash` `backup*` `old*` `tmp` `temp`。
+
+实测踩过的坑：本工程有 27 份 `.epcb2`，同深度时字母序把 `_archive_2layer` 排在 `deliver_v3` 前面，于是 F008 拿归档件（12-04 16:05）跟 `design.json`（12-05 01:10）比时间，报出"设计改了没重建 PCB"的**假阳性** —— 而真正的 `deliver_v3/pcb/PCB1.epcb2` 是 12-05 01:12，比 design 新，F008 根本不该报。假阳性会让用户去重建一块没问题的板。
+
+## 门禁入口条件
+
+**S4 的入口是 `req.js check` 与 `select.js check` 都 exit 0 且 `frozen=true`，不是只看 `frozen`。**
+
+实测踩过的坑：假锁 `{"frozen":true,"items":[]}` 能过 `frozen` 判定，于是 S4/S5 被放行，报告一边报 F012"上游从未通过、后面的通过没有基准"，一边自己给出了 F011 评审结论 —— 自相矛盾。现在上游未通过时 S4/S5 一律不跑，门禁区显示"未运行（上游 S1/S2 未通过，不放行）"。
+
+## 环境变量语义
+
+`PCB_REQUIREMENTS_SCRIPTS` / `PCB_LAYOUT_RULES_SCRIPTS` / `PCB_DESIGN_REVIEW_SCRIPTS` **给了就独占，不回退默认路径。**
+
+早期实现把它当第一候选、不存在就回退，后果是用户指定的实现会被静默换成默认的，而且 F013「脚本不可用按未通过处理」这条承诺永远触发不了。现在路径不存在直接返回不可用，报 F013 并卡住下游。
+
+## 参考文档
+
+- `references/handoff-contract.md` — 六阶段的交接契约：谁产出、谁消费、缺了会怎样
+
+## 回归测试
+
+```bash
+node ~/.workbuddy/skills/pcb-flow/tests/all.js          # 四个 skill 全跑（约 12s）
+node ~/.workbuddy/skills/pcb-flow/tests/all.js flow     # 只跑本层
+node ~/.workbuddy/skills/pcb-flow/tests/run.js          # 同上，直接跑本层套件
+```
+
+105 个用例，全部用合成 fixture 写在系统临时目录，跑完清理，**绝不读写真实工程**。
+
+共享工具在 `tests/lib/`：
+
+- `harness.js` — 断言（`code`/`hasCode`/`noCode`/`eq`）、`Suite`、临时目录（漏了 `finally` 也有退出兜底）
+- `fixtures.js` — 合成 `.epcb2` 生成器、能过 `req.js check` 的 `goodReq()`、能过 `select.js check` 的 `goodLock()`、可控 exit code 的假上游脚本
+
+**改脚本前先跑一遍。** 每个 12-08 抓出的 bug 都有专门的回归用例（用例名带 `BUG1/BUG2/BUG3 回归`），改回去就会红。已用变异测试验证过：把修复逐一退回旧行为，对应用例全部变红 —— 全绿不是因为断言太松。
+
+要加用例就照现有格式：造一个只改一处的 fixture，断言具体的 exit code 或 finding code。**断言"没有报错"等于没测。**

@@ -1,0 +1,180 @@
+---
+name: pcb-layout-rules
+description: >-
+  PCB 布局阶段的机械规则门禁。在 easyeda-eprj3 排完布局之后、交付之前，检查 eprj3 的 DRC
+  结构上抓不到的那一半：Z 向干涉与限高、双面管控（单面回流背面禁件、插拔件投影区两面禁件）、
+  插拔包络（卡体外伸/线缆出线/手指空间）、沉板连接器结构、禁布区、板厚与沉板型号匹配、
+  装配顺序矛盾、关键件尺寸与选型锁一致性、焊盘到板边间距（含接口件，不跳过）。
+  输入是 .epcb2/.eprj3 + pcb-requirements 产出的 selection.lock.json。
+  当用户说"布局对不对""检查布局""这块板能不能打样""机械干涉""沉板对不对"
+  "USB-C 底下能不能放东西""按键够不够得着""限高够不够""单面回流背面有没有件"
+  "装配顺序有没有问题"（英文：check PCB layout, mechanical clearance, enclosure fit,
+  placement review, can we fab this board）时使用。本 skill 只做机械门禁，不布线、
+  不铺铜、不改 design.json 几何——改坐标回 easyeda-eprj3。
+metadata:
+  version: "0.1.0"
+---
+
+# PCB 机械规则门禁
+
+**DRC 通过 ≠ 布局合格。几何不重叠 ≠ 物理上成立。**
+
+本 skill 存在的唯一理由：`easyeda-eprj3` 的 DRC 有 D013/D014，但它们判的是
+**PART BBOX 旋转后的 AABB**（eprj3 源码自己注释 `courtyard proxy`）。
+12-04 ESP32-S3 项目崩盘的全部错误都落在它抓不到的地方：
+
+| 12-04 的错误 | eprj3 为什么抓不到 |
+|---|---|
+| 沉板概念错（把 1.6mm 当开槽深度） | 没有沉板语义 |
+| 唇口外伸 0.002mm，文档声称 0.80mm | D014 只判"本体是否出板"，出板反而是沉板该有的状态 |
+| `height()` 是死代码 | **Z 向零覆盖** |
+| USB-C 正下方塞 SD 卡座 | D013 只判同面 bbox 重叠，跨面投影区不判 |
+| J2 壳焊盘贴板边 | 旧检查器 `if a in ('J1','J2'): continue` 跳过接口件 |
+| 排针与 SD 座背面引脚仅 0.45mm | 卡包络只测 back 面，漏了通孔件背面引脚 |
+
+## 我做什么 / 不做什么
+
+| 做 | 不做（交给谁） |
+|---|---|
+| 机械干涉、Z 向、双面、包络、沉板、禁布、装配顺序门禁 | 电气 DRC（铜间距/线宽/未布线）→ `easyeda-eprj3` |
+| 复用 eprj3 的 `drc.pcbGeometry()` 提取几何 | 改坐标、改板框 → `easyeda-eprj3` 的 `pcb.place` |
+| 报"本地无证据、必须人工验证"的项 | 布线、铺铜 → `easyeda-eprj3` / 客户端 |
+| | 需求采集、选型 → `pcb-requirements` |
+| | 独立评审报告 + 1:1 纸样 → `pcb-design-review` |
+
+**不重写第三份几何代码。** 直接 `require` eprj3 的 `scripts/lib/drc.js` 和 `eprj3.js`，
+只在外层补三个它没给的字段（通孔标记 `hasThru`、焊盘 `thru` 层、统一的 copper 形状）。
+
+## 用法
+
+```bash
+S=~/.workbuddy/skills/pcb-layout-rules/scripts
+PCB=<工程>/pcb/PCB1.epcb2     # 或 .eprj3（自动找同目录 pcb/*.epcb2）
+
+node $S/mech.js check --pcb "$PCB" --lock selection.lock.json [--layout layout.json] [--json]
+node $S/mech.js rules          # 12 条检查项清单
+node $S/mech.js explain M007   # 某条的判据与修法
+```
+
+`--layout` 可选，提供 `keepouts`（禁布区）和 `assembly_order`（装配顺序）。
+
+## 12 条检查项
+
+| 代码 | 级别 | 检查什么 | 12-04 对应错误 |
+|---|---|---|---|
+| **M001** | error | 板框超 `req.json` 的硬上限 | — |
+| **M002** | error | 器件本体超板框（沉板件除外，交给 M007） | — |
+| **M003** | error | 焊盘距板边 < 20mil。**按焊盘算，接口件不跳过** | 旧检查器跳过 J1/J2 |
+| **M004** | error | Z 向：超限高 / 同面 XY 叠放 | `height()` 死代码 |
+| **M005** | error | 单面回流背面有件；插拔件投影区两面有件；lock 的 side 与实际 layer 漂移 | USB-C 底下塞 SD |
+| **M006** | error | 插拔包络（外伸/手指空间）被占 | 卡包络只测 back 面 |
+| **M007** | error | 沉板结构：唇口未伸出板边 / XY 区内两面有件 | 唇口外伸 0.002mm |
+| **M008** | error | 禁布区（天线/结构凸台）内有件或走铜 | — |
+| **M009** | error | 沉板型号与板厚不匹配（CB1.6↔1.6 / CB0.8↔0.8） | 12-05 选型险报废 |
+| **M010** | error | 关键件尺寸与选型锁不一致 / 锁里有但 PCB 上没有 | — |
+| **M011** | error | 装配顺序矛盾（通孔件标最后手焊但要求单面回流） | — |
+| **M012** | warn | 竖向长条板连接器不在长边 | — |
+
+## 工作流程
+
+### 第 0 步：前提
+
+```bash
+# 选型锁必须已冻结
+node ~/.workbuddy/skills/pcb-requirements/scripts/select.js freeze --lock selection.lock.json
+```
+
+`mech.js` 会拒绝未冻结的锁。**尺寸来源必须先冻结，否则机械检查没有基准。**
+
+### 第 1 步：跑门禁
+
+```bash
+node $S/mech.js check --pcb "$PCB" --lock selection.lock.json
+```
+
+exit 1 = 有阻断项，不许交付。
+
+### 第 2 步：逐条修
+
+每条 finding 带 `fix` 字段。修法分两类：
+
+- **改布局**（M002/M003/M004/M005/M006/M007/M008/M012）→ 回 `easyeda-eprj3` 改 `pcb.place`，重建后重跑
+- **改约束**（M001/M009/M010/M011）→ 回 `pcb-requirements` 改 `req.json` 或重跑选型，**要用户确认**
+
+**不许为了过门禁放宽约束。** 把 `max_size_mm` 改大来消 M001 是自欺。
+
+### 第 3 步：写 layout.json（可选但推荐）
+
+```json
+{
+  "keepouts": [
+    { "name": "天线净空区", "x1": 1650, "y1": 0, "x2": 1770, "y2": 400, "side": "both" }
+  ],
+  "assembly_order": [
+    { "ref": "J3", "when": "最后手焊", "note": "排针通孔件，回流后手焊" }
+  ]
+}
+```
+
+坐标单位 mil，与 PCB 文档一致。
+
+### 第 4 步：交接
+
+机械门禁通过 **不等于** 可以打样。还差：
+
+1. `easyeda-eprj3` 的电气 DRC（`build.js` 五道门）
+2. `pcb-design-review` 的独立评审
+3. **1:1 纸样比对** —— 唯一真正独立于执行者的验证，不许省
+
+## 硬规则（不可协商）
+
+1. **选型锁未冻结不许跑门禁。** 没有尺寸基准的机械检查是空转。
+2. **exit 1 不许交付。**
+3. **不许为过门禁放宽约束。** 改 `max_size_mm`/限高/回流面要回需求阶段并经用户确认。
+4. **沉板连接器必须唇口伸出板边。** 完全在板内 = 插头插不进（M007）。
+5. **插拔件投影区两面都不许有件。** 壳体夹住板子两面（M005/M007）。
+6. **接口件焊盘间距不许跳过。** 12-04 就是这么漏的（M003）。
+7. **机械门禁通过 ≠ 可以打样。** 还要过电气 DRC + 独立评审 + 1:1 纸样。
+
+## 沉板连接器判据（M007）
+
+**沉板 = 板子插进连接器的卡槽**，不是"在板边开个槽把连接器塞进去"。
+
+判据是供应商图纸的 `P.C.B. EDGE` ↔ `PRODUCT EDGE` 两条线。C2906290（CB1.6 073）：
+信号焊盘排→PCB 边 **5.70mm**，→产品唇口 **6.50mm**，即板边插进连接器 5.70mm、
+**唇口外伸 0.80mm**。
+
+三条硬检：
+
+1. **板边在唇口内侧**，绝不允许有任何板料挡在嘴口前方
+2. **全部焊盘必须在板上**（距板边 ≥20mil）→ M003 覆盖
+3. **壳体夹住板子两面** → 连接器 XY 区域内两面都不许有件 → M005/M007 覆盖
+
+**板厚必须匹配型号**：CB1.6 配 1.6mm 板，CB0.8 配 0.8mm 板 → M009 覆盖。
+
+## 常见错误
+
+| 症状 | 原因 | 处置 |
+|---|---|---|
+| `选型锁未冻结` | 没跑 `select.js freeze` | 回 pcb-requirements 冻结 |
+| `找不到 easyeda-eprj3 的 scripts/lib` | 路径不对 | 设 `EPRJ3_LIB` 环境变量 |
+| `--pcb` 给了 `.eprj3` 但报没有 `.epcb2` | 工程清单不含几何 | 用 `--pcb` 直接指 `pcb/PCB1.epcb2` |
+| M007 报"完全在板内" | 沉板件被当贴板件放了 | 按图纸 `P.C.B. EDGE` ↔ `PRODUCT EDGE` 重新定位 |
+| M005 报 side 漂移 | lock 声明与实际布局不一致 | 确认哪个对，改 lock 或改布局 |
+| M003 报接口件焊盘 | 真实问题，不是误报 | 内移到 ≥20mil |
+
+## 参考文档
+
+- `references/mech-rules.md` — 12 条检查项的完整判据、坐标口径、修复方向
+- `references/eprj3-gaps.md` — eprj3 DRC 的覆盖边界实测（哪些它管、哪些不管）
+
+## 回归测试
+
+```bash
+node ~/.workbuddy/skills/pcb-layout-rules/tests/run.js
+node ~/.workbuddy/skills/pcb-flow/tests/all.js mech
+```
+
+M001–M012 每条都有"该抓的抓住"和"不该误报的不报"两类用例，另有基准板必须 exit 0 的前置断言（基准不干净，后面所有"抓到了"都不可信）。
+
+fixture 用合成 `.epcb2`（`pcb-flow/tests/lib/fixtures.js` 的 `epcb2()`），每个违规都是手工摆出来的。**生成器的文档顺序有讲究**：所有 `COMPONENT`/`ATTR` 必须留在 PCB 文档内，之后才开 `FOOTPRINT` 文档 —— 把 FOOTPRINT 文档紧跟每个器件的 ATTR 之后写，第二个器件的 COMPONENT 会落进上一个 FOOTPRINT 文档，`pcbGeometry` 只解析出 1 个 footprint，所有"额外器件"的违规用例会静默变成空断言。

@@ -1,0 +1,184 @@
+# pcb-agent-skill
+
+让 AI Agent 做 PCB 时**不靠运气**的一组 skill。
+
+不是「让 Agent 画得像 PCB」，而是让物理世界的规则变成**可执行的门禁**：需求先被逼出来，
+尺寸先被冻结，机械干涉由机器判定，交付前由无继承上下文的评审者复核。每一层都不许自己给自己发合格证。
+
+> 这套东西存在的原因：2026-12-04 的 ESP32-S3 项目返工 8 轮。原理图没问题，布局阶段崩盘。
+> 根因不是电气需求不清，而是**非电气需求从未被采集**、**物理规则被系统性忽略**、**验证是自证式的**。
+
+---
+
+## 组成
+
+| Skill | 阶段 | 职责 | 规则 |
+|---|---|---|---|
+| `pcb-requirements` | S1 需求 / S2 选型 | 采集非电气需求、器件选型、冻结关键件尺寸 | `req.js` / `select.js` / `fetch-price.js` |
+| `pcb-layout-rules` | S4 机械门禁 | Z 向、双面、插拔包络、沉板、禁布、板厚匹配、装配顺序 | M001–M012 |
+| `pcb-design-review` | S5 交付评审 | 跨交付物一致性、版本漂移、文档残留、评审图标注 | R001–R016 |
+| `pcb-flow` | 编排 | 阶段判定、交接物完整性、时序倒挂、跳阶段 | F001–F016 |
+
+**`pcb-flow` 是薄编排层，零领域规则。** 领域判据一律 `spawnSync` 调上游脚本，只读 exit code。
+复制判据进来必然和上游漂移；两层给矛盾结论时你无法判断信谁。
+
+### 外部依赖
+
+| 依赖 | 是否必需 | 用途 | 缺失后果 |
+|---|---|---|---|
+| `easyeda-eprj3` | **必需** | S3 原理图与布局；`mech.js` 与 `req.js` 直接 `require` 它的 `scripts/lib/drc.js`、`eprj3.js`、`intake.js` | 机械门禁与电气档复用失效 |
+| `lcsc-mcp`（立创商城连接器） | 可选 | **仅 S2 选型**：检索、比价、参数表、Datasheet 直链、替代料、交期 | 选型变笨（价格/参数/`smtLabel` 拿不到），流程不垮 |
+
+**`lcsc-mcp` 不是运行前提。** `pcb-layout-rules` / `pcb-design-review` / `pcb-flow` 的脚本里对它的引用是零
+（review 只把 LCSC 编号当数据字段比对，不联网）。
+
+**它也解决不了 M 层最需要的东西**：`height_mm` / `overhang_mm` / 真实 courtyard 一律拿不到
+（`courtyardBBox` 系统库实测填空）。这些只能来自供应商图纸或 STEP。12-04 把 1.6mm 当开槽深度，
+不是数据源问题，是没人读图。
+
+---
+
+## 六阶段
+
+```
+S1 需求采集 ──► S2 选型冻结 ──► S3 原理图与布局 ──► S4 机械门禁 ──► S5 交付评审 ──► S6 纸样与打样
+ pcb-requirements  pcb-requirements  easyeda-eprj3    pcb-layout-rules  pcb-design-review    人工
+   req.json      selection.lock.json  design.json     mech findings=0   review.md/pkg.json   1:1 纸样
+                                      pcb/*.epcb2                                          人工签字
+```
+
+| 阶段 | 入口条件 | 出口判据 | 人工确认点 |
+|---|---|---|---|
+| S1 | 无 | `req.json` 存在且 `req.js check` exit 0 | 需求摘要必须由用户回「可以」，不许 Agent 自己确认 |
+| S2 | S1 通过 | `selection.lock.json` 存在、`select.js check` exit 0 且 `frozen=true` | 选型由用户拍板；尺寸必须来自图纸/STEP |
+| S3 | S2 通过 | `design.json` 与 `pcb/*.epcb2` 存在 | 电气与几何质量归 eprj3 自己的门禁 |
+| S4 | S3 产物齐 + 锁已冻结 + 上游 S1/S2 均通过 | `mech.js check` exit 0 | 放宽约束必须回 S1/S2 并经用户确认 |
+| S5 | S4 通过 | `review.js verify` exit 0 且产出 `review.md` / `pkg.json` | 评审者必须无继承上下文 |
+| S6 | S5 通过 | 1:1 纸样真打印并贴实物比划；「本地无证据」逐项签字 | **打样决定权在用户。脚本永不说「可以打样」** |
+
+完整交接契约见 [`pcb-flow/references/handoff-contract.md`](pcb-flow/references/handoff-contract.md)。
+
+---
+
+## 快速开始
+
+### 安装
+
+```bash
+node tools/install.js --check     # 只查依赖
+node tools/install.js             # 装到 ~/.workbuddy/skills（已存在则跳过）
+node tools/install.js --force     # 覆盖已有
+```
+
+装完跑回归确认没装坏：
+
+```bash
+node ~/.workbuddy/skills/pcb-flow/tests/all.js
+```
+
+### 在仓库里直接用
+
+```bash
+# 看当前工程卡在哪一阶段
+node pcb-flow/scripts/flow.js status --project <工程> --deliver <交付包>
+
+# 下一步该做什么
+node pcb-flow/scripts/flow.js next --project <工程>
+
+# 单跑某一层
+node pcb-requirements/scripts/req.js check --req req.json
+node pcb-layout-rules/scripts/mech.js check --pcb <pcb.epcb2> --lock selection.lock.json
+node pcb-design-review/scripts/review.js verify --project <工程> --deliver <交付包>
+```
+
+### 回归测试
+
+```bash
+node pcb-flow/tests/all.js          # 全部 105 用例，约 11s
+node pcb-flow/tests/all.js mech     # 只跑一套：req | mech | review | flow
+```
+
+失败非零退出。全部用合成 fixture 写在系统临时目录，跑完清理，**绝不读写真实工程**。
+
+---
+
+## 目录结构
+
+```
+pcb-agent-skill/
+├── pcb-requirements/          S1 需求 + S2 选型
+│   ├── SKILL.md
+│   ├── scripts/               req.js · select.js · fetch-price.js
+│   ├── references/            data-sources.md · selection-rules.md · handoff.md
+│   └── tests/run.js           29 用例
+├── pcb-layout-rules/          S4 机械门禁
+│   ├── scripts/mech.js        M001–M012
+│   ├── references/            mech-rules.md · eprj3-gaps.md
+│   └── tests/run.js           32 用例
+├── pcb-design-review/         S5 交付评审
+│   ├── scripts/review.js      R001–R016（只读，绝不写工程目录）
+│   ├── references/            review-rubric.md · consistency-rules.md
+│   └── tests/run.js           26 用例
+├── pcb-flow/                  编排层
+│   ├── scripts/flow.js        F001–F016
+│   ├── references/handoff-contract.md
+│   └── tests/                 all.js 统一入口 · lib/harness.js · lib/fixtures.js · run.js（18 用例）
+├── docs/skill-stack.html      能力与关系总览页（单文件，离线可看）
+├── tools/install.js           安装脚本
+└── 参考/                       早期调研资料（cli vs kicad mcp、lcsc 选型 skill）
+```
+
+---
+
+## 不可协商的十条
+
+1. **必填需求未齐不许进选型。** `req.js check` exit 1 就是 exit 1。
+2. **阻断项未清零不许冻结、不许进布局、不许交付。**
+3. **尺寸不许猜。** 拿不到就标「未获取」，去拿图纸或 STEP。
+4. **不许为过门禁放宽约束。** 把 `max_size_mm` 改大来消 M001 是自欺。
+5. **单面回流 = 背面禁件；插拔件投影区两面禁件。**
+6. **沉板连接器必须唇口伸出板边。** 沉板 = 板子插进连接器卡槽，不是「在板边开槽把连接器塞进去」。
+7. **接口件焊盘间距不许跳过。** 12-04 就是这么漏的。
+8. **评审者必须无继承上下文。** 自己评自己 = 假绿。
+9. **门禁不联网。** 联网取数只在 `fetch-price.js`；否则「冻结」退化成「冻结那一刻网络通不通」。
+10. **不许把单档价格说成阶梯，不许编库存数字。** 官方 MCP 已服务端裁剪。
+
+---
+
+## 这套东西管什么、不管什么
+
+### 机器能判定的
+
+- 非电气需求是否齐备、板框上限是否被超、限高是否冲突
+- 关键件尺寸是否与选型锁一致、板厚与沉板型号是否匹配
+- 焊盘到板边间距（含接口件）、Z 向叠放、单双面违规、插拔包络被占、沉板唇口是否出板
+- BOM 与 design / PCB 的位号、料号、贴装面、坐标是否一致
+- 同名交付物多副本漂移、文档残留已推翻方案、评审图标签错位
+- 阶段顺序：跳阶段、时序倒挂、上游未通过就往下走
+
+### 结构上做不到的
+
+- **3D 几何**：真实 courtyard、3D 干涉、外壳配合 —— 只能图纸或 STEP
+- **自动布线与铺铜**：该 skill 栈不能，叠层配置缺失，信号布线属手工工作量
+- **电气质量**：阻抗、SI/PI、EMC、回流连续性、真实客户端 DRC —— 本地无证据
+- **完整阶梯价与库存数量**：官方 MCP 服务端已裁剪，只剩单档价 + 三档库存状态
+- **「可以打样」这个结论**：S6 是人工阶段，脚本结构上给不出
+- **替代 1:1 纸样**：纸样比划是唯一独立于执行者的验证，不许省
+
+---
+
+## 已知坑
+
+- **`design.json` 的 `board` 单位是 mil**（真实工程 1770×1496），不是 mm。弄反会让 R008 报「design.json 是 1.016×0.762mm」。
+- **合成 `.epcb2` 的文档顺序**：所有 `COMPONENT`/`ATTR` 必须在 PCB 文档内，之后才开 `FOOTPRINT` 文档。
+  顺序错了 `pcbGeometry` 只解析出 1 个 footprint，所有「额外器件违规」用例会静默变成空断言。
+- **`lceda-pro --owner` 不能接 `| head`**（会把桥接带崩）。必须重定向到文件。
+- **`search_components` 默认排序质量差**：「LDO 3.3V」前三条可能是 MOSFET。必须大页拉取 + 本地强过滤。
+- **EDA 库搜索有 C99 伪编号**（搜「按键」60%），社区库不能下单，本地必须过滤 `^C99`。
+- **`searchByProperties` 主路径 404**（客户端 4.1.126），多属性组合筛选不可用。
+
+---
+
+## 版本
+
+当前 `0.1.0`。变更记录见 [CHANGELOG.md](CHANGELOG.md)。
