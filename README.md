@@ -182,3 +182,7 @@ pcb-agent-skill/
 ## 版本
 
 当前 `0.1.0`。变更记录见 [CHANGELOG.md](CHANGELOG.md)。
+
+## 许可证
+
+[MIT](LICENSE)。可自由使用、修改、再分发，保留版权声明即可。
