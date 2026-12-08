@@ -540,6 +540,7 @@ s.test('fetch-price --live：走完真 MCP 三步握手，价格落进锁', () =
     H.eq(out.status, 0, `CLI 应成功。stderr：${(out.stderr || '').slice(0, 300)}`);
     H.eq(out.sawAuth, true, '服务端必须收到 Authorization: Bearer ...（发 apikey 头会 401）');
     H.eq(out.sawSessionOnCall, true, 'tools/call 必须回带 Mcp-Session-Id，否则是三个独立请求');
+    H.ok(/数据表 2 项/.test(out.stdout), `--live 的日志应与 --from-json 对齐（参数条数），实际：${(out.stdout || '').slice(0, 300)}`);
     const after = JSON.parse(nodeFs.readFileSync(f, 'utf8'));
     H.eq(after.items[0].price && after.items[0].price.lowest, 0.2641, 'SSE 里的价格必须解析出来写进锁');
     H.eq(after.frozen, false, '联网改了价格，锁必须退回未冻结');

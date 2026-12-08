@@ -120,7 +120,7 @@ S1 需求采集 ──► S2 选型冻结 ──► S3 原理图与布局 ──
 `raw.githubusercontent.com` 在国内偶发连不上（实测同一地址连续两次，一次失败一次成功）。抓不到就换 CDN：
 
 ```
-读 https://gcore.jsdelivr.net/gh/niuniubighero/pcb-agent-skill@v0.3.1/AGENT.md，
+读 https://gcore.jsdelivr.net/gh/niuniubighero/pcb-agent-skill@v0.3.2/AGENT.md，
 按它说的把这套 PCB skill 装到你的 skills 目录并验证。
 ```
 
@@ -255,9 +255,20 @@ WorkBuddy 里 key 由宿主托管、脚本读不到，所以走 A；**在别的 
 
 `LCSC_API_KEY` 填**原始 key 就行**，不要自己加 `Bearer ` 前缀（脚本会加；加了也不会重复）。
 key 在 https://www.szlcsc.com/lc_agent.html 用立创账号自己生成。
-<span id="live-verified"></span>B 路线的三步握手（401 鉴权 → `initialize` → `notifications/initialized` → `tools/call` + `Mcp-Session-Id` → SSE 解析）
-已用本机 mock 服务端做了端到端回归（`pcb-requirements/tests/run.js` 里两个 `--live` 用例，含「头写错必 401」的变异验证）；
-**真端点只用假 key 验到 401 那一层**，真 key 的完整响应没跑过 —— 拿到真 key 那天才算全通。
+
+**B 路线已用真 key 打通**（2026-12-08），实测输出：
+
+```
+J1 ← C2906290
+  price ← ¥0.2641 / MOQ 5 / 充足 / 1 档
+  brand ← SHOU HAN(首韩)
+  数据表 2 项，Datasheet 已记录
+全部写入成功。
+```
+
+握手四步 `initialize` → `notifications/initialized` → `tools/call`（带 `Mcp-Session-Id`）→ SSE 解析全部走通。
+这条链路另有本机 mock 服务端做回归（`pcb-requirements/tests/run.js` 两个 `--live` 用例，含「鉴权头写错必 401」的变异验证），
+跑测试不需要真 key。
 
 ### 在仓库里直接用
 
@@ -368,7 +379,7 @@ pcb-agent-skill/
 
 ## 版本
 
-当前 `0.3.1`。变更记录见 [CHANGELOG.md](CHANGELOG.md)。
+当前 `0.3.2`。变更记录见 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 许可证
 

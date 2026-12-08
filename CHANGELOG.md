@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.3.2 — 2026-12-08
+
+`fetch-price.js --live` 用真 key 跑通了 —— 0.3.1 只验到 401 那一层，这次是完整响应。
+
+实测（C2906290 / TYPE-C 16P CB1.6 073）：
+
+```
+J1 ← C2906290
+  price ← ¥0.2641 / MOQ 5 / 充足 / 1 档
+  brand ← SHOU HAN(首韩)
+  数据表 2 项，Datasheet 已记录
+全部写入成功。
+```
+
+握手四步全通：`initialize` → `notifications/initialized` → `tools/call`（带 `Mcp-Session-Id`）→ SSE 解析。
+`normalize()` 对真实返回的字段映射也对得上，价格、库存状态、品牌、参数表、Datasheet 都落了。
+
+### 变更
+
+- `--live` 分支补一行 `数据表 N 项`，与 `--from-json` 分支日志对齐
+  （之前两条路输出条数不同，看不出到底取到参数没有）；mock 用例加了对应断言
+- README 删掉「真端点只用假 key 验到 401」的说明，换成实测输出
+
 ## 0.3.1 — 2026-12-08
 
 修 `fetch-price.js --live` 的鉴权头。**带着正确 key 也会 401**，而且报错只说 `invalid_token`，

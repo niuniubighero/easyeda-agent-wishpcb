@@ -378,6 +378,8 @@ async function main() {
         const changes = applyToLock(lock, t.ref, norm, { force, fillMount });
         console.log(`${t.ref} ← ${t.lcsc}`);
         changes.forEach((c) => console.log(`  ${c}`));
+        // 与 --from-json 分支输出对齐，免得两条路的日志数量不一样、看不出取到没有
+        console.log(`  数据表 ${Object.keys(norm.params).length} 项${norm.datasheet ? '，Datasheet 已记录' : ''}`);
       } catch (e) {
         failed++;
         console.error(`${t.ref}(${t.lcsc}) 失败：${e.message}`);
