@@ -229,9 +229,9 @@ for (const s of stateByTarget) {
       else (o.role === 'required' ? bad : warn)(`  ${o.dir}  [${tag}]  未安装 —— ${o.why}`);
     }
   } else {
-    const miss = s.official.filter((o) => !o.ok && o.role === 'required').length;
-    if (n === OFFICIAL.length) log(`  ✓ ${s.target.name}：官方 skill 齐全`);
-    else log(`  · ${s.target.name}：${n}/${OFFICIAL.length}（缺 ${miss} 个必需项，装配时从主目标补齐）`);
+    const miss = s.official.filter((o) => !o.ok && o.role === 'required');
+    if (!miss.length) log(`  ✓ ${s.target.name}：必需项齐全（${n}/${OFFICIAL.length}）`);
+    else log(`  · ${s.target.name}：${n}/${OFFICIAL.length}（缺 ${miss.length} 个必需项，装配时从主目标补齐）`);
   }
 }
 
@@ -348,7 +348,8 @@ if (CHECK_ONLY) {
   if (primaryMissing.length) {
     blockers.push(`主目标 ${primary.target.name} 缺必需官方 skill：` + primaryMissing.map((o) => o.dir).join('、'));
   }
-  const pending = stateByTarget.filter((s) => s !== primary && s.official.some((o) => !o.ok));
+  const pending = stateByTarget.filter((s) => s !== primary
+    && s.official.some((o) => !o.ok && o.role === 'required'));
   log('\n' + '─'.repeat(60));
   if (pending.length) {
     log(`待补齐：${pending.map((s) => s.target.name).join('、')} 会在装配时同步官方 skill`);
