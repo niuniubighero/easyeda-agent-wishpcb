@@ -77,7 +77,7 @@ node tools/bootstrap.js
 4. 官方 skill 先 clone 进**主目标**（已装官方 skill 最多的那个），再复制到其余目标。
    `easyeda-cli`、`easyeda-eprj3` 必需；`easyeda-api-skill` 建议；
    `easyeda-format-skill`、`easyeda-schematic-review` 可选。已有的**一律不覆盖**
-5. 装本套件 4 个 skill 到**每一个**目标，然后跑 105 个领域用例 + 17 个装配器用例
+5. 装本套件 4 个 skill 到**每一个**目标，然后跑 109 个领域用例 + 17 个装配器用例
 
 先看会做什么不落地：
 
@@ -124,7 +124,7 @@ node <skills 根>/pcb-flow/tests/all.js
 
 `<skills 根>` 用 bootstrap 报出来的实际目录，例如 `~/.claude/skills` 或 `~/.workbuddy/skills`。
 
-**期望：`合计：105 通过 / 0 失败`。**
+**期望：`合计：109 通过 / 0 失败`。**
 
 - 全绿 → 报告完成，附上四层职责一句话总结。
 - 有失败 → **如实报告失败条数与内容**，不要粉饰。常见原因：Node 版本过低、缺 `easyeda-eprj3`、目标目录权限。

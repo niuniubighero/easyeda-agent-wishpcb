@@ -170,7 +170,7 @@ node $SKILLS/pcb-flow/tests/all.js flow     # 只跑本层
 node $SKILLS/pcb-flow/tests/run.js          # 同上，直接跑本层套件
 ```
 
-105 个用例，全部用合成 fixture 写在系统临时目录，跑完清理，**绝不读写真实工程**。
+109 个用例，全部用合成 fixture 写在系统临时目录，跑完清理，**绝不读写真实工程**。
 
 共享工具在 `tests/lib/`：
 
