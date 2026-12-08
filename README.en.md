@@ -5,35 +5,16 @@
 **Make an AI treat "does it fit, does it plug in, does the lid close" as hard requirements too.**
 
 ERC and DRC catch electrical mistakes. They don't catch the other half of what makes a board buildable:
-a button too small for a fingertip, a USB port with no room for the cable, a card socket fighting another
-part for the same square centimetre, an enclosure that won't close. Those usually surface only after layout
-is done — and by then the fix is a full board respin.
+a button too small for a fingertip, a USB port with no room for the cable, a card socket fighting another part
+for the same space, an enclosure that won't close. Those surface only after layout — when the fix is a respin.
 
-This kit catches them earlier: it pins the requirements down first, freezes the dimensions of the critical
-parts, has scripts check for interference rule by rule, and finally hands the result to a reviewer that
-knows nothing about the earlier conversation. It only looks at what you deliver, so it can't talk itself
-into agreeing with you.
+You bring one sentence (how big, which connectors, who uses it, where it sits); six stages do the rest:
+pin down the requirements, lock the critical dimensions, draw, check interference by script, have a reviewer
+who knows none of the backstory re-check it, print a 1:1 paper mock-up. If a stage fails, the next never starts.
 
-Four skills, six stages, one command to install into any agent that reads `SKILL.md`.
-The current implementation targets EasyEDA Pro / JLC EDA.
-
-> The `wish` in the name is the entry point: you say what kind of board you want.
-> The `gate` is the guarantee: anything vague, unmeasured, or that physically won't fit does not get through.
-
-**So what does it actually do for "wishing for a board"?**
-
-You bring one sentence — how big, which connectors, who uses it, where it sits. Everything after that turns
-the sentence into a board that can really be fabricated: S1 asks out what you left unsaid, S2 picks the
-critical parts and locks their dimensions, S3 only then allows drawing, S4 checks interference rule by rule,
-S5 hands the result to a reviewer who knows none of the backstory, S6 prints a 1:1 paper mock-up to hold
-against the real parts. If a stage does not pass, the next one does not start — you never get dragged into
-a dead end by "let's just start drawing".
-
-Sourcing needs real facts: part numbers, price breaks, stock, datasheets, alternatives. Those come from the
-LCSC MCP, which is why it is a required part of assembly rather than an optional plugin; `lcsc.js mcp-register`
-can also write it straight into the client config you already use (backup first, rollback on failure, and the
-key can be nothing more than an environment-variable reference). Without real prices and stock, sourcing is
-just guessing.
+Four skills, one command into any agent that reads `SKILL.md`; the current implementation targets
+EasyEDA Pro / JLC EDA. `wish` is the entry point, `gate` is the guarantee: vague, unmeasured, or physically
+impossible does not get through. Sourcing runs on real LCSC prices and stock, not on guesses.
 
 <img src="docs/pipeline.en.svg" alt="Six-stage pipeline: S1 requirements → S2 component freeze → S3 schematic and layout → S4 mechanical gate → S5 delivery review → S6 paper fit and fabrication" width="100%">
 
