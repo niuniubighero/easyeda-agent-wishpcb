@@ -150,11 +150,32 @@ function normalize(raw) {
 }
 
 // ---------------------------------------------------------------- 联网（可选）
+
+/**
+ * 鉴权头。官方契约是 `Authorization: Bearer <key>`（lcsc-agent SKILL.md 凭据来源一节）。
+ * 早期这里默认写成 `apikey: <key>`，跟端点契约不符 —— 带着正确 key 也照样 401。
+ * 保留 LCSC_AUTH_HEADER 是为了别的部署形态（换头名时不加 Bearer 前缀）。
+ */
+function authHeaders(env) {
+  const key = env.LCSC_API_KEY;
+  if (!key) {
+    throw new Error('需要 LCSC_API_KEY 环境变量。不想管凭证就用 --from-json 把 Agent 调 MCP 的原始返回喂进来。');
+  }
+  const name = env.LCSC_AUTH_HEADER || 'Authorization';
+  const value = name.toLowerCase() === 'authorization'
+    ? (/^Bearer\s/i.test(key) ? key : `Bearer ${key}`)
+    : key;
+  return { [name]: value };
+}
+
 function httpsPost(urlStr, headers, body) {
   return new Promise((resolve, reject) => {
     const u = new URL(urlStr);
-    const req = https.request({
+    // 允许 http:// —— 只为本机 mock 服务做端到端自测，生产端点永远是 https。
+    const mod = u.protocol === 'http:' ? require('http') : https;
+    const req = mod.request({
       hostname: u.hostname,
+      port: u.port || undefined,
       path: u.pathname + u.search,
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream', ...headers },
@@ -172,12 +193,7 @@ function httpsPost(urlStr, headers, body) {
 
 /** streamable-http MCP 客户端：initialize → notifications/initialized → tools/call */
 async function mcpCall(toolName, args) {
-  const key = process.env.LCSC_API_KEY;
-  if (!key) {
-    throw new Error('需要 LCSC_API_KEY 环境变量。不想管凭证就用 --from-json 把 Agent 调 MCP 的原始返回喂进来。');
-  }
-  const authHeader = process.env.LCSC_AUTH_HEADER || 'apikey';
-  const baseHeaders = { [authHeader]: key };
+  const baseHeaders = authHeaders(process.env);
   let sessionId = null;
 
   const rpc = async (method, params, extraHeaders = {}) => {
@@ -193,7 +209,11 @@ async function mcpCall(toolName, args) {
     clientInfo: { name: 'pcb-requirements-fetch-price', version: '0.1.0' },
   });
   if (init.status >= 400) {
-    throw new Error(`MCP initialize 失败 HTTP ${init.status}：${init.body.slice(0, 300)}`);
+    const hint = init.status === 401 || init.status === 403
+      ? '\n提示：key 无效或过期。到 https://www.szlcsc.com/lc_agent.html 用立创账号重新生成，'
+        + '再 LCSC_API_KEY=<新key> 重跑。（不要带 "Bearer " 前缀，脚本会自己加）'
+      : '';
+    throw new Error(`MCP initialize 失败 HTTP ${init.status}：${init.body.slice(0, 300)}${hint}`);
   }
 
   const sid = sessionId ? { 'Mcp-Session-Id': sessionId } : {};
@@ -378,4 +398,4 @@ if (require.main === module) {
   main().then((c) => process.exit(c)).catch((e) => { console.error(`错误: ${e.message}`); process.exit(2); });
 }
 
-module.exports = { normalize, applyToLock, FILLABLE };
+module.exports = { normalize, applyToLock, FILLABLE, authHeaders };

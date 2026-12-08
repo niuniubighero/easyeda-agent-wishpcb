@@ -8,7 +8,7 @@ description: >-
   "流程走到哪了""先跑哪个""check the PCB flow status, what stage are we at, what next"
   时使用。本 skill 只读，不改工程文件、不 freeze、不出结论说"可以打样"。
 metadata:
-  version: "0.3.0"
+  version: "0.3.1"
 ---
 
 # PCB 流程编排（薄层）

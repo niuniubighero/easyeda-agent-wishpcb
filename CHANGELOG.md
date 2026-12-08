@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.3.1 — 2026-12-08
+
+修 `fetch-price.js --live` 的鉴权头。**带着正确 key 也会 401**，而且报错只说 `invalid_token`，
+看着像 key 有问题 —— 最容易把人引到错方向的那种 bug。
+
+### 修复
+
+- **鉴权头默认值写错**：`apikey: <key>` → `Authorization: Bearer <key>`。
+  官方契约见 lcsc-mcp 自带 `lcsc-agent/SKILL.md`（凭据来源一节），之前那段代码是照「apikey 参数」
+  的旧印象写的，从没对着端点验过。`LCSC_AUTH_HEADER` 保留，换头名时不加 `Bearer` 前缀
+- **key 带了 `Bearer ` 前缀会被拼成 `Bearer Bearer xxx`**：现在先检测，已有前缀不重复加
+- **401/403 报错补下一步**：直接指向重新生成 key 的页面，不再只甩 `invalid_token`
+- `httpsPost` 支持 `http://` 与自定义端口 —— 只为本机 mock 服务端能跑端到端回归，生产端点仍是 https
+
+### 测试（105 → 109）
+
+- 鉴权头 3 个用例：自动补 `Bearer`、不重复加、换头名不加
+- **`--live` 端到端 2 个用例**：本机 mock 服务端复刻真端点行为（非 `Authorization: Bearer` 一律 401），
+  跑完整三步握手 `initialize` → `notifications/initialized`（202）→ `tools/call`（SSE + `Mcp-Session-Id`），
+  断言价格真的落进锁、锁退回未冻结、会话头回带、key 错了给的是换 key 的指引
+- 变异验证：把默认头改回 `apikey`，上面 2 个用例立刻报红（`HTTP 401 invalid_token`），修完复绿
+
+**边界照旧**：真端点只用假 key 验到 401 那一层，真 key 的完整响应仍未跑过。
+
 ## 0.3.0 — 2026-12-08
 
 从「WorkBuddy 专用」变成「任何读 SKILL.md 的 Agent 都能装」。之前只往 `~/.workbuddy/skills` 写，

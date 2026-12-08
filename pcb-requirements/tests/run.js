@@ -445,5 +445,123 @@ s.test('fetch-price：select.js check/freeze 保持离线（不联网）', () =>
   } finally { H.rmrf(d); }
 });
 
+// ---------------------------------------------------------------- 鉴权头
+// 2026-12-08 修的 bug：默认头写成 `apikey: <key>`，端点契约是 `Authorization: Bearer <key>`。
+// 带着完全正确的 key 也 401，而且错误信息只说 invalid_token，看着像 key 有问题 —— 最难查的那类。
+const { authHeaders } = require('../scripts/fetch-price');
+
+s.test('fetch-price：鉴权头必须是 Authorization: Bearer', () => {
+  H.eq(JSON.stringify(authHeaders({ LCSC_API_KEY: 'k1' })),
+    JSON.stringify({ Authorization: 'Bearer k1' }), '没带前缀应自动补 Bearer');
+  H.eq(authHeaders({ LCSC_API_KEY: 'Bearer k2' }).Authorization, 'Bearer k2',
+    '用户已经带了 Bearer 前缀，不许拼成 "Bearer Bearer k2"');
+  H.eq(JSON.stringify(authHeaders({ LCSC_API_KEY: 'k3', LCSC_AUTH_HEADER: 'apikey' })),
+    JSON.stringify({ apikey: 'k3' }), '换头名是给别的部署形态留的，换名时不加 Bearer');
+});
+
+s.test('fetch-price：无 key 时立刻报错，不发匿名请求', () => {
+  let msg = '';
+  try { authHeaders({}); } catch (e) { msg = e.message; }
+  H.ok(/LCSC_API_KEY/.test(msg), `应点名 LCSC_API_KEY 并指向 --from-json，实际：${msg}`);
+});
+
+// ---------------------------------------------------------------- --live 端到端
+// 用本机 mock 服务跑完整三步握手：401 → initialize → initialized → tools/call（SSE）。
+// 这是唯一能验证 --live 的办法 —— 真 key 不该为了跑测试到处塞。
+const MOCK_MCP = String.raw`
+const http = require('http');
+const { spawn } = require('child_process');
+const [,, cli, lockPath, code] = process.argv;
+const RAW = ${JSON.stringify(RAW)};
+let sawAuth = false, sawSessionOnCall = false;
+const srv = http.createServer((req, res) => {
+  let body = '';
+  req.on('data', (d) => { body += d; });
+  req.on('end', () => {
+    // 只认 Bearer。发 apikey 头或裸 key 一律 401 —— 跟真端点行为一致。
+    if (req.headers.authorization !== 'Bearer test-key') {
+      res.writeHead(401, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify({ code: -32001, message: 'invalid_token' }));
+    }
+    sawAuth = true;
+    let msg = {};
+    try { msg = JSON.parse(body); } catch (e) { /* 下面按 method 兜底 */ }
+    if (msg.method === 'initialize') {
+      res.writeHead(200, { 'Content-Type': 'application/json', 'mcp-session-id': 'sess-1' });
+      return res.end(JSON.stringify({ jsonrpc: '2.0', id: msg.id,
+        result: { protocolVersion: '2025-06-18', capabilities: { tools: {} },
+                  serverInfo: { name: 'mock-lcsc', version: '1' } } }));
+    }
+    if (msg.method === 'notifications/initialized') { res.writeHead(202); return res.end(); }
+    if (msg.method === 'tools/call') {
+      if (req.headers['mcp-session-id'] === 'sess-1') sawSessionOnCall = true;
+      const payload = { jsonrpc: '2.0', id: msg.id,
+        result: { content: [{ type: 'text', text: JSON.stringify(RAW) }] } };
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      return res.end('event: message\ndata: ' + JSON.stringify(payload) + '\n\n');
+    }
+    res.writeHead(400); res.end('{}');
+  });
+});
+srv.listen(0, '127.0.0.1', () => {
+  const port = srv.address().port;
+  const child = spawn(process.execPath, [cli, '--lock', lockPath, '--lcsc', code, '--live'], {
+    env: { ...process.env, LCSC_MCP_URL: 'http://127.0.0.1:' + port + '/mcp',
+           LCSC_API_KEY: 'test-key', LCSC_AUTH_HEADER: '' },
+  });
+  let stdout = '', stderr = '';
+  child.stdout.on('data', (d) => { stdout += d; });
+  child.stderr.on('data', (d) => { stderr += d; });
+  child.on('close', (status) => {
+    srv.close();
+    process.stdout.write(JSON.stringify({ status, stdout, stderr, sawAuth, sawSessionOnCall }) + '\n');
+  });
+});
+`;
+
+const cp = require('child_process');
+const nodeFs = require('fs');
+
+s.test('fetch-price --live：走完真 MCP 三步握手，价格落进锁', () => {
+  const d = tmp();
+  try {
+    const lock = F.goodLock();
+    delete lock.items[0].price;
+    const f = path.join(d, 'selection.lock.json');
+    H.write(f, lock);
+    const mock = path.join(d, 'mock-mcp.js');
+    H.write(mock, MOCK_MCP);
+    const r = cp.spawnSync(process.execPath, [mock, S('fetch-price.js'), f, 'C2906290'],
+      { encoding: 'utf8', timeout: 90000 });
+    const line = (r.stdout || '').trim().split('\n').pop();
+    let out = null;
+    try { out = JSON.parse(line); } catch (e) { /* 下面断言 */ }
+    H.ok(!!out, `mock 应输出结果行，实际 stdout：${(r.stdout || '').slice(0, 300)} ${(r.stderr || '').slice(0, 200)}`);
+    H.eq(out.status, 0, `CLI 应成功。stderr：${(out.stderr || '').slice(0, 300)}`);
+    H.eq(out.sawAuth, true, '服务端必须收到 Authorization: Bearer ...（发 apikey 头会 401）');
+    H.eq(out.sawSessionOnCall, true, 'tools/call 必须回带 Mcp-Session-Id，否则是三个独立请求');
+    const after = JSON.parse(nodeFs.readFileSync(f, 'utf8'));
+    H.eq(after.items[0].price && after.items[0].price.lowest, 0.2641, 'SSE 里的价格必须解析出来写进锁');
+    H.eq(after.frozen, false, '联网改了价格，锁必须退回未冻结');
+  } finally { H.rmrf(d); }
+});
+
+s.test('fetch-price --live：key 错了要给出换 key 的下一步，不是干巴巴 401', () => {
+  const d = tmp();
+  try {
+    const lock = F.goodLock();
+    delete lock.items[0].price;
+    const f = path.join(d, 'selection.lock.json');
+    H.write(f, lock);
+    const mock = path.join(d, 'mock-mcp.js');
+    H.write(mock, MOCK_MCP.replace("LCSC_API_KEY: 'test-key'", "LCSC_API_KEY: 'wrong-key'"));
+    const r = cp.spawnSync(process.execPath, [mock, S('fetch-price.js'), f, 'C2906290'],
+      { encoding: 'utf8', timeout: 90000 });
+    const out = JSON.parse((r.stdout || '').trim().split('\n').pop());
+    H.eq(out.status, 1, 'key 无效必须非零退出');
+    H.ok(/lc_agent\.html/.test(out.stderr), `应指向重新生成 key 的页面，实际：${(out.stderr || '').slice(0, 300)}`);
+  } finally { H.rmrf(d); }
+});
+
 module.exports = s;
 if (require.main === module) process.exit(s.runAll() ? 1 : 0);
