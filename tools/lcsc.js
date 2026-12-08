@@ -278,7 +278,11 @@ async function main(argv) {
     const roots = takeFlag(argv, '--roots');
     const noKey = argv.includes('--no-key');
     if (!roots.length) throw new Error('缺少 --roots');
-    const envKey = String(process.env.LCSC_API_KEY || '').trim();
+    // 与 fetch-price.js 同一套凭证来源：环境变量 → LCSC_KEY_FILE。
+    let envKey = String(process.env.LCSC_API_KEY || '').trim();
+    if (!envKey && process.env.LCSC_KEY_FILE) {
+      try { envKey = fs.readFileSync(process.env.LCSC_KEY_FILE, 'utf8').trim().replace(/^Bearer\s+/i, ''); } catch (e) { envKey = ''; }
+    }
 
     const buf = await fetchBuffer(PACKAGE_URL);
     const pkg = readPackage(buf);
@@ -304,7 +308,12 @@ async function main(argv) {
 
   if (cmd === 'verify') {
     const roots = takeFlag(argv, '--roots');
-    const key = String(process.env.LCSC_API_KEY || '').trim() || (roots[0] ? readKey(roots[0]) : null);
+    // 与 fetch-price.js 保持同一套凭证来源：环境变量 → LCSC_KEY_FILE → 目标里的凭据文件。
+    let key = String(process.env.LCSC_API_KEY || '').trim();
+    if (!key && process.env.LCSC_KEY_FILE) {
+      try { key = fs.readFileSync(process.env.LCSC_KEY_FILE, 'utf8').trim().replace(/^Bearer\s+/i, ''); } catch (e) { key = ''; }
+    }
+    if (!key && roots[0]) key = readKey(roots[0]) || '';
     if (!key) {
       if (json) process.stdout.write(JSON.stringify({ ok: false, reason: 'no-key' }));
       else console.log('没有可用 API Key');

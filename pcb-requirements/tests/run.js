@@ -425,7 +425,7 @@ s.test('fetch-price：--live 无凭证 → exit 1，提示改用 --from-json', (
     const f = path.join(d, 'selection.lock.json');
     H.write(f, F.goodLock());
     const r = H.run(S('fetch-price.js'), ['--lock', f, '--lcsc', 'C2906290', '--live'], {
-      env: { LCSC_API_KEY: '', LCSC_AUTH_HEADER: '' },
+      env: { LCSC_API_KEY: '', LCSC_AUTH_HEADER: '', LCSC_KEY_FILE: '' },
     });
     H.code(r, 1, '无凭证必须失败而不是假装成功');
     H.ok(/from-json/.test(r.stdout + r.stderr), '应提示改用 --from-json');
@@ -439,7 +439,7 @@ s.test('fetch-price：select.js check/freeze 保持离线（不联网）', () =>
     H.write(f, F.goodLock());
     // 清掉所有可能的凭证，check 仍必须通过 —— 门禁不能依赖网络
     const r = H.run(S('select.js'), ['check', '--lock', f, '--json'], {
-      env: { LCSC_API_KEY: '', LCSC_AUTH_HEADER: '' },
+      env: { LCSC_API_KEY: '', LCSC_AUTH_HEADER: '', LCSC_KEY_FILE: '' },
     });
     H.code(r, 0, '门禁必须离线可复现');
   } finally { H.rmrf(d); }

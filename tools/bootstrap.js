@@ -346,6 +346,12 @@ for (const t of targets) {
 }
 
 // 立创商城 skill 的现状。它不属于本套件，但 S2 选型离不开它，所以一起装。
+// 凭证来源在这里就定下来：环境变量 / --lcsc-key / LCSC_KEY_FILE 三者之一。
+// 脚本自己不去翻凭据文件 —— 只认这三种显式来源。
+const lcscKey = String(process.env.LCSC_API_KEY || argValue('--lcsc-key') || '').trim();
+const lcscKeyFile = process.env.LCSC_KEY_FILE || '';
+const hasKeySource = !!lcscKey || (!!lcscKeyFile && exists(lcscKeyFile));
+
 const lcscState = targets.map((t) => {
   const dir = path.join(t.dir, L.SKILL_DIR);
   const ok = exists(path.join(dir, 'SKILL.md'));
@@ -385,7 +391,7 @@ if (CHECK_ONLY) {
   if (lcscMissing.length) {
     log(`待补齐：${lcscMissing.map((s) => s.target.name).join('、')} 未装 lcsc-agent，装配时自动下载`);
   }
-  if (!lcscState.some((s) => s.hasKey) && !(process.env.LCSC_API_KEY || argValue('--lcsc-key'))) {
+  if (!lcscState.some((s) => s.hasKey) && !hasKeySource) {
     log(`待补凭据：还没立创 API Key —— 去 ${L.KEY_PORTAL} 生成，`
       + '用 --lcsc-key <key> 重跑一次即可写入（也可以先装完再用环境变量 LCSC_API_KEY）');
   }
@@ -519,7 +525,6 @@ if (ins.code !== 0) {
 
 // ───────────────────────── 7. 立创商城 skill
 log('\n7. 立创商城 skill（lcsc-agent）');
-const lcscKey = String(process.env.LCSC_API_KEY || argValue('--lcsc-key') || '').trim();
 const lcscReport = { ok: null, version: null, key: null, verify: null, error: null };
 
 if (NO_LCSC) {
@@ -527,7 +532,7 @@ if (NO_LCSC) {
 } else {
   const projScope = res.scope === 'project';
   // 项目级不写凭据：那个目录会被 git 提交 / 被打包分享，key 进去就是泄漏。
-  const writeKey = !!lcscKey && !projScope;
+  const writeKey = hasKeySource && !projScope;
 
   if (DRY) {
     log(`  ~ 下载 ${L.PACKAGE_URL}（约 110 KB）`);
@@ -537,7 +542,7 @@ if (NO_LCSC) {
         : '将安装到 ' + s.dir}`);
     }
     if (writeKey) log('  ~ API Key 写入各目标的 <skill>/.credentials/lcsc_apikey（600），不动技能文件');
-    else if (lcscKey && projScope) log('  ~ 项目级：只装 skill，不写凭据（工程会被提交 / 分享）');
+    else if (hasKeySource && projScope) log('  ~ 项目级：只装 skill，不写凭据（工程会被提交 / 分享）');
     else log('  ~ 没给 API Key：只装 skill，凭据留空');
     log('  ~ 给了 Key 就跑一次 tools/list 自检');
   } else {
@@ -549,7 +554,7 @@ if (NO_LCSC) {
 
     const r = run(process.execPath, cli, {
       timeout: 180000,
-      env: writeKey ? Object.assign({}, process.env, { LCSC_API_KEY: lcscKey }) : process.env,
+      env: writeKey && lcscKey ? Object.assign({}, process.env, { LCSC_API_KEY: lcscKey }) : process.env,
     });
     let pkgOut = null;
     const brace = r.out.indexOf('{');

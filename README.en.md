@@ -143,6 +143,7 @@ component selection is guesswork, and that is not a "degraded but usable" state.
 
 ```bash
 node tools/bootstrap.js --lcsc-key <your key>   # skill + credentials + connectivity check in one command
+LCSC_KEY_FILE=~/.lcsc_key node tools/bootstrap.js   # if the key is already a file, keep it out of argv
 ```
 
 | Item | Value |

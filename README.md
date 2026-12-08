@@ -129,6 +129,7 @@ S2 选型的全部事实来源：型号检索、阶梯价、库存状态、参�
 
 ```bash
 node tools/bootstrap.js --lcsc-key <你的 key>   # 装 skill + 落凭据 + 连通自检，一条命令
+LCSC_KEY_FILE=~/.lcsc_key node tools/bootstrap.js   # key 已存成文件时用这个，别打进命令行
 ```
 
 | 项 | 值 |
