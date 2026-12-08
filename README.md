@@ -54,7 +54,7 @@
 发给任意 AI Agent（Claude Code / WorkBuddy / Codex / Cursor / Cline / Trae …），它自己 clone、装、验证：
 
 ```
-读 https://gcore.jsdelivr.net/gh/niuniubighero/pcb-agent-skill@v0.4.0/AGENT.md，
+读 https://gcore.jsdelivr.net/gh/niuniubighero/pcb-agent-skill@v0.4.1/AGENT.md，
 按它说的把这套 PCB skill 装到你的 skills 目录并验证。
 ```
 
@@ -252,7 +252,7 @@ pcb-agent-skill/
 ├── pcb-flow/               编排 · flow.js（F001–F016）+ 统一测试入口 tests/all.js
 ├── tools/                  targets.js 目标探测 · install.js 装本套件
 │                           bootstrap.js 一格装配 · lcsc.js 立创 skill 安装与自检 · zip.js 解压
-├── docs/                   pipeline.svg 流水线图 · skill-stack.html 能力总览页
+├── docs/                   pipeline.svg 流水线图（中文）· pipeline.en.svg · skill-stack.html 能力总览页
 ├── examples/               one-shot-prompt.md：装配 → 许愿一块板 → 卡住了怎么办
 └── 参考/                    早期调研资料（cli vs kicad mcp、lcsc 选型）
 ```
@@ -270,4 +270,4 @@ node pcb-flow/tests/all.js mech   # 只跑一套：req | mech | review | flow
 
 ## 版本
 
-当前 `0.4.0`，变更记录见 [CHANGELOG.md](CHANGELOG.md)。许可证 [MIT](LICENSE)。
+当前 `0.4.1`，变更记录见 [CHANGELOG.md](CHANGELOG.md)。许可证 [MIT](LICENSE)。

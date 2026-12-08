@@ -13,7 +13,7 @@ no inherited context.
 
 Four skills, six stages, one command to install into any agent that reads `SKILL.md`.
 
-<img src="docs/pipeline.svg" alt="Six-stage pipeline: S1 requirements → S2 component freeze → S3 schematic and layout → S4 mechanical gate → S5 delivery review → S6 paper fit and fabrication" width="100%">
+<img src="docs/pipeline.en.svg" alt="Six-stage pipeline: S1 requirements → S2 component freeze → S3 schematic and layout → S4 mechanical gate → S5 delivery review → S6 paper fit and fabrication" width="100%">
 
 ---
 
@@ -60,7 +60,7 @@ Per-stage entry conditions, exit criteria, and human checkpoints live in
 Send this to Claude Code / WorkBuddy / Codex / Cursor / Cline / Trae — it clones, installs, verifies by itself:
 
 ```
-Read https://gcore.jsdelivr.net/gh/niuniubighero/pcb-agent-skill@v0.4.0/AGENT.md
+Read https://gcore.jsdelivr.net/gh/niuniubighero/pcb-agent-skill@v0.4.1/AGENT.md
 and follow it to install this PCB skill stack into your skills directory and verify it.
 ```
 
@@ -215,6 +215,9 @@ J1 ← C2906290
   数据表 2 项，Datasheet 已记录
 ```
 
+<sub>The terminal output above is verbatim and in Chinese — the scripts print in the project's native
+language. Field values are not translated: `充足` is LCSC's own stock status string.</sub>
+
 ---
 
 ## Boundaries
@@ -270,7 +273,7 @@ pcb-agent-skill/
 ├── pcb-flow/               orchestration · flow.js (F001–F016) + unified test entry tests/all.js
 ├── tools/                  targets.js detection · install.js this stack
 │                           bootstrap.js assembler · lcsc.js LCSC install/self-check · zip.js unpacker
-├── docs/                   pipeline.svg · skill-stack.html capability overview
+├── docs/                   pipeline.en.svg (this file) · pipeline.svg (中文) · skill-stack.html
 ├── examples/               one-shot-prompt.md: assemble → wish for a board → when stuck
 └── 参考/                    early research notes (cli vs kicad mcp, lcsc sourcing)
 ```
@@ -289,4 +292,4 @@ reads or writes a real project**. Non-zero exit on failure.
 
 ## Version
 
-Current `0.4.0`. See [CHANGELOG.md](CHANGELOG.md). License [MIT](LICENSE).
+Current `0.4.1`. See [CHANGELOG.md](CHANGELOG.md). License [MIT](LICENSE).

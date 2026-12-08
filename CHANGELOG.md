@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.4.1 — 2026-12-08
+
+英文 README 配的是中文图 —— 看图的人读不懂，等于没有图。
+
+- 新增 `docs/pipeline.en.svg`：同结构英文版，六阶段标题、卡片正文、图例、三条底注全部英文化；
+  `README.en.md` 改指它，中文 README 仍用 `pipeline.svg`
+- 英文比中文占宽，卡片内容区只有 144px：`Schematic & layout` 收成 `Schematic/layout`、
+  `fabrication: your call` 收成 `fab: your call`（22 字符 monospace 会顶到边框）
+- 两张图画布高度 348 → 360：第三条底注原来贴着下沿，缩放后像被裁掉
+
 ## 0.4.0 — 2026-12-08
 
 立创商城不再当「可选依赖」放着让用户自己装 —— 它变成装配第 7 步，一条命令装齐。

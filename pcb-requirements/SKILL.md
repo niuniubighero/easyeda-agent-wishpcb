@@ -10,7 +10,7 @@ description: >-
   时使用。本 skill 只做需求与选型，不碰几何布局、不写 design.json、不布线——那是
   easyeda-eprj3 和 pcb-layout-rules 的事。
 metadata:
-  version: "0.4.0"
+  version: "0.4.1"
 ---
 
 # PCB 需求对齐与选型冻结
