@@ -34,3 +34,10 @@ design.json
 layout.json
 pkg.json
 build.json
+
+# 真实板子的实验工程目录。87MB 的 dump / 布线中间产物 / 几十轮 build_rN.json，
+# 只对本地调试有意义，入库会把 clone 拖垮。踩坑结论已经提炼进 docs/pitfalls-*.md。
+builds/
+
+# Agent 本地记忆与工作日志（每台机器、每个会话都不同）
+.workbuddy/
