@@ -14,34 +14,42 @@
 `raw.githubusercontent.com` 在国内偶发连不上（实测同一地址连续两次，一次 HTTP 000 一次 200）。抓取失败就换 CDN 镜像：
 
 ```
-读 https://gcore.jsdelivr.net/gh/niuniubighero/easyeda-agent-wishpcb@v0.4.2/AGENT.md，
+读 https://gcore.jsdelivr.net/gh/niuniubighero/easyeda-agent-wishpcb@v0.5.0/AGENT.md，
 按它说的把这套 PCB skill 装到你的 skills 目录并验证。
 ```
 
-**注意用 `@v0.4.2` 这个 tag，不要用 `@main`。** jsdelivr 对分支引用有缓存滞后——实测推完 `@main` 后仍返回旧版内容，手动 purge 也刷不掉。tag 不可变，无此问题。
+**注意用 `@v0.5.0` 这个 tag，不要用 `@main`。** jsdelivr 对分支引用有缓存滞后——实测推完 `@main` 后仍返回旧版内容，手动 purge 也刷不掉。tag 不可变，无此问题。
 
 ---
 
 ## 这是什么
 
-四个 skill 组成一条不可跳步的 PCB 门禁链：
+五个 skill 组成一条不可跳步的 PCB 门禁链：
 
 | Skill | 阶段 | 做什么 |
 |---|---|---|
-| `pcb-requirements` | S1 需求 / S2 选型 | 采集非电气需求、器件选型、冻结关键件尺寸 |
-| `pcb-layout-rules` | S4 机械门禁 | Z 向、双面、插拔包络、沉板、禁布、板厚匹配、装配顺序（M001–M012） |
+| `pcb-requirements` | S1 需求 / S2 选型 | 采集非电气需求、结构化布局约束（`placement[]`）、器件选型、冻结关键件尺寸 |
+| `pcb-placement` | S3.5 布局候选 | 四级约束（L0 冻结/L1 功能/L2 可布性/L3 美观）、多候选生成、字典序评分、布线失败→布局提案（C/P 系列） |
+| `pcb-layout-rules` | S4 机械门禁 | Z 向、双面、插拔包络、沉板、禁布、板厚匹配、装配顺序（M001–M012，全部映射约束层级） |
 | `pcb-design-review` | S5 交付评审 | 跨交付物一致性、版本漂移、文档残留（R001–R016，只读） |
-| `pcb-flow` | 编排 | 阶段判定、交接物完整性、时序倒挂、跳阶段（F001–F016） |
+| `pcb-flow` | 编排 | 阶段判定、交接物完整性、时序倒挂、跳阶段、布局层门禁（F001–F020） |
 
 链路：
 
 ```
-S1 需求 ──► S2 选型冻结 ──► S3 原理图布局 ──► S4 机械门禁 ──► S5 交付评审 ──► S6 纸样与打样
-req.json    selection.lock   design.json      mech findings=0   review.md/pkg    人工
-            .json(frozen)    pcb/*.epcb2                                        1:1 纸样
+S1 需求 ──► S2 选型冻结 ──► S3 原理图布局 ──► S3.5 布局候选与评分 ──► S4 机械门禁 ──► S5 交付评审 ──► S6 纸样与打样
+req.json    selection.lock   design.json      constraints.json        mech findings=0   review.md/pkg    人工
+constraints .json(frozen)    pcb/*.epcb2      layout/score.json                                        1:1 纸样
 ```
 
 **S3 由 `easyeda-eprj3` 负责，本仓库不含它，但强依赖它。**
+
+**人只在两处参与：S1（需求 + L0 冻结约束确认）和 S6（纸样物理验证）。** 中间的布局搜索、布线、
+机械门禁、评审全部自动 —— L0 违反就是候选作废，不问人；放宽 L0 属于改产品定义，只能回 S1。
+
+**布局不是一次性产物。** S3.5 生成 N 个候选、字典序评分选优；布线失败必须先经 `placement.js propose`
+翻译成布局提案（旋转/内移/禁布环/改层），才允许调布线器参数 —— 这是 2026-12-10 空气质检仪
+7 轮重布死磕（失败网络 13→13 震荡，根因是连接器差 0.1mm 出口）的直接教训。
 
 **本套件不绑任何宿主。** `SKILL.md` 是开放标准，装进各家 Agent 的 skills 根都能用；下面的装配脚本会先探测本机有哪些 Agent，再往它们的目录里写。
 
@@ -77,7 +85,7 @@ node tools/bootstrap.js
 4. 官方 skill 先 clone 进**主目标**（已装官方 skill 最多的那个），再复制到其余目标。
    `easyeda-cli`、`easyeda-eprj3` 必需；`easyeda-api-skill` 建议；
    `easyeda-format-skill`、`easyeda-schematic-review` 可选。已有的**一律不覆盖**
-5. 装本套件 4 个 skill 到**每一个**目标，然后跑 110 个领域用例 + 35 个装配器用例
+5. 装本套件 5 个 skill 到**每一个**目标，然后跑 139 个领域用例 + 35 个装配器用例
 6. 装**立创商城 skill**（`lcsc-agent`，官方 zip 分发）到每一个目标：解压技能包 → 写凭据
    → `tools/list` 自检 13 个工具。**S2 选型靠它拿真实价格，装不上会报红**
 
@@ -144,9 +152,9 @@ node <skills 根>/pcb-flow/tests/all.js
 
 `<skills 根>` 用 bootstrap 报出来的实际目录，例如 `~/.claude/skills` 或 `~/.workbuddy/skills`。
 
-**期望：`合计：110 通过 / 0 失败`。**
+**期望：`合计：139 通过 / 0 失败`。**
 
-- 全绿 → 报告完成，附上四层职责一句话总结。
+- 全绿 → 报告完成，附上五层职责一句话总结。
 - 有失败 → **如实报告失败条数与内容**，不要粉饰。常见原因：Node 版本过低、缺 `easyeda-eprj3`、目标目录权限。
 
 （`node tools/bootstrap.js` 已经在第 7 步跑过一遍这套用例，这里是在**装好之后的位置**再验一次。
@@ -167,16 +175,18 @@ S=~/.codex/skills         # Codex CLI
 ### 判断当前工程卡在哪
 
 ```bash
-node $S/pcb-flow/scripts/flow.js status --project <工程> --deliver <交付包>
+node $S/pcb-flow/scripts/flow.js status --project <工程> --deliver <交付包> [--placement]
 node $S/pcb-flow/scripts/flow.js next   --project <工程>
 ```
 
-`status` 会报出 F001–F016（缺交接物、时序倒挂、跳阶段、脚本不可用）。**先跑它，再决定下一步。**
+`status` 会报出 F001–F020（缺交接物、时序倒挂、跳阶段、脚本不可用、布局层缺失、布线反馈未回流）。
+**先跑它，再决定下一步。** 工程里有 `constraints.json` 或 `score.json` 时布局层自动启用；
+`--placement` 强制启用（新工程应该启用）。
 
 ### 各层单独调用
 
 ```bash
-# S1 需求采集（必填缺失 → exit 1 + 追问清单）
+# S1 需求采集（必填缺失 → exit 1 + 追问清单；placement[] 结构化布局约束也在这里体检）
 node $S/pcb-requirements/scripts/req.js template --out req.json
 node $S/pcb-requirements/scripts/req.js check --req req.json
 
@@ -184,6 +194,13 @@ node $S/pcb-requirements/scripts/req.js check --req req.json
 node $S/pcb-requirements/scripts/select.js init  --req req.json --out selection.lock.json
 node $S/pcb-requirements/scripts/select.js check --lock selection.lock.json
 node $S/pcb-requirements/scripts/select.js freeze --lock selection.lock.json
+
+# S3.5 布局候选与评分（四级约束 + N 候选 + 字典序选优 + 布线失败回流）
+node $S/pcb-placement/scripts/placement.js constraints derive --req req.json --out constraints.json
+node $S/pcb-placement/scripts/placement.js constraints check --constraints constraints.json
+node $S/pcb-placement/scripts/placement.js candidates --place pcb-place.json --dump pcb-dump.json --constraints constraints.json --n 8 --out layout
+node $S/pcb-placement/scripts/placement.js score --dir layout --dump pcb-dump.json --constraints constraints.json --lock selection.lock.json
+node $S/pcb-placement/scripts/placement.js propose --dump pcb-dump.json --constraints constraints.json --fails fails.txt --out proposals.json
 
 # S4 机械门禁（锁未冻结 → 直接拒绝跑）
 node $S/pcb-layout-rules/scripts/mech.js check --pcb <pcb.epcb2> --lock selection.lock.json
@@ -226,18 +243,25 @@ WorkBuddy：连接器市场搜「立创商城」，按提示粘 Key。
 ## 铁律（违反则这套 skill 的结论不可信）
 
 1. **不许跳阶段。** S1/S2 未通过就不许跑布局。`flow.js` 会报 F012。
-2. **不许替用户确认需求。** S1 需求摘要必须由用户回「可以」。S2 选型由用户拍板。
+2. **人只在 S1 和 S6 参与。** S1 需求摘要 + L0 冻结约束清单必须由用户回「可以」并填 `confirmed_by`；
+   S6 纸样物理验证。中间阶段全自动 —— 不许把「问用户要不要放宽约束」当解决路径。
 3. **尺寸不许猜。** `height_mm` / `body_mm` / `overhang_mm` 只能来自供应商图纸或 STEP。
    `lcsc-mcp` 和 EDA API 都拿不到 3D 几何（`courtyardBBox` 实测填空）。拿不到就标「未获取」。
-4. **不许为过门禁放宽约束。** 把 `max_size_mm` 改大来消 M001 是自欺；要改必须回需求阶段并经用户确认。
-5. **exit 1 就是 exit 1。** 不许用「先做做看」「差不多可以」绕过。
-6. **评审者必须无继承上下文。** 用 fresh sub-agent 读 `pkg.json`。自己评自己 = 假绿。
-7. **永不说「可以打样」。** S6 是人工阶段：1:1 纸样真打印贴实物比划 + 「本地无证据」逐项签字。
-8. **不许把单档价格说成阶梯，不许编库存数字。** 官方 MCP 已服务端裁剪。
-9. **不许代用户下载或安装 EDA Pro 客户端，也不许覆盖已装的官方 skill。** 版本不够就升级提示，
-   装什么由用户决定；`bootstrap.js` 默认只补缺的、不覆盖已有。
-10. **不许往探测不到的目录里装。** 没有 `~/.kimi` 就别造一个 `~/.kimi/skills`。探测不到就问用户，
+4. **不许为过门禁放宽约束。** L0 冻结约束（板框上限/限高/回流面/禁布区/屏接口在正面/传感器在背面/
+   按键在板边/Type-C 开口对外）违反 = 候选作废。把 `max_size_mm` 改大来消 M001 是自欺；
+   确实要改产品定义才回 S1 重走人确认。
+5. **布线失败必须先出布局提案。** 有 `fails*.txt/log` 没有 `proposals.json`，不许继续调布线器参数
+   （F019）。12-10 的 7 轮重布死磕就是反面教材：失败根因是布局（连接器出口差 0.1mm），
+   调 CLEAR/VIA_COST/顺序全部无效。
+6. **exit 1 就是 exit 1。** 不许用「先做做看」「差不多可以」绕过。
+7. **评审者必须无继承上下文。** 用 fresh sub-agent 读 `pkg.json`。自己评自己 = 假绿。
+8. **永不说「可以打样」。** S6 是人工阶段：1:1 纸样真打印贴实物比划 + 「本地无证据」逐项签字。
+9. **不许把单档价格说成阶梯，不许编库存数字。** 官方 MCP 已服务端裁剪。
+10. **不许代用户下载或安装 EDA Pro 客户端，也不许覆盖已装的官方 skill。** 版本不够就升级提示，
+    装什么由用户决定；`bootstrap.js` 默认只补缺的、不覆盖已有。
+11. **不许往探测不到的目录里装。** 没有 `~/.kimi` 就别造一个 `~/.kimi/skills`。探测不到就问用户，
     或用 `--target` 明确指定 —— 猜错目录的代价是用户以为装好了其实没生效。
+12. **Agent 不许自己填 L0 的 `confirmed_by`。** 那是伪造用户确认，C003 的存在就是防这个。
 
 ---
 
@@ -257,7 +281,8 @@ WorkBuddy：连接器市场搜「立创商城」，按提示粘 Key。
 |---|---|---|
 | `mech.js` 报几何解析不可用 | 该 skills 根下缺 `easyeda-eprj3` | 装它，或设 `EPRJ3_LIB` 指向它的 `scripts/lib` |
 | `req.js` 电气档缺失 | 同上，缺 `intake.js` | 同上，或设 `EPRJ3_INTAKE` |
-| `flow.js` 报 F013 | 上游脚本不可用（**按未通过处理，不回退**） | 检查该 skills 根下四个 skill 是否装全 |
+| `flow.js` 报 F013 | 上游脚本不可用（**按未通过处理，不回退**） | 检查该 skills 根下五个 skill 是否装全 |
+| `flow.js` 报 F017/F018 | 布局层产物缺失 | 按 finding 的 fix 跑 `placement.js constraints/candidates/score` |
 | 装完某个 Agent 里看不到 skill | 该 Agent 不读这个目录 | `node tools/install.js --list-targets` 看它的实际路径；Cursor 也读 `~/.claude/skills`，可只装那里 |
 | R008 报「design.json 是 1.016×0.762mm」 | 单位搞反 | `design.json` 的 `board` 单位是 **mil** |
 | `fetch-price --live` 报缺凭证 | 没给凭证 | 设 `LCSC_API_KEY`，或 `LCSC_KEY_FILE` 指到凭据文件，或改用 `--from-json` |

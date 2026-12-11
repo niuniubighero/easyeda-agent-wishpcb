@@ -8,15 +8,21 @@ ERC and DRC catch electrical mistakes. They don't catch the other half of what m
 a button too small for a fingertip, a USB port with no room for the cable, a card socket fighting another part
 for the same space, an enclosure that won't close. Those surface only after layout — when the fix is a respin.
 
-You bring one sentence (how big, which connectors, who uses it, where it sits); six stages do the rest:
-pin down the requirements, lock the critical dimensions, draw, check interference by script, have a reviewer
-who knows none of the backstory re-check it, print a 1:1 paper mock-up. If a stage fails, the next never starts.
+You bring one sentence (how big, which connectors, who uses it, where it sits); seven stages do the rest:
+pin down the requirements and confirm what must not move, lock the critical dimensions, draw, generate several
+placement candidates and score them, check interference by script, have a reviewer who knows none of the
+backstory re-check it, print a 1:1 paper mock-up. If a stage fails, the next never starts.
 
-Four skills, one command into any agent that reads `SKILL.md`; the current implementation targets
+**Humans appear in exactly two places**: up front, confirming the product definition and the frozen L0
+constraints (display connector on the front, gas sensor on the back, buttons at the board edge, USB-C opening
+facing outward — the things that must not move); and at the end, printing the paper mock-up. Placement search,
+routing, gates and review in between are all automatic.
+
+Five skills, one command into any agent that reads `SKILL.md`; the current implementation targets
 EasyEDA Pro / JLC EDA. `wish` is the entry point, `gate` is the guarantee: vague, unmeasured, or physically
 impossible does not get through. Sourcing runs on real LCSC prices and stock, not on guesses.
 
-<img src="docs/pipeline.en.svg" alt="Six-stage pipeline: S1 requirements → S2 component freeze → S3 schematic and layout → S4 mechanical gate → S5 delivery review → S6 paper fit and fabrication" width="100%">
+<img src="docs/pipeline.en.svg" alt="Seven-stage pipeline: S1 requirements + L0 constraint sign-off → S2 component freeze → S3 schematic and layout → S3.5 placement candidates and scoring → S4 mechanical gate → S5 delivery review → S6 paper fit and fabrication" width="100%">
 
 ---
 
@@ -30,22 +36,24 @@ Official skills make an agent **able to work**. This stack makes the work **revi
 | ERC / DRC / netlist diff / fabrication export | ✅ native | ❌ no duplicate verdicts |
 | Whether the schematic is drawn correctly | ✅ `easyeda-schematic-review` | ❌ |
 | **Non-electrical requirement capture and component freeze** | not addressed structurally | ✅ S1 / S2 |
+| **Placement candidates, four-level constraints, routing-failure feedback into placement** | not addressed structurally (autoLayout is a one-shot GA) | ✅ S3.5 · C/P series |
 | **Mechanical gate** (Z-stack, sides, mating envelope, board-edge connector, board thickness) | not addressed structurally | ✅ S4 · M001–M012 |
 | **Cross-deliverable consistency, review without inherited context** | not addressed structurally | ✅ S5 · R001–R016 |
-| **Stage gates and handoff contract** | ❌ | ✅ F001–F016 |
+| **Stage gates and handoff contract** | ❌ | ✅ F001–F020 |
 | A verdict of "ready to fabricate" | never given | never given (S6 is human sign-off) |
 
 Dependencies point one way: the official skills are a hard prerequisite for S3, and this stack is
 **zero-intrusion** on them — it reads their output, never patches, forks, or overwrites.
 
-## The four skills
+## The five skills
 
 | Skill | Stage | Job | Entry point |
 |---|---|---|---|
-| `pcb-requirements` | S1 / S2 | Capture non-electrical requirements, select parts, freeze critical dimensions | `req.js` · `select.js` · `fetch-price.js` |
-| `pcb-layout-rules` | S4 | Height limits, sides, mating envelope, board-edge connectors, keep-outs, board thickness, assembly order | `mech.js` · M001–M012 |
+| `pcb-requirements` | S1 / S2 | Capture non-electrical requirements, structured placement constraints, select parts, freeze critical dimensions | `req.js` · `select.js` · `fetch-price.js` |
+| `pcb-placement` | S3.5 | Four-level constraint check, candidate generation, lexicographic scoring, routing-failure → placement proposals | `placement.js` · C001–C050 / P000–P005 |
+| `pcb-layout-rules` | S4 | Height limits, sides, mating envelope, board-edge connectors, keep-outs, board thickness, assembly order | `mech.js` · M001–M012 (with constraint_level) |
 | `pcb-design-review` | S5 | Cross-deliverable consistency, version drift, stale docs, review-figure labelling | `review.js` · R001–R016 |
-| `pcb-flow` | orchestration | Stage detection, handoff completeness, time-order inversion, skipped stages | `flow.js` · F001–F016 |
+| `pcb-flow` | orchestration | Stage detection, handoff completeness, time-order inversion, skipped stages, placement gate | `flow.js` · F001–F020 |
 
 `pcb-flow` is a **thin orchestration layer with zero domain rules**: every verdict is a `spawnSync`
 call to an upstream script, read back via exit code. Copying the criteria in guarantees drift, and
@@ -63,7 +71,7 @@ Per-stage entry conditions, exit criteria, and human checkpoints live in
 Send this to Claude Code / WorkBuddy / Codex / Cursor / Cline / Trae — it clones, installs, verifies by itself:
 
 ```
-Read https://gcore.jsdelivr.net/gh/niuniubighero/easyeda-agent-wishpcb@v0.4.2/AGENT.md
+Read https://gcore.jsdelivr.net/gh/niuniubighero/easyeda-agent-wishpcb@v0.5.0/AGENT.md
 and follow it to install this PCB skill stack into your skills directory and verify it.
 ```
 
@@ -96,7 +104,7 @@ node tools/bootstrap.js --dry-run                # say what it would do
 | Detect | Installed agents and their directories, Node ≥ 18, git, platform | Zero detected → error plus the candidate list; never guesses a path |
 | Client | Runs the official `easyeda-cli` detector, requires EDA Pro ≥ `4.1.70` | Tells you to install the client; **never downloads it for you** |
 | Official skills | `git clone` into the primary target, then copy to the rest | Retries 3× on transient network; switches TLS backend to openssl |
-| This stack | Installs 4 skills, runs 110 domain cases + 35 assembler cases | Red if any test fails; a partial pass is not "installed" |
+| This stack | Installs 5 skills, runs 139 domain cases + 35 assembler cases | Red if any test fails; a partial pass is not "installed" |
 | LCSC skill | Downloads the official zip → unpacks into every target → writes credentials → `tools/list` self-check | Prints manual steps and goes red (S2 then has no real prices) |
 
 Only this stack, leaving official skills alone: `node tools/install.js [--check | --force | --target …]`
@@ -125,8 +133,8 @@ PCB_SKILLS_DIR=/opt/skills node tools/install.js # write exactly here, ignore ev
 Precedence is `PCB_SKILLS_DIR` → `--target` → auto-detect, and **an explicit choice never silently
 falls back** — otherwise "I thought it was installed there" stays invisible forever.
 
-The four skills locate each other by **sibling directory** (`mech.js` looks for `../easyeda-eprj3`),
-so any skills root works. Verified at 110 green cases in both `~/.claude/skills` and `~/.codex/skills`.
+The five skills locate each other by **sibling directory** (`mech.js` looks for `../easyeda-eprj3`),
+so any skills root works. Verified at 139 green cases in both `~/.claude/skills` and `~/.codex/skills`.
 
 ---
 
@@ -304,9 +312,10 @@ language. Field values are not translated: `充足` is LCSC's own stock status s
 ```
 easyeda-agent-wishpcb/
 ├── pcb-requirements/       S1 requirements + S2 selection (scripts/ · references/ · tests/)
-├── pcb-layout-rules/       S4 mechanical gate · mech.js (M001–M012)
+├── pcb-placement/          S3.5 placement candidates & scoring · placement.js (C/P series)
+├── pcb-layout-rules/       S4 mechanical gate · mech.js (M001–M012, with constraint_level)
 ├── pcb-design-review/      S5 delivery review · review.js (R001–R016, read-only)
-├── pcb-flow/               orchestration · flow.js (F001–F016) + unified test entry tests/all.js
+├── pcb-flow/               orchestration · flow.js (F001–F020) + unified test entry tests/all.js
 ├── tools/                  targets.js detection · install.js this stack
 │                           bootstrap.js assembler · lcsc.js LCSC install/self-check · zip.js unpacker
 │                           mcp-register.js writes the LCSC MCP into client configs (backup / verify / rollback)
@@ -318,8 +327,8 @@ easyeda-agent-wishpcb/
 Regression:
 
 ```bash
-node pcb-flow/tests/all.js        # all 110 cases, ~20 s
-node pcb-flow/tests/all.js mech   # one suite: req | mech | review | flow
+node pcb-flow/tests/all.js        # all 139 cases, ~36 s
+node pcb-flow/tests/all.js mech   # one suite: req | placement | mech | review | flow
 node tools/tests/run.js            # 35 assembler cases (incl. MCP registration backup / rollback)
 ```
 

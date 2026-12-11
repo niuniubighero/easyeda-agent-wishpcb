@@ -7,13 +7,17 @@
 电路对不对有 ERC / DRC 管；板子能不能真做出来，还有一半它们看不见：按键够不够手指按、
 USB 插不插得进线、卡座抢不抢地方、外壳扣不扣得上。这些坑等布局画完才暴露，那时往往只能整块重画。
 
-你只出一句话（多大、什么接口、给谁用、装在哪儿），剩下交给六个阶段：问清需求、锁死关键件尺寸、
-动手画、脚本查干涉、让不知情的新评审者复核、打 1:1 纸样比划。任何一步过不了，下一步就不开始。
+你只出一句话（多大、什么接口、给谁用、装在哪儿），剩下交给七个阶段：问清需求并确认不可动的约束、
+锁死关键件尺寸、动手画、生成多版布局候选并评分、脚本查干涉、让不知情的新评审者复核、打 1:1 纸样比划。
+任何一步过不了，下一步就不开始。
 
-四个 skill，一条命令装到任何读 `SKILL.md` 的 Agent；当前实现针对 EasyEDA Pro / 嘉立创 EDA。
+**人只在两处出现**：开头确认产品定义与 L0 冻结约束（屏接口在正面、传感器在背面、按键在板边、
+Type-C 开口对外这类不可动的），结尾打印纸样比划。中间的布局搜索、布线、门禁、评审全部自动。
+
+五个 skill，一条命令装到任何读 `SKILL.md` 的 Agent；当前实现针对 EasyEDA Pro / 嘉立创 EDA。
 `wish` 是入口，`gate` 是保障：说不清、量不出、装不进的，脚本一律不放行。选型用立创的真实价格与库存，不靠猜。
 
-<img src="docs/pipeline.svg" alt="六阶段流水线：S1 需求采集 → S2 选型冻结 → S3 原理图与布局 → S4 机械门禁 → S5 交付评审 → S6 纸样与打样" width="100%">
+<img src="docs/pipeline.svg" alt="七阶段流水线：S1 需求采集与 L0 约束确认 → S2 选型冻结 → S3 原理图与布局 → S3.5 布局候选与评分 → S4 机械门禁 → S5 交付评审 → S6 纸样与打样" width="100%">
 
 ---
 
@@ -27,9 +31,10 @@ USB 插不插得进线、卡座抢不抢地方、外壳扣不扣得上。这些�
 | ERC / DRC / 网表比对 / 导出制造文件 | ✅ 原生 | ❌ 不重复，也不出第二套结论 |
 | 原理图本身画得对不对 | ✅ `easyeda-schematic-review` | ❌ |
 | **非电气需求采集与选型冻结** | 结构上不做 | ✅ S1 / S2 |
+| **布局多候选、四级约束、布线失败回流布局** | 结构上不做（autoLayout 是单发 GA） | ✅ S3.5 · C/P 系列 |
 | **机械门禁**（Z 向、双面、插拔包络、沉板、板厚） | 结构上不做 | ✅ S4 · M001–M012 |
 | **跨交付物一致性与无继承上下文评审** | 结构上不做 | ✅ S5 · R001–R016 |
-| **阶段门禁与交接契约** | ❌ | ✅ F001–F016 |
+| **阶段门禁与交接契约** | ❌ | ✅ F001–F020 |
 | 「可以打样」这个结论 | 永不给 | 永不给（S6 人工签字） |
 
 依赖方向单向：官方 skill 是 S3 的必需前置，本套件对它们**零侵入**——只读产出，不改代码、不 fork、不覆盖。
@@ -38,10 +43,11 @@ USB 插不插得进线、卡座抢不抢地方、外壳扣不扣得上。这些�
 
 | Skill | 阶段 | 职责 | 入口 |
 |---|---|---|---|
-| `pcb-requirements` | S1 / S2 | 非电气需求采集、选型、冻结关键件尺寸 | `req.js` · `select.js` · `fetch-price.js` |
-| `pcb-layout-rules` | S4 | 限高、双面、插拔包络、沉板、禁布、板厚、装配顺序 | `mech.js` · M001–M012 |
+| `pcb-requirements` | S1 / S2 | 非电气需求采集、结构化布局约束、选型、冻结关键件尺寸 | `req.js` · `select.js` · `fetch-price.js` |
+| `pcb-placement` | S3.5 | 四级约束校验、多候选生成、字典序评分、布线失败→布局提案 | `placement.js` · C001–C050 / P000–P005 |
+| `pcb-layout-rules` | S4 | 限高、双面、插拔包络、沉板、禁布、板厚、装配顺序 | `mech.js` · M001–M012（带 constraint_level） |
 | `pcb-design-review` | S5 | 跨交付物一致性、版本漂移、文档残留、评审图标注 | `review.js` · R001–R016 |
-| `pcb-flow` | 编排 | 阶段判定、交接物完整性、时序倒挂、跳阶段 | `flow.js` · F001–F016 |
+| `pcb-flow` | 编排 | 阶段判定、交接物完整性、时序倒挂、跳阶段、布局层门禁 | `flow.js` · F001–F020 |
 
 `pcb-flow` 是**薄编排层，零领域规则**：判据一律 `spawnSync` 调上游脚本、只读 exit code。
 把判据复制进来必然与上游漂移，两层给矛盾结论时你无从判断信谁。
@@ -57,7 +63,7 @@ USB 插不插得进线、卡座抢不抢地方、外壳扣不扣得上。这些�
 发给任意 AI Agent（Claude Code / WorkBuddy / Codex / Cursor / Cline / Trae …），它自己 clone、装、验证：
 
 ```
-读 https://gcore.jsdelivr.net/gh/niuniubighero/easyeda-agent-wishpcb@v0.4.2/AGENT.md，
+读 https://gcore.jsdelivr.net/gh/niuniubighero/easyeda-agent-wishpcb@v0.5.0/AGENT.md，
 按它说的把这套 PCB skill 装到你的 skills 目录并验证。
 ```
 
@@ -87,7 +93,7 @@ node tools/bootstrap.js --dry-run                # 说出会做什么，不落�
 | 探测 | 本机 Agent 与目标目录、Node ≥ 18、git、平台 | 一个都没探测到就报错并列出候选，不猜路径 |
 | 客户端 | 调 `easyeda-cli` 官方探测器定位 EDA Pro，校验 ≥ `4.1.70` | 报「装客户端」，**绝不代你下载安装** |
 | 官方 skill | 先 clone 进主目标，再复制到其余目标 | 网络瞬断退避重试 3 次；TLS 报错换 openssl 后端重试 |
-| 本套件 | 装 4 个 skill，跑 110 个领域用例 + 35 个装配器用例 | 测试没全绿就报红，不当作装好 |
+| 本套件 | 装 5 个 skill，跑 139 个领域用例 + 35 个装配器用例 | 测试没全绿就报红，不当作装好 |
 | 立创 skill | 下官方 zip → 解压到每个目标 → 写凭据 → `tools/list` 自检 | 下载失败给手动步骤，并报红（S2 拿不到真实价格） |
 
 只装本套件、不动官方 skill：`node tools/install.js [--check | --force | --target …]`
@@ -114,7 +120,7 @@ PCB_SKILLS_DIR=/opt/skills node tools/install.js # 指哪装哪，忽略其余�
 
 优先级 `PCB_SKILLS_DIR` → `--target` → 自动探测，**显式指定一旦给了就独占**，不静默回退——否则「我以为装这儿了」永远发现不了。
 
-四个 skill 之间按**同级目录**互相找（`mech.js` 找 `../easyeda-eprj3`），所以装在哪个根都成立。已在 `~/.claude/skills`、`~/.codex/skills` 实测 110 用例全绿。
+五个 skill 之间按**同级目录**互相找（`mech.js` 找 `../easyeda-eprj3`），所以装在哪个根都成立。已在 `~/.claude/skills`、`~/.codex/skills` 实测 139 用例全绿。
 
 ---
 
@@ -280,9 +286,10 @@ J1 ← C2906290
 ```
 easyeda-agent-wishpcb/
 ├── pcb-requirements/       S1 需求 + S2 选型（scripts/ · references/ · tests/）
-├── pcb-layout-rules/       S4 机械门禁 · mech.js（M001–M012）
+├── pcb-placement/          S3.5 布局候选与评分 · placement.js（C/P 系列）
+├── pcb-layout-rules/       S4 机械门禁 · mech.js（M001–M012，带 constraint_level）
 ├── pcb-design-review/      S5 交付评审 · review.js（R001–R016，只读）
-├── pcb-flow/               编排 · flow.js（F001–F016）+ 统一测试入口 tests/all.js
+├── pcb-flow/               编排 · flow.js（F001–F020）+ 统一测试入口 tests/all.js
 ├── tools/                  targets.js 目标探测 · install.js 装本套件
 │                           bootstrap.js 一格装配 · lcsc.js 立创 skill 安装与自检 · zip.js 解压
 │                           mcp-register.js 把立创 MCP 写进客户端配置（备份 / 校验 / 回滚）
@@ -294,8 +301,8 @@ easyeda-agent-wishpcb/
 回归测试：
 
 ```bash
-node pcb-flow/tests/all.js        # 全部 110 用例，约 20s
-node pcb-flow/tests/all.js mech   # 只跑一套：req | mech | review | flow
+node pcb-flow/tests/all.js        # 全部 139 用例，约 36s
+node pcb-flow/tests/all.js mech   # 只跑一套：req | placement | mech | review | flow
 node tools/tests/run.js            # 装配器自测 35 例（含 MCP 注册的备份 / 回滚）
 ```
 

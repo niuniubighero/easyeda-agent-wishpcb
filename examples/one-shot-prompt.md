@@ -18,13 +18,13 @@
 抓不到就换 CDN（国内 raw 不稳定，实测同一地址两次一次失败一次成功）：
 
 ```
-读 https://gcore.jsdelivr.net/gh/niuniubighero/easyeda-agent-wishpcb@v0.4.2/AGENT.md，
+读 https://gcore.jsdelivr.net/gh/niuniubighero/easyeda-agent-wishpcb@v0.5.0/AGENT.md，
 按它说的装配环境：检测本机是否装了嘉立创EDA专业版、缺哪些官方 skill 就补哪些，
 然后把 easyeda-agent-wishpcb 和立创商城 skill（lcsc-agent）一起装到 skills 目录并跑一遍回归，
 把结果告诉我；立创的凭据需要 key 就问我。
 ```
 
-**成功后你会看到**：客户端版本、补装了哪几个官方 skill、`合计：110 通过 / 0 失败`。
+**成功后你会看到**：客户端版本、补装了哪几个官方 skill、`合计：139 通过 / 0 失败`。
 **如果它报「未找到 EDA Pro 客户端」**：去装桌面客户端 v4.1.70+（国际版 easyeda.com / 国内版 lceda.cn），
 再重跑一次。Agent 不会替你下载安装——这是故意的。
 

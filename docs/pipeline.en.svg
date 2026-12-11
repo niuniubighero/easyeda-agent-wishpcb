@@ -1,7 +1,10 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1240 360" width="1240" height="360" role="img" aria-label="Six-stage PCB agent skill pipeline">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1240 560" width="1240" height="560" role="img" aria-label="Seven-stage PCB agent skill pipeline with S3.5 placement candidates and scoring">
   <defs>
     <marker id="arw" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
       <path d="M0,0 L10,5 L0,10 z" fill="#4b5563"/>
+    </marker>
+    <marker id="arwFb" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#f59e0b"/>
     </marker>
     <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
       <stop offset="0" stop-color="#0d1117"/>
@@ -9,105 +12,126 @@
     </linearGradient>
   </defs>
 
-  <rect x="0" y="0" width="1240" height="360" rx="14" fill="url(#bg)" stroke="#21262d"/>
+  <rect x="0" y="0" width="1240" height="560" rx="14" fill="url(#bg)" stroke="#21262d"/>
 
   <!-- legend -->
-  <g font-family="-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="11" fill="#8b949e">
+  <g font-family="-apple-system,'Segoe UI',sans-serif" font-size="11" fill="#8b949e">
     <rect x="32" y="24" width="12" height="12" rx="3" fill="#152033" stroke="#3b82f6"/>
-    <text x="51" y="34">Script gate</text>
-    <rect x="150" y="24" width="12" height="12" rx="3" fill="#12241f" stroke="#10b981"/>
-    <text x="169" y="34">Official skill</text>
-    <rect x="272" y="24" width="12" height="12" rx="3" fill="#241d10" stroke="#f59e0b" stroke-dasharray="3 2"/>
-    <text x="291" y="34">Human sign-off</text>
+    <text x="51" y="34">script gate</text>
+    <rect x="138" y="24" width="12" height="12" rx="3" fill="#12241f" stroke="#10b981"/>
+    <text x="157" y="34">official skill</text>
+    <rect x="254" y="24" width="12" height="12" rx="3" fill="#241d10" stroke="#f59e0b" stroke-dasharray="3 2"/>
+    <text x="273" y="34">human sign-off</text>
+    <line x1="382" y1="30" x2="412" y2="30" stroke="#f59e0b" stroke-width="1.4" stroke-dasharray="4 3"/>
+    <text x="420" y="34">routing failures → placement proposals (closed loop)</text>
   </g>
-  <text x="1208" y="34" text-anchor="end" font-family="-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="11" fill="#484f58">Any gate exits non-zero → stop at this stage</text>
+  <text x="1208" y="34" text-anchor="end" font-family="-apple-system,'Segoe UI',sans-serif" font-size="11" fill="#484f58">any gate exits non-zero → stop at that stage</text>
 
-  <!-- connectors -->
+  <!-- row 1 connectors -->
   <g stroke="#4b5563" stroke-width="1.4" marker-end="url(#arw)">
-    <line x1="208" y1="150" x2="228" y2="150"/>
-    <line x1="408" y1="150" x2="428" y2="150"/>
+    <line x1="308" y1="150" x2="328" y2="150"/>
     <line x1="608" y1="150" x2="628" y2="150"/>
-    <line x1="808" y1="150" x2="828" y2="150"/>
-    <line x1="1008" y1="150" x2="1028" y2="150"/>
+    <line x1="908" y1="150" x2="928" y2="150"/>
+    <path d="M 1032 236 L 1032 262 L 140 262 L 140 288" fill="none"/>
   </g>
+  <!-- row 2 connectors -->
+  <g stroke="#4b5563" stroke-width="1.4" marker-end="url(#arw)">
+    <line x1="228" y1="374" x2="248" y2="374"/>
+    <line x1="528" y1="374" x2="548" y2="374"/>
+  </g>
+
+  <!-- closed loop: routing failures → propose → new candidates (S3.5 self-loop) -->
+  <path d="M 1208 100 C 1236 78, 1236 44, 1200 52" fill="none" stroke="#f59e0b" stroke-width="1.4" stroke-dasharray="4 3" marker-end="url(#arwFb)"/>
+  <text x="1214" y="86" font-family="-apple-system,'Segoe UI',sans-serif" font-size="9.5" fill="#f59e0b" transform="rotate(-90 1214 86)">fails → propose</text>
 
   <!-- S1 -->
   <g>
-    <rect x="32" y="64" width="176" height="172" rx="10" fill="#152033" stroke="#3b82f6" stroke-opacity="0.85"/>
-    <text x="48" y="88" font-family="ui-monospace,Consolas,monospace" font-size="11" fill="#3b82f6">S1</text>
-    <text x="48" y="114" font-family="-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="15" font-weight="600" fill="#e6edf3">Requirements</text>
-    <text x="48" y="136" font-family="ui-monospace,Consolas,monospace" font-size="10.5" fill="#8b949e">req.js check</text>
-    <line x1="48" y1="150" x2="192" y2="150" stroke="#21262d"/>
-    <text x="48" y="170" font-family="-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="10.5" fill="#6e7681">8 non-electrical fields</text>
-    <text x="48" y="188" font-family="-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="10.5" fill="#6e7681">user must confirm</text>
-    <text x="48" y="216" font-family="ui-monospace,Consolas,monospace" font-size="11" fill="#c9d1d9">req.json</text>
+    <rect x="32" y="64" width="276" height="172" rx="10" fill="#152033" stroke="#3b82f6" stroke-opacity="0.85"/>
+    <text x="48" y="88" font-family="ui-monospace,Consolas,monospace" font-size="11" fill="#3b82f6">S1 · the only up-front human step</text>
+    <text x="48" y="114" font-family="-apple-system,'Segoe UI',sans-serif" font-size="15" font-weight="600" fill="#e6edf3">Requirements + L0 sign-off</text>
+    <text x="48" y="136" font-family="ui-monospace,Consolas,monospace" font-size="10.5" fill="#8b949e">req.js check · constraints check</text>
+    <line x1="48" y1="150" x2="292" y2="150" stroke="#21262d"/>
+    <text x="48" y="170" font-family="-apple-system,'Segoe UI',sans-serif" font-size="10.5" fill="#6e7681">non-electrical must-haves + placement[]</text>
+    <text x="48" y="188" font-family="-apple-system,'Segoe UI',sans-serif" font-size="10.5" fill="#6e7681">every L0 confirmed by the user</text>
+    <text x="48" y="216" font-family="ui-monospace,Consolas,monospace" font-size="11" fill="#c9d1d9">req.json · constraints.json</text>
   </g>
 
   <!-- S2 -->
   <g>
-    <rect x="232" y="64" width="176" height="172" rx="10" fill="#152033" stroke="#3b82f6" stroke-opacity="0.85"/>
-    <text x="248" y="88" font-family="ui-monospace,Consolas,monospace" font-size="11" fill="#3b82f6">S2</text>
-    <text x="248" y="114" font-family="-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="15" font-weight="600" fill="#e6edf3">Component freeze</text>
-    <text x="248" y="136" font-family="ui-monospace,Consolas,monospace" font-size="10.5" fill="#8b949e">select.js freeze</text>
-    <line x1="248" y1="150" x2="392" y2="150" stroke="#21262d"/>
-    <text x="248" y="170" font-family="-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="10.5" fill="#6e7681">sizes from drawings only</text>
-    <text x="248" y="188" font-family="-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="10.5" fill="#6e7681">frozen=true unlocks S4</text>
-    <text x="248" y="216" font-family="ui-monospace,Consolas,monospace" font-size="11" fill="#c9d1d9">selection.lock.json</text>
+    <rect x="332" y="64" width="276" height="172" rx="10" fill="#152033" stroke="#3b82f6" stroke-opacity="0.85"/>
+    <text x="348" y="88" font-family="ui-monospace,Consolas,monospace" font-size="11" fill="#3b82f6">S2 · automatic</text>
+    <text x="348" y="114" font-family="-apple-system,'Segoe UI',sans-serif" font-size="15" font-weight="600" fill="#e6edf3">Component freeze</text>
+    <text x="348" y="136" font-family="ui-monospace,Consolas,monospace" font-size="10.5" fill="#8b949e">select.js freeze</text>
+    <line x1="348" y1="150" x2="592" y2="150" stroke="#21262d"/>
+    <text x="348" y="170" font-family="-apple-system,'Segoe UI',sans-serif" font-size="10.5" fill="#6e7681">dimensions only from drawings / STEP</text>
+    <text x="348" y="188" font-family="-apple-system,'Segoe UI',sans-serif" font-size="10.5" fill="#6e7681">stock / price / source gates run themselves</text>
+    <text x="348" y="216" font-family="ui-monospace,Consolas,monospace" font-size="11" fill="#c9d1d9">selection.lock.json</text>
   </g>
 
   <!-- S3 -->
   <g>
-    <rect x="432" y="64" width="176" height="172" rx="10" fill="#12241f" stroke="#10b981" stroke-opacity="0.85"/>
-    <text x="448" y="88" font-family="ui-monospace,Consolas,monospace" font-size="11" fill="#10b981">S3</text>
-    <text x="448" y="114" font-family="-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="15" font-weight="600" fill="#e6edf3">Schematic/layout</text>
-    <text x="448" y="136" font-family="ui-monospace,Consolas,monospace" font-size="10.5" fill="#8b949e">easyeda-eprj3</text>
-    <line x1="448" y1="150" x2="592" y2="150" stroke="#21262d"/>
-    <text x="448" y="170" font-family="-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="10.5" fill="#6e7681">draw, route, ERC/DRC</text>
-    <text x="448" y="188" font-family="-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="10.5" fill="#6e7681">Electrical QC: official</text>
-    <text x="448" y="216" font-family="ui-monospace,Consolas,monospace" font-size="11" fill="#c9d1d9">design.json · *.epcb2</text>
+    <rect x="632" y="64" width="276" height="172" rx="10" fill="#12241f" stroke="#10b981" stroke-opacity="0.85"/>
+    <text x="648" y="88" font-family="ui-monospace,Consolas,monospace" font-size="11" fill="#10b981">S3 · official</text>
+    <text x="648" y="114" font-family="-apple-system,'Segoe UI',sans-serif" font-size="15" font-weight="600" fill="#e6edf3">Schematic &amp; baseline layout</text>
+    <text x="648" y="136" font-family="ui-monospace,Consolas,monospace" font-size="10.5" fill="#8b949e">easyeda-eprj3</text>
+    <line x1="648" y1="150" x2="892" y2="150" stroke="#21262d"/>
+    <text x="648" y="170" font-family="-apple-system,'Segoe UI',sans-serif" font-size="10.5" fill="#6e7681">drawing, baseline placement, ERC/DRC</text>
+    <text x="648" y="188" font-family="-apple-system,'Segoe UI',sans-serif" font-size="10.5" fill="#6e7681">electrical quality = official gates</text>
+    <text x="648" y="216" font-family="ui-monospace,Consolas,monospace" font-size="11" fill="#c9d1d9">design.json · *.epcb2 · dump</text>
+  </g>
+
+  <!-- S3.5 -->
+  <g>
+    <rect x="932" y="64" width="276" height="172" rx="10" fill="#152033" stroke="#3b82f6" stroke-opacity="0.85"/>
+    <text x="948" y="88" font-family="ui-monospace,Consolas,monospace" font-size="11" fill="#3b82f6">S3.5 · automatic (new 2026-12-11)</text>
+    <text x="948" y="114" font-family="-apple-system,'Segoe UI',sans-serif" font-size="15" font-weight="600" fill="#e6edf3">Placement candidates &amp; scoring</text>
+    <text x="948" y="136" font-family="ui-monospace,Consolas,monospace" font-size="10.5" fill="#8b949e">placement.js candidates · score</text>
+    <line x1="948" y1="150" x2="1192" y2="150" stroke="#21262d"/>
+    <text x="948" y="170" font-family="-apple-system,'Segoe UI',sans-serif" font-size="10.5" fill="#6e7681">N candidates · L0 violation = discarded</text>
+    <text x="948" y="188" font-family="-apple-system,'Segoe UI',sans-serif" font-size="10.5" fill="#6e7681">lexicographic: L0 → L1 → L2 → L3</text>
+    <text x="948" y="216" font-family="ui-monospace,Consolas,monospace" font-size="11" fill="#c9d1d9">layout/score.json · proposals</text>
   </g>
 
   <!-- S4 -->
   <g>
-    <rect x="632" y="64" width="176" height="172" rx="10" fill="#152033" stroke="#3b82f6" stroke-opacity="0.85"/>
-    <text x="648" y="88" font-family="ui-monospace,Consolas,monospace" font-size="11" fill="#3b82f6">S4</text>
-    <text x="648" y="114" font-family="-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="15" font-weight="600" fill="#e6edf3">Mechanical gate</text>
-    <text x="648" y="136" font-family="ui-monospace,Consolas,monospace" font-size="10.5" fill="#8b949e">mech.js check</text>
-    <line x1="648" y1="150" x2="792" y2="150" stroke="#21262d"/>
-    <text x="648" y="170" font-family="-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="10.5" fill="#6e7681">height, sides, plug reach</text>
-    <text x="648" y="188" font-family="-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="10.5" fill="#6e7681">sink lip · thickness</text>
-    <text x="648" y="216" font-family="ui-monospace,Consolas,monospace" font-size="11" fill="#c9d1d9">findings = 0</text>
+    <rect x="32" y="288" width="276" height="172" rx="10" fill="#152033" stroke="#3b82f6" stroke-opacity="0.85"/>
+    <text x="48" y="312" font-family="ui-monospace,Consolas,monospace" font-size="11" fill="#3b82f6">S4 · automatic</text>
+    <text x="48" y="338" font-family="-apple-system,'Segoe UI',sans-serif" font-size="15" font-weight="600" fill="#e6edf3">Mechanical gate</text>
+    <text x="48" y="360" font-family="ui-monospace,Consolas,monospace" font-size="10.5" fill="#8b949e">mech.js check (entry = S3.5 passed)</text>
+    <line x1="48" y1="374" x2="292" y2="374" stroke="#21262d"/>
+    <text x="48" y="394" font-family="-apple-system,'Segoe UI',sans-serif" font-size="10.5" fill="#6e7681">M001–M012 · all carry constraint_level</text>
+    <text x="48" y="412" font-family="-apple-system,'Segoe UI',sans-serif" font-size="10.5" fill="#6e7681">mechanical = L0: voids candidate, never asks</text>
+    <text x="48" y="440" font-family="ui-monospace,Consolas,monospace" font-size="11" fill="#c9d1d9">findings = 0</text>
   </g>
 
   <!-- S5 -->
   <g>
-    <rect x="832" y="64" width="176" height="172" rx="10" fill="#152033" stroke="#3b82f6" stroke-opacity="0.85"/>
-    <text x="848" y="88" font-family="ui-monospace,Consolas,monospace" font-size="11" fill="#3b82f6">S5</text>
-    <text x="848" y="114" font-family="-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="15" font-weight="600" fill="#e6edf3">Delivery review</text>
-    <text x="848" y="136" font-family="ui-monospace,Consolas,monospace" font-size="10.5" fill="#8b949e">review.js verify</text>
-    <line x1="848" y1="150" x2="992" y2="150" stroke="#21262d"/>
-    <text x="848" y="170" font-family="-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="10.5" fill="#6e7681">cross-artifact checks</text>
-    <text x="848" y="188" font-family="-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="10.5" fill="#6e7681">reviewer has no context</text>
-    <text x="848" y="216" font-family="ui-monospace,Consolas,monospace" font-size="11" fill="#c9d1d9">pkg.json · review.md</text>
+    <rect x="332" y="288" width="276" height="172" rx="10" fill="#152033" stroke="#3b82f6" stroke-opacity="0.85"/>
+    <text x="348" y="312" font-family="ui-monospace,Consolas,monospace" font-size="11" fill="#3b82f6">S5 · automatic</text>
+    <text x="348" y="338" font-family="-apple-system,'Segoe UI',sans-serif" font-size="15" font-weight="600" fill="#e6edf3">Delivery review</text>
+    <text x="348" y="360" font-family="ui-monospace,Consolas,monospace" font-size="10.5" fill="#8b949e">review.js verify</text>
+    <line x1="348" y1="374" x2="592" y2="374" stroke="#21262d"/>
+    <text x="348" y="394" font-family="-apple-system,'Segoe UI',sans-serif" font-size="10.5" fill="#6e7681">cross-deliverable consistency R001–R016</text>
+    <text x="348" y="412" font-family="-apple-system,'Segoe UI',sans-serif" font-size="10.5" fill="#6e7681">reviewer has zero inherited context</text>
+    <text x="348" y="440" font-family="ui-monospace,Consolas,monospace" font-size="11" fill="#c9d1d9">pkg.json · review.md</text>
   </g>
 
   <!-- S6 -->
   <g>
-    <rect x="1032" y="64" width="176" height="172" rx="10" fill="#241d10" stroke="#f59e0b" stroke-dasharray="5 3"/>
-    <text x="1048" y="88" font-family="ui-monospace,Consolas,monospace" font-size="11" fill="#f59e0b">S6</text>
-    <text x="1048" y="114" font-family="-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="15" font-weight="600" fill="#e6edf3">Paper fit + fab</text>
-    <text x="1048" y="136" font-family="ui-monospace,Consolas,monospace" font-size="10.5" fill="#8b949e">human</text>
-    <line x1="1048" y1="150" x2="1192" y2="150" stroke="#21262d"/>
-    <text x="1048" y="170" font-family="-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="10.5" fill="#6e7681">1:1 print, overlay parts</text>
-    <text x="1048" y="188" font-family="-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="10.5" fill="#6e7681">sign off each open item</text>
-    <text x="1048" y="216" font-family="ui-monospace,Consolas,monospace" font-size="11" fill="#c9d1d9">fab: your call</text>
+    <rect x="632" y="288" width="276" height="172" rx="10" fill="#241d10" stroke="#f59e0b" stroke-dasharray="5 3"/>
+    <text x="648" y="312" font-family="ui-monospace,Consolas,monospace" font-size="11" fill="#f59e0b">S6 · the only down-stream human step</text>
+    <text x="648" y="338" font-family="-apple-system,'Segoe UI',sans-serif" font-size="15" font-weight="600" fill="#e6edf3">Paper fit &amp; fabrication</text>
+    <text x="648" y="360" font-family="ui-monospace,Consolas,monospace" font-size="10.5" fill="#8b949e">human (physical check, not a decision gate)</text>
+    <line x1="648" y1="374" x2="892" y2="374" stroke="#21262d"/>
+    <text x="648" y="394" font-family="-apple-system,'Segoe UI',sans-serif" font-size="10.5" fill="#6e7681">real 1:1 print + compare against parts</text>
+    <text x="648" y="412" font-family="-apple-system,'Segoe UI',sans-serif" font-size="10.5" fill="#6e7681">sign off every "no local evidence" item</text>
+    <text x="648" y="440" font-family="ui-monospace,Consolas,monospace" font-size="11" fill="#c9d1d9">fabrication call belongs to the user</text>
   </g>
 
   <!-- footnotes -->
-  <line x1="32" y1="266" x2="1208" y2="266" stroke="#21262d"/>
-  <g font-family="-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="11" fill="#6e7681">
-    <text x="32" y="292">Gates never go online — network fetch lives only in <tspan font-family="ui-monospace,Consolas,monospace" fill="#8b949e">fetch-price.js</tspan>, else "frozen" means "the network happened to work".</text>
-    <text x="32" y="314">Never guess a dimension: mark it "unverified" and ask for the drawing or STEP — a guessed number is worse than a blank.</text>
-    <text x="32" y="336">No script can say "ready to fabricate" (S6), and none replaces a 1:1 paper fit — the only check independent of its executor.</text>
+  <line x1="32" y1="490" x2="1208" y2="490" stroke="#21262d"/>
+  <g font-family="-apple-system,'Segoe UI',sans-serif" font-size="11" fill="#6e7681">
+    <text x="32" y="512">Routing failures must become placement proposals (propose) before anyone touches router parameters — the 12-10 lesson: root cause was placement, not parameters.</text>
+    <text x="32" y="534">Gates never touch the network; dimensions are never guessed; scripts structurally cannot say "ready to fabricate" — the 1:1 paper mock-up is the only check independent of the executor.</text>
   </g>
 </svg>

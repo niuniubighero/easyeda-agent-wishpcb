@@ -246,7 +246,7 @@ footer .in{display:flex;justify-content:space-between;gap:20px;flex-wrap:wrap}
   <div class="links">
     <a href="#why">为什么</a>
     <a href="#stack">能力矩阵</a>
-    <a href="#pipe">六阶段</a>
+    <a href="#pipe">七阶段</a>
     <a href="#handoff">交接物</a>
     <a href="#rules">规则库</a>
     <a href="#limits">边界</a>
@@ -267,7 +267,7 @@ footer .in{display:flex;justify-content:space-between;gap:20px;flex-wrap:wrap}
     交付前由无继承上下文的评审者复核。每一层都不许自己给自己发合格证。
   </p>
   <div class="cta">
-    <a class="btn pri" href="#pipe">看六阶段链路</a>
+    <a class="btn pri" href="#pipe">看七阶段链路</a>
     <a class="btn" href="#rules">查 40 条规则</a>
     <a class="btn mono" href="#proof">110 用例全绿</a>
   </div>
@@ -324,7 +324,7 @@ footer .in{display:flex;justify-content:space-between;gap:20px;flex-wrap:wrap}
   <div class="eyebrow">Capability Matrix</div>
   <h2>五个 skill，各自只管一段 <em>— 越界即违规</em></h2>
   <p class="sub">
-    拆成三段领域 skill 加一个薄编排层，而不是一个大 skill：三类能力的输入阶段不同、失败代价不同，
+    拆成四段领域 skill 加一个薄编排层，而不是一个大 skill：各类能力的输入阶段不同、失败代价不同，
     而且必须避免「作者兼裁判」。编排层只管顺序与交接物完整性，<strong style="color:var(--fg)">零领域规则</strong>——
     复制判据进来必然和上游漂移，两层给矛盾结论时你无法判断信谁。
   </p>
@@ -332,12 +332,23 @@ footer .in{display:flex;justify-content:space-between;gap:20px;flex-wrap:wrap}
   <div class="cards c2">
     <div class="card">
       <h3><span class="num">S1·S2</span>pcb-requirements</h3>
-      <p>开工前。把非电气需求逼出来结构化成 <span class="mono" style="color:var(--acc)">req.json</span>，再用立创官方 MCP 做选型，把关键件的本体尺寸／高度／安装方式／插拔包络冻结成 <span class="mono" style="color:var(--acc)">selection.lock.json</span>。</p>
+      <p>开工前。把非电气需求逼出来结构化成 <span class="mono" style="color:var(--acc)">req.json</span>（含 <span class="mono" style="color:var(--acc)">placement[]</span> 结构化布局约束），再用立创官方 MCP 做选型，把关键件的本体尺寸／高度／安装方式／插拔包络冻结成 <span class="mono" style="color:var(--acc)">selection.lock.json</span>。</p>
       <div class="kv">
-        <div><k>做</k><v>需求采集、器件检索比价、冻结关键件尺寸、标注「API 拿不到必须人工补」</v></div>
-        <div><k>不做</k><v>不排布局、不写 design.json、不布线、不替用户拍板选型</v></div>
+        <div><k>做</k><v>需求采集、布局硬约束结构化、器件检索比价、冻结关键件尺寸、标注「API 拿不到必须人工补」</v></div>
+        <div><k>不做</k><v>不排布局、不写 design.json、不布线；S2 门禁自动判，不再要人拍板选型</v></div>
         <div><k>脚本</k><v>req.js · select.js · fetch-price.js</v></div>
-        <div><k>要点</k><v>check / freeze 纯离线；联网取价只在 fetch-price.js</v></div>
+        <div><k>要点</k><v>check / freeze 纯离线；联网取价只在 fetch-price.js；L0 的 confirmed_by 只能由用户确认后填</v></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3><span class="num">S3.5</span>pcb-placement</h3>
+      <p>布局后、机械门禁前。布局不再是一次性产物：四级约束（L0 冻结／L1 功能电气／L2 可布性／L3 美观）校验、N 个候选生成、字典序评分选优；布线失败先翻译成布局提案，才许调布线器参数。</p>
+      <div class="kv">
+        <div><k>做</k><v>C001–C050 约束与候选门禁；P000–P005 提案归因；verify 复核预测与实际铜皮</v></div>
+        <div><k>不做</k><v>不画原理图、不布线、不铺铜、不改 design.json——坐标落盘由 eprj3 完成</v></div>
+        <div><k>脚本</k><v>placement.js</v></div>
+        <div><k>要点</k><v>L0 违反 = 候选作废，不问人；选优用字典序不用加权求和——烂权重会把硬失败平均掉</v></div>
       </div>
     </div>
 
@@ -345,10 +356,10 @@ footer .in{display:flex;justify-content:space-between;gap:20px;flex-wrap:wrap}
       <h3><span class="num">S4</span>pcb-layout-rules</h3>
       <p>布局后、交付前。抓 eprj3 的 DRC 结构上抓不到的那一半：Z 向干涉与限高、双面管控、插拔包络、沉板结构、禁布区、板厚与沉板型号匹配、装配顺序矛盾。</p>
       <div class="kv">
-        <div><k>做</k><v>M001–M012 机械门禁；复用 eprj3 的 pcbGeometry，不重写第三份几何代码</v></div>
+        <div><k>做</k><v>M001–M012 机械门禁（全部标 constraint_level：机械项 = L0，M012 = L3）；复用 eprj3 的 pcbGeometry，不重写第三份几何代码</v></div>
         <div><k>不做</k><v>不布线不铺铜不改坐标；电气 DRC 归 eprj3；不改约束来过关</v></div>
         <div><k>脚本</k><v>mech.js</v></div>
-        <div><k>要点</k><v>锁未冻结直接拒绝跑门禁——没有尺寸基准的检查是空转</v></div>
+        <div><k>要点</k><v>锁未冻结或 S3.5 未通过直接拒绝跑门禁——没有基准、没评分选优的检查是空转</v></div>
       </div>
     </div>
 
@@ -365,12 +376,12 @@ footer .in{display:flex;justify-content:space-between;gap:20px;flex-wrap:wrap}
 
     <div class="card">
       <h3><span class="num">编排</span>pcb-flow</h3>
-      <p>薄编排层。只判断「现在该在哪一阶段」和「交接物齐不齐」，F001–F016 全部只管时序与完整性，永不说「可以打样」。</p>
+      <p>薄编排层。只判断「现在该在哪一阶段」和「交接物齐不齐」，F001–F020 全部只管时序与完整性，永不说「可以打样」。</p>
       <div class="kv">
-        <div><k>做</k><v>阶段判定、上游 exit code 汇总、时序倒挂检测、跳阶段检测、脚本不可用按未通过</v></div>
-        <div><k>不做</k><v>零领域规则。电气与几何质量交给 eprj3，机械交给 mech，一致性交给 review</v></div>
+        <div><k>做</k><v>阶段判定、上游 exit code 汇总、时序倒挂检测、跳阶段检测、布局层门禁（F017–F020）、脚本不可用按未通过</v></div>
+        <div><k>不做</k><v>零领域规则。电气与几何质量交给 eprj3，布局候选交给 placement，机械交给 mech，一致性交给 review</v></div>
         <div><k>脚本</k><v>flow.js</v></div>
-        <div><k>要点</k><v>上游 S1/S2 未通过则下游门禁一律不放行——空转出的「通过」比不跑更危险</v></div>
+        <div><k>要点</k><v>上游未通过或布局候选层未通过则下游门禁一律不放行——空转出的「通过」比不跑更危险</v></div>
       </div>
     </div>
   </div>
@@ -387,10 +398,10 @@ footer .in{display:flex;justify-content:space-between;gap:20px;flex-wrap:wrap}
   </div>
 </section>
 
-<!-- ============ 六阶段 ============ -->
+<!-- ============ 七阶段 ============ -->
 <section id="pipe">
   <div class="eyebrow">Pipeline</div>
-  <h2>S1 → S6 <em>— 每一阶段都有入口条件、出口判据和人工确认点</em></h2>
+  <h2>S1 → S6 <em>— 每一阶段都有入口条件、出口判据；人只在 S1 与 S6 参与</em></h2>
   <p class="sub">点任一阶段看它的交接契约。虚线框是人工阶段：脚本结构上给不出「可以打样」这个结论。</p>
 
   <div class="pipe" id="stages"></div>
@@ -407,7 +418,10 @@ footer .in{display:flex;justify-content:space-between;gap:20px;flex-wrap:wrap}
     <table>
       <thead><tr><th style="width:210px">交接物</th><th style="width:150px">生产者</th><th style="width:170px">消费者</th><th>内容 / 缺失后果</th></tr></thead>
       <tbody>
-        <tr><td class="strong"><span class="mono">req.json</span></td><td>pcb-requirements</td><td>easyeda-eprj3<br>pcb-layout-rules</td><td>电气 + 非电气需求全集：使用场景、外壳、谁焊、回流几面、板框上限、限高、每个接口的插拔方向与外伸。缺失 → F001，需求从未采集</td></tr>
+        <tr><td class="strong"><span class="mono">req.json</span></td><td>pcb-requirements</td><td>easyeda-eprj3<br>pcb-placement<br>pcb-layout-rules</td><td>电气 + 非电气需求全集：使用场景、外壳、谁焊、回流几面、板框上限、限高、每个接口的插拔方向与外伸，以及 <span class="mono">placement[]</span> 结构化布局约束。缺失 → F001，需求从未采集</td></tr>
+        <tr><td class="strong"><span class="mono">constraints.json</span></td><td>pcb-placement（derive）<br>+ 用户确认 L0</td><td>pcb-placement<br>pcb-flow</td><td>四级约束：L0 冻结（每条带 source 与 confirmed_by）／L1 功能电气／L2 可布性／L3 美观。缺失或未确认 → F017；L0 缺 confirmed_by → C003 拦下</td></tr>
+        <tr><td class="strong"><span class="mono">layout/score.json</span></td><td>pcb-placement</td><td>pcb-flow<br>布线器</td><td>N 个候选的字典序评分与选优结果。缺失或所有候选违反 L0 → F018/C041；比 constraints 旧 → F020</td></tr>
+        <tr><td class="strong"><span class="mono">proposals.json</span></td><td>pcb-placement（propose）</td><td>下一轮候选生成</td><td>布线失败翻译成的布局提案（旋转／内移／禁布环／改层）。有 fails* 而没有它 → F019，说明又在布线器里死磕</td></tr>
         <tr><td class="strong"><span class="mono">selection.lock.json</span></td><td>pcb-requirements</td><td>pcb-layout-rules<br>pcb-design-review</td><td>关键件本体尺寸／高度／安装方式／插拔包络 + 板厚／回流面／板框上限／限高。必须 <span class="mono">frozen=true</span>。缺失或未冻结 → F003/F004，mech.js 直接拒绝跑</td></tr>
         <tr><td class="strong"><span class="mono">design.json</span></td><td>easyeda-eprj3</td><td>pcb-design-review</td><td>电路定义与布局意图。注意 <span class="mono">board</span> 字段单位是 <b style="color:var(--fg)">mil</b>（真实工程 1770×1496），不是 mm</td></tr>
         <tr><td class="strong"><span class="mono">pcb/*.epcb2</span></td><td>easyeda-eprj3</td><td>pcb-layout-rules<br>pcb-design-review</td><td>PCB 几何真源。格式 <span class="mono">{header}||{body}|</span> 逐行，mil 单位。缺失 → F007</td></tr>
@@ -423,7 +437,7 @@ footer .in{display:flex;justify-content:space-between;gap:20px;flex-wrap:wrap}
 <!-- ============ 规则库 ============ -->
 <section id="rules">
   <div class="eyebrow">Rule Base</div>
-  <h2>40 条可执行规则 <em>— 文字承诺不算规则，能 exit 1 才算</em></h2>
+  <h2>79 条可执行规则 <em>— 文字承诺不算规则，能 exit 1 才算</em></h2>
   <p class="sub">
     三层规则互不重叠：M 管物理世界，R 管文件之间对不对得上，F 管顺序与交接。
     每条都能被脚本判定并给出修复方向。
@@ -431,8 +445,10 @@ footer .in{display:flex;justify-content:space-between;gap:20px;flex-wrap:wrap}
 
   <div class="tabs">
     <button class="tab on" data-t="M">机械门禁 M<span class="c">12</span></button>
+    <button class="tab" data-t="C">布局约束 C<span class="c">26</span></button>
+    <button class="tab" data-t="P">布局提案 P<span class="c">5</span></button>
     <button class="tab" data-t="R">交付评审 R<span class="c">16</span></button>
-    <button class="tab" data-t="F">编排时序 F<span class="c">16</span></button>
+    <button class="tab" data-t="F">编排时序 F<span class="c">20</span></button>
     <div class="tools">
       <input id="q" placeholder="搜规则 / 关键词…" autocomplete="off">
       <button class="filt" data-f="error">error</button>
@@ -446,19 +462,21 @@ footer .in{display:flex;justify-content:space-between;gap:20px;flex-wrap:wrap}
 <!-- ============ 硬规则 ============ -->
 <section id="hard">
   <div class="eyebrow">Non-negotiable</div>
-  <h2>不可协商的十条</h2>
-  <p class="sub">跨四个 skill 提炼出来的共同底线。违反其中任何一条，这一层给出的「通过」都不可信。</p>
+  <h2>不可协商的十二条</h2>
+  <p class="sub">跨五个 skill 提炼出来的共同底线。违反其中任何一条，这一层给出的「通过」都不可信。</p>
   <div class="hard">
     <div><span class="n">01</span><p><b>必填需求未齐不许进选型。</b> <span class="mono">req.js check</span> exit 1 就是 exit 1，不许「先做做看」。</p></div>
     <div><span class="n">02</span><p><b>阻断项未清零不许冻结、不许进布局、不许交付。</b> 每一层的 exit 1 都是硬门。</p></div>
     <div><span class="n">03</span><p><b>尺寸不许猜。</b> API 没有 3D 几何（实测 <span class="mono">courtyardBBox</span> 返回 null）。高度／本体／外伸只能来自图纸或 STEP，拿不到就标「未获取」。</p></div>
-    <div><span class="n">04</span><p><b>不许为过门禁放宽约束。</b> 把 <span class="mono">max_size_mm</span> 改大来消 M001 是自欺；要改必须回需求阶段并经用户确认。</p></div>
-    <div><span class="n">05</span><p><b>单面回流 = 背面禁件；插拔件投影区两面禁件。</b> 壳体夹住板子两面，USB-C 正下方塞 SD 卡座这类结构死锁必须机器拦。</p></div>
-    <div><span class="n">06</span><p><b>沉板连接器必须唇口伸出板边。</b> 沉板 = 板子插进连接器卡槽，不是「在板边开槽把连接器塞进去」。完全在板内 = 插头插不进。</p></div>
-    <div><span class="n">07</span><p><b>接口件焊盘间距不许跳过。</b> 12-04 就是因为旧检查器 <span class="mono">if a in ('J1','J2'): continue</span> 漏掉的。</p></div>
-    <div><span class="n">08</span><p><b>评审者必须无继承上下文。</b> 自己评自己 = 假绿。评审 skill 只读，任何「顺手修一下」都要回上游。</p></div>
-    <div><span class="n">09</span><p><b>门禁不联网。</b> 联网取数只在 <span class="mono">fetch-price.js</span>；否则「冻结」就退化成「冻结那一刻网络通不通」。</p></div>
-    <div><span class="n">10</span><p><b>不许把单档价格说成阶梯，不许编库存数字。</b> 官方 MCP 已服务端裁剪，如实标注 <span class="mono">tiersComplete:false</span> / <span class="mono">stockQty:null</span>。</p></div>
+    <div><span class="n">04</span><p><b>不许为过门禁放宽约束。</b> L0 冻结约束（板框／限高／回流面／禁布区／屏接口在正面／传感器在背面／按键在板边／Type-C 开口对外）违反 = 候选作废，不问人。把 <span class="mono">max_size_mm</span> 改大来消 M001 是自欺；要改产品定义只能回 S1 重走人确认。</p></div>
+    <div><span class="n">05</span><p><b>人只在 S1 和 S6 参与。</b> S1 确认产品定义与 L0，S6 打印纸样做物理验证。中间全自动 —— 不许把「问用户要不要放宽约束」当解决路径，Agent 更不许自己填 <span class="mono">confirmed_by</span>。</p></div>
+    <div><span class="n">06</span><p><b>布线失败必须先出布局提案。</b> 有 <span class="mono">fails*</span> 没有 <span class="mono">proposals.json</span>，不许继续调布线器参数（F019）。12-10 七轮重布死磕的教训：根因在布局（连接器出口差 0.1mm），调 CLEAR／VIA_COST／顺序全部无效。</p></div>
+    <div><span class="n">07</span><p><b>单面回流 = 背面禁件；插拔件投影区两面禁件。</b> 壳体夹住板子两面，USB-C 正下方塞 SD 卡座这类结构死锁必须机器拦。</p></div>
+    <div><span class="n">08</span><p><b>沉板连接器必须唇口伸出板边。</b> 沉板 = 板子插进连接器卡槽，不是「在板边开槽把连接器塞进去」。完全在板内 = 插头插不进。</p></div>
+    <div><span class="n">09</span><p><b>接口件焊盘间距不许跳过。</b> 12-04 就是因为旧检查器 <span class="mono">if a in ('J1','J2'): continue</span> 漏掉的。</p></div>
+    <div><span class="n">10</span><p><b>评审者必须无继承上下文。</b> 自己评自己 = 假绿。评审 skill 只读，任何「顺手修一下」都要回上游。</p></div>
+    <div><span class="n">11</span><p><b>门禁不联网。</b> 联网取数只在 <span class="mono">fetch-price.js</span>；否则「冻结」就退化成「冻结那一刻网络通不通」。</p></div>
+    <div><span class="n">12</span><p><b>不许把单档价格说成阶梯，不许编库存数字。</b> 官方 MCP 已服务端裁剪，如实标注 <span class="mono">tiersComplete:false</span> / <span class="mono">stockQty:null</span>。</p></div>
   </div>
 </section>
 
@@ -607,17 +625,17 @@ $ node all.js mech
 <script>
 /* ================= 数据（全部来自脚本实测导出） ================= */
 const STAGES = [
- {id:'S1',name:'需求采集',owner:'pcb-requirements',human:false,
+ {id:'S1',name:'需求采集 + L0 约束确认',owner:'pcb-requirements',human:false,
   entry:'无（项目起点）',
-  exit:'req.json 存在且 req.js check exit 0',
-  handoff:['req.json'],
-  confirm:'需求摘要必须由用户回「可以」才能进 S2。不许 Agent 自己确认',
-  note:'电气档直接复用 easyeda-eprj3 的 intake.check()，不重写一份。必填缺失一次性全发，不许串行追问。'},
+  exit:'req.json 存在且 req.js check exit 0；启用布局层时 constraints.json 通过 check',
+  handoff:['req.json','constraints.json'],
+  confirm:'需求摘要 + L0 冻结约束清单必须由用户回「可以」（写入 confirmed_by）。全流程唯一的前置人工参与',
+  note:'电气档直接复用 easyeda-eprj3 的 intake.check()。屏接口在正面、传感器在背面、按键在板边、Type-C 开口对外这类硬约束必须结构化进 placement[]，不许只写在文本里。'},
  {id:'S2',name:'选型冻结',owner:'pcb-requirements',human:false,
   entry:'S1 通过',
   exit:'selection.lock.json 存在、select.js check exit 0 且 frozen=true',
   handoff:['selection.lock.json'],
-  confirm:'选型由用户拍板；关键件尺寸必须来自图纸/STEP，不许猜',
+  confirm:'无人工确认点。库存/价格/尺寸来源由 select.js 门禁自动判，异常才上报',
   note:'只给「优先验证 / 均衡备选 / 供应风险」三档建议。写价格会自动重置 frozen，必须重跑 check + freeze。'},
  {id:'S3',name:'原理图与布局',owner:'easyeda-eprj3',human:false,
   entry:'S2 通过（锁已冻结）',
@@ -625,12 +643,18 @@ const STAGES = [
   handoff:['design.json','pcb/*.epcb2'],
   confirm:'本层不判电气与几何质量，交给 easyeda-eprj3 自己的门禁',
   note:'编排层只看产物存在性。电气 DRC（D001–D014）、网表比对（E001–E007）、设计意图（I001–I008）都在这一层。'},
+ {id:'S3.5',name:'布局候选与评分',owner:'pcb-placement',human:false,
+  entry:'S3 产物齐 + constraints.json 通过',
+  exit:'placement.js score exit 0 且 ranking 非空（至少一个 L0 全过的候选）',
+  handoff:['constraints.json','pcb-dump.json','layout/score.json'],
+  confirm:'无人工确认点。L0 违反的候选直接作废并报告，不许为过门禁放宽 L0',
+  note:'布局不再是一次性产物：N 个候选 + 字典序评分（L0→L1→L2→L3）选优。布线失败必须先经 propose 翻译成布局提案，才许调布线器参数（F019）。'},
  {id:'S4',name:'机械门禁',owner:'pcb-layout-rules',human:false,
-  entry:'S3 产物齐 + 锁已冻结 + 上游 S1/S2 均通过',
+  entry:'S3.5 通过（布局候选已评分）+ 锁已冻结 + 上游 S1/S2 均通过',
   exit:'mech.js check exit 0（阻断项清零）',
   handoff:['mech findings = 0 error'],
-  confirm:'放宽约束（板框上限/限高/回流面）必须回 S1/S2 并经用户确认，不许为过门禁改约束',
-  note:'未冻结的锁直接拒绝跑门禁。修法分两类：改布局回 eprj3，改约束回 requirements。'},
+  confirm:'无人工确认点。L0 违反即候选作废；确实要改产品定义（板框/限高/回流面）才回 S1 重走人确认',
+  note:'未冻结的锁直接拒绝跑门禁。M001–M012 全部标 constraint_level（机械项 = L0，M012 = L3）。改布局回 pcb-placement 重生成候选，不手工拖坐标。'},
  {id:'S5',name:'交付评审',owner:'pcb-design-review',human:false,
   entry:'S4 通过',
   exit:'review.js verify exit 0，且 report.md / pkg.json 已产出',
@@ -642,7 +666,7 @@ const STAGES = [
   exit:'1:1 纸样真打印并贴实物比划；「本地无证据」清单逐项签字',
   handoff:['1:1 纸样','人工签字'],
   confirm:'打样决定权在用户。本脚本永远不说「可以打样」',
-  note:'存在 SVG 文件不等于做过纸样比对。机械门禁通过也 ≠ 可以打样。'}
+  note:'存在 SVG 文件不等于做过纸样比对。机械门禁通过也 ≠ 可以打样。这是物理验证，不是决策参与。'}
 ];
 
 const RULES = {
@@ -694,7 +718,46 @@ const RULES = {
   ['F013','error','—','上游 skill 脚本不可用 —— 无法判定，按未通过处理'],
   ['F014','warn','S5','缺评审报告 / 评审包 / 1:1 纸样（人工项，本层只能看文件在不在）'],
   ['F015','warn','S6','未指定交付包目录（--deliver），交付包完整性未检查'],
-  ['F016','warn','—','同名交接物有多份 —— 本层取最浅一份，版本一致性由 R001 判定']
+  ['F016','warn','—','同名交接物有多份 —— 本层取最浅一份，版本一致性由 R001 判定'],
+  ['F017','error','S1','缺 constraints.json 或 constraints check 未通过（L0 冻结约束未定义/未人确认）；未启用布局层时降为 warn'],
+  ['F018','error','S3.5','缺布局候选评分产物（pcb-dump.json / layout/score.json）或 score 未通过'],
+  ['F019','warn','S3.5','有布线失败记录但没有 proposals.json —— 布线反馈没有回流到布局'],
+  ['F020','error','S3.5','constraints.json 比 layout/score.json 新 —— 约束改了没重算候选']
+ ],
+ C:[
+  ['C001','error','constraints 结构/字段非法',''],
+  ['C002','error','kind 不在该级别允许表内','L0/L1/L2/L3 各有允许的 kind 集合'],
+  ['C003','error','L0 缺 confirmed_by','Agent 不许自己确认 L0 —— 必须由用户确认后填入'],
+  ['C004','error','L0 缺 source','追不到出处的冻结约束不可信'],
+  ['C005','error','还有自然语言约束没结构化','12-09 那块板的 keepouts 全是文本，机器判不了'],
+  ['C006','error','L0 内部冲突','同一器件锁到两个面/两个互斥位置 → 报告给人，不许自动妥协'],
+  ['C007','error','L0 指向的器件在布局里不存在',''],
+  ['C008','warn','限高无法判定','没给选型锁'],
+  ['C010','error','板框缺失',''],
+  ['C011','warn','板框是假定值','derive 从 max_size_mm 推的板框要人确认'],
+  ['C013','warn','常见硬约束类别一条都没有','点名问人：display_connector/sensor/button/external_port/antenna'],
+  ['C020','error','焊盘铜皮出板或离板边不足','隐式 L0：edge_clear_mm'],
+  ['C021','error','焊盘落在禁布区',''],
+  ['C022','error','焊盘侵入安装孔禁件圈',''],
+  ['C023','error','器件超限高',''],
+  ['C024','error','器件所在面与 L0 冻结面不符','屏接口必须在正面、传感器必须在背面 → 这条判'],
+  ['C025','error','偏离 L0 冻结位置','at_fixed 容差判定'],
+  ['C026','error','偏离 L0 冻结朝向','给了 rot 就必须相等'],
+  ['C027','error','必须在板边的器件离板边太远','按键在板边、Type-C 在凹槽 → 这条判'],
+  ['C028','error','开口方向不在允许集合内','Type-C 开口必须对外 → rot_allowed 判'],
+  ['C030','warn','L1 贴近/隔离要求未满足','罚分，排在可布性之前'],
+  ['C031','warn','near：两器件中心距超上限','去耦紧贴电源脚、晶振紧贴主控'],
+  ['C032','warn','min_dist：两器件中心距低于下限','热源隔离、RF 净空'],
+  ['C040','error','一个候选都没生成','冻结太多或约束太紧'],
+  ['C041','error','所有候选都违反 L0','约束冲突或基准布局已不可救'],
+  ['C050','error','候选落板后预测与实际铜皮不一致','verify 复核：注入过程漂移了']
+ ],
+ P:[
+  ['P000','warn','没有任何可执行布局提案','失败归因不在布局 —— 这也是结论，不是没跑'],
+  ['P001','warn','某器件有失败但没有布局动作能改善',''],
+  ['P002','info','VIA-CROWD 属于布线器参数','不是布局问题'],
+  ['P003','warn','平面被切出孤岛','先看层分配再谈布局'],
+  ['P005','warn','失败记录对不回焊盘','不能作为布局依据']
  ]
 };
 

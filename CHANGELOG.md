@@ -1,5 +1,63 @@
 # Changelog
 
+## 0.5.0 — 2026-12-11
+
+**布局从一次性产物变成搜索对象。** 直接导火索：12-10 空气质量检测仪 7 轮全量重布，失败网络
+13/8/11/8/10/9/13 震荡，CLEAR / VIA_COST / 排序方向全调过，**布局一次没动**；最后定稿仍接受
+7 网络人工补线，而那 7 个网络的根因全是 0.4mm 连接器引脚出口被贴脸铜挤掉 0.1mm —— 连接器转个
+角度就通。搜索预算全投在布线器参数空间，布局空间零搜索，这是结构性缺陷，不是调参能解决的。
+
+### 新增：`pcb-placement` skill（S3.5 布局候选与评分）
+
+- **四级约束模型** `constraints.json`：L0 冻结（违反 = 候选作废，必须人确认 `confirmed_by`）/
+  L1 功能电气（罚分）/ L2 可布性（评分）/ L3 美观（最后才看）。选优用**字典序**不用加权求和 ——
+  烂权重会把硬失败平均掉。
+- `constraints derive --req` 从 req.json 生成草案（板框/限高/安装孔/屏 mate/`placement[]`），
+  文本 keepouts 进 `unparsed` 强制结构化（C005）。
+- `candidates` 多候选生成：冻结器件一个不动，同 seed 可复现，L0 违规候选直接丢弃（C040/C041）。
+- `score` 秒级代理指标：引脚出口方向数（blocked pads）、HPWL、密度分桶、平面完整性预期。
+- `propose` 把布线失败翻译成布局提案：ESCAPE-BLOCKED→旋转、贴板边 via 不可达→内移、
+  细间距失败→禁布环、平面孤岛→改层；归因不在布局时给 P000/P002/P003，不许为了改布局而改布局。
+- `verify` 落板后复核预测与实际铜皮一致（C050）。
+- 19 个回归用例。
+
+### 编排层 `pcb-flow`（F001–F016 → F001–F020，六阶段 → 七阶段）
+
+- 新增 S3.5 阶段与门禁：`--placement` 强制启用，工程里有 `constraints.json`/`score.json` 自动启用；
+  老工程两者皆无 → F017 warn 不阻断（向后兼容）。
+- **F017** 缺 constraints / **F018** 缺候选评分 / **F019** 有布线失败记录但没 proposals（warn）/
+  **F020** constraints 比 score 新（改了 L0 没重算）。
+- S4 机械门禁入口从"S2 通过"改为"S3.5 通过"：布局候选层未通过时 mech.js 不跑 ——
+  判一套没经过 L0 检验、没评分选优的坐标是假绿。
+- 人工确认点压缩：**S2 选型不再要人拍板**（库存/价格/尺寸来源门禁自动判，异常才上报），
+  S4 放宽约束不再问人（L0 违反 = 候选作废）。人只剩 S1（需求 + L0 确认）和 S6（纸样物理验证）。
+
+### 上游同步
+
+- `pcb-requirements`：req.json 新增 `placement[]` 结构化约束通道（template 带示例条目），
+  `req.js check` 体检条目字段与 level 合法性，L0 未确认进 notes 提示；硬规则 +2 条
+  （布局硬约束必须结构化、Agent 不许自己填 `confirmed_by`）。
+- `pcb-layout-rules`：M001–M012 全部标注 `constraint_level`（机械项 = L0，M012 = L3），
+  findings 输出该字段，`rules` 命令展示；三处"要用户确认"的 fix 文案改为"L0 违反即候选作废，
+  改产品定义才回 S1"。
+- 装配器：`bootstrap.js` / `install.js` 的 skill 清单 4 → 5（含 `pcb-placement`）。
+
+### 文档
+
+- AGENT.md：五层职责表、七阶段链路图（ASCII）、铁律 10 → 12 条（新增"布线失败必须先出布局提案"
+  "Agent 不许自己填 confirmed_by"）、S3.5 命令示例、验证期望 110 → 139。
+- README：组成表 + 对比表 + 目录树 + 用例数同步；`docs/pipeline.svg` 重画为七阶段两行布局，
+  含 S3.5 自环（fails → propose）。
+- `handoff-contract.md`：新增 S3.5 交接契约，S1/S4 同步，边界表加 placement 行。
+
+### 测试
+
+139 领域用例（+29：placement 19、flow 7、req 3、mech 1）+ 35 装配器用例，全绿。
+
+**发版注意**：需要打 `v0.5.0` tag，并把 AGENT.md / README / one-shot-prompt 里的
+`@v0.4.2` CDN 引用统一升到 `@v0.5.0`（tag 未发布前不能改，否则用户读到 404）。
+README.en.md 与 docs/pipeline.en.svg 的英文同步留待发版时一并做。
+
 ## 0.4.5 — 2026-12-08
 
 README 开头从 14 行压到 9 行：0.4.4 那版把「这套 skill 做什么」和「对许愿一块板有什么用」分成两段讲，
