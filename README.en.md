@@ -71,7 +71,7 @@ Per-stage entry conditions, exit criteria, and human checkpoints live in
 Send this to Claude Code / WorkBuddy / Codex / Cursor / Cline / Trae — it clones, installs, verifies by itself:
 
 ```
-Read https://gcore.jsdelivr.net/gh/niuniubighero/easyeda-agent-wishpcb@v0.5.0/AGENT.md
+Read https://gcore.jsdelivr.net/gh/niuniubighero/easyeda-agent-wishpcb@v0.5.1/AGENT.md
 and follow it to install this PCB skill stack into your skills directory and verify it.
 ```
 
@@ -104,7 +104,7 @@ node tools/bootstrap.js --dry-run                # say what it would do
 | Detect | Installed agents and their directories, Node ≥ 18, git, platform | Zero detected → error plus the candidate list; never guesses a path |
 | Client | Runs the official `easyeda-cli` detector, requires EDA Pro ≥ `4.1.70` | Tells you to install the client; **never downloads it for you** |
 | Official skills | `git clone` into the primary target, then copy to the rest | Retries 3× on transient network; switches TLS backend to openssl |
-| This stack | Installs 5 skills, runs 139 domain cases + 35 assembler cases | Red if any test fails; a partial pass is not "installed" |
+| This stack | Installs 5 skills, runs 148 domain cases + 35 assembler cases | Red if any test fails; a partial pass is not "installed" |
 | LCSC skill | Downloads the official zip → unpacks into every target → writes credentials → `tools/list` self-check | Prints manual steps and goes red (S2 then has no real prices) |
 
 Only this stack, leaving official skills alone: `node tools/install.js [--check | --force | --target …]`
@@ -134,7 +134,7 @@ Precedence is `PCB_SKILLS_DIR` → `--target` → auto-detect, and **an explicit
 falls back** — otherwise "I thought it was installed there" stays invisible forever.
 
 The five skills locate each other by **sibling directory** (`mech.js` looks for `../easyeda-eprj3`),
-so any skills root works. Verified at 139 green cases in both `~/.claude/skills` and `~/.codex/skills`.
+so any skills root works. Verified at 148 green cases in both `~/.claude/skills` and `~/.codex/skills`.
 
 ---
 
@@ -327,7 +327,7 @@ easyeda-agent-wishpcb/
 Regression:
 
 ```bash
-node pcb-flow/tests/all.js        # all 139 cases, ~36 s
+node pcb-flow/tests/all.js        # all 148 cases, ~36 s
 node pcb-flow/tests/all.js mech   # one suite: req | placement | mech | review | flow
 node tools/tests/run.js            # 35 assembler cases (incl. MCP registration backup / rollback)
 ```

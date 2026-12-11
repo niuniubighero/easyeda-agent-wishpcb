@@ -1,5 +1,37 @@
 # Changelog
 
+## 0.5.1 — 2026-12-12
+
+**Top-K 真布线验证接入 score；真实工程实证暴露的三个缺口全部修复。**
+在空气质检仪真实工程（`builds/air-quality-monitor`，68 器件/261 焊盘）上跑通
+derive → check → candidates → score → propose 全链路，实证中发现并修复：
+
+- **dump 焊盘归属丢失**：客户端 API `comp.pads[].primitiveId` 返回截断短 ID（`e8`），
+  与完整 20 位 pad ID 对不上，旧 `pcb-dump.json` 归属全丢（loadModel pads=0）。
+  修复：重新 dump 时用（短 ID 后缀 + net + padNumber）三元组 + 空间邻近消歧，261/261 全归属
+  → `pcb-dump2.json`。教训：**dump 脚本必须自校验归属完整性**。
+- **keepout 误伤本体**：Type-C 沉板槽/天线禁铜区是 L0 禁布区，但 J1/ANT1 自己就压在上面。
+  新增 `exclude_refs` 豁免字段（constraints 校验 C001 + evalL0 C021 + score 出口探测三处落地）。
+- **冻结的细间距器件无提案**：propose 对 L0 冻结器件一律 rejected，而 12-10 的 J2/U1
+  （0.4mm、出口被堵、冻结）恰恰需要"留铜环"这个唯一 L0 安全的布局动作。
+  修复：pitch ≤0.65mm 且有堵/有失败证据的冻结器件必须产出 `keepout_ring` 提案（`frozen:true`）。
+  真实工程重跑 propose：J1（0.30mm/4 堵）、U1（0.40mm/7 堵）、J2（0.40mm/28 条布线器实测失败）
+  三个留铜环提案自动产出 —— 12-10 那天系统从没提出过这个。
+
+### 新增：score 的 Top-K 真布线验证（`lib/routecheck.js`）
+
+- `score --python <exe> --route-py route.py --drc-py drc_full.py --topk N`：
+  对几何排名 Top-N 的 L0 合法候选各跑一遍真布线 + 真 DRC。
+- 三指标（violations / openNets / islands=max(3V3,GND)）字典序**前置于**几何 key。
+- 每候选独立工作目录 `layout/routecheck/<id>/`（预测 dump → route → drc，日志留档）。
+- 外部依赖显式给路径，缺任何一个就退回纯几何排名；单候选失败 C060（排在验证过的之后），
+  Top-K 全失败 C061 阻断 —— **不许拿纯几何分当验证结论**。
+- `parseDrc` 格式变化时报 parseError，绝不给假 0；drc_full exit 1 时照取 stdout。
+- `model.toDump`：mm 模型写回 mil dump，供外部布线器消费。
+
+测试：placement 19 → 28 用例（keepout 豁免 ×3、parseDrc ×2、真布线链路 ×2、loadModel 归属自检 ×1），
+全套 **148 领域用例 + 35 装配器用例全绿**（真布线链路用例用 node 假扮 python，不依赖真实环境）。
+
 ## 0.5.0 — 2026-12-11
 
 **布局从一次性产物变成搜索对象。** 直接导火索：12-10 空气质量检测仪 7 轮全量重布，失败网络

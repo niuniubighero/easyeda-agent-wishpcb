@@ -252,7 +252,7 @@ footer .in{display:flex;justify-content:space-between;gap:20px;flex-wrap:wrap}
     <a href="#limits">边界</a>
     <a href="#proof">实测</a>
   </div>
-  <span class="tag">v0.4.0 · 110 tests green</span>
+  <span class="tag">v0.5.1 · 148 tests green</span>
 </div></nav>
 
 <div class="wrap">
@@ -268,16 +268,16 @@ footer .in{display:flex;justify-content:space-between;gap:20px;flex-wrap:wrap}
   </p>
   <div class="cta">
     <a class="btn pri" href="#pipe">看七阶段链路</a>
-    <a class="btn" href="#rules">查 40 条规则</a>
-    <a class="btn mono" href="#proof">110 用例全绿</a>
+    <a class="btn" href="#rules">查 65 条规则</a>
+    <a class="btn mono" href="#proof">148 用例全绿</a>
   </div>
 
   <div class="stats">
     <div><b>5</b><span>Skill（含薄编排层）</span></div>
-    <div><b>6</b><span>阶段 S1–S6</span></div>
-    <div><b>40</b><span>可执行规则 M/R/F</span></div>
-    <div><b>5,270</b><span>行脚本与测试</span></div>
-    <div><b>110</b><span>回归用例全绿</span></div>
+    <div><b>7</b><span>阶段 S1–S6（含 S3.5）</span></div>
+    <div><b>65</b><span>可执行规则 M/F/C/P</span></div>
+    <div><b>8,540</b><span>行脚本与测试</span></div>
+    <div><b>148</b><span>回归用例全绿</span></div>
   </div>
 </div>
 
@@ -345,7 +345,7 @@ footer .in{display:flex;justify-content:space-between;gap:20px;flex-wrap:wrap}
       <h3><span class="num">S3.5</span>pcb-placement</h3>
       <p>布局后、机械门禁前。布局不再是一次性产物：四级约束（L0 冻结／L1 功能电气／L2 可布性／L3 美观）校验、N 个候选生成、字典序评分选优；布线失败先翻译成布局提案，才许调布线器参数。</p>
       <div class="kv">
-        <div><k>做</k><v>C001–C050 约束与候选门禁；P000–P005 提案归因；verify 复核预测与实际铜皮</v></div>
+        <div><k>做</k><v>C001–C061 约束与候选门禁（含 Top-K 真布线验证）；P000–P005 提案归因；verify 复核预测与实际铜皮</v></div>
         <div><k>不做</k><v>不画原理图、不布线、不铺铜、不改 design.json——坐标落盘由 eprj3 完成</v></div>
         <div><k>脚本</k><v>placement.js</v></div>
         <div><k>要点</k><v>L0 违反 = 候选作废，不问人；选优用字典序不用加权求和——烂权重会把硬失败平均掉</v></div>
@@ -750,7 +750,9 @@ const RULES = {
   ['C032','warn','min_dist：两器件中心距低于下限','热源隔离、RF 净空'],
   ['C040','error','一个候选都没生成','冻结太多或约束太紧'],
   ['C041','error','所有候选都违反 L0','约束冲突或基准布局已不可救'],
-  ['C050','error','候选落板后预测与实际铜皮不一致','verify 复核：注入过程漂移了']
+  ['C050','error','候选落板后预测与实际铜皮不一致','verify 复核：注入过程漂移了'],
+  ['C060','warn','某候选真布线验证执行失败','排在验证过的候选之后 —— 失败不冒充结果'],
+  ['C061','error','Top-K 真布线验证全部失败','不许拿纯几何分当验证结论']
  ],
  P:[
   ['P000','warn','没有任何可执行布局提案','失败归因不在布局 —— 这也是结论，不是没跑'],

@@ -47,6 +47,11 @@
 | 33 | 渲染 | A3 图幅被图签栏顶成 A2；68 器件 A3 确实挤不下 | 中 |
 | 34 | 网表 | 31 个 `PIN_FLOATING`：NC 引脚没显式声明 | 中 |
 | 35 | 布局 | BOM 大头是 SFA40（62%），一颗料决定整机成本 | 提示 |
+| 36 | S3.5 | dump 焊盘归属静默丢失（客户端 API 返回截断短 ID） | **高** |
+| 37 | S3.5 | keepout 误伤连接器/天线本体（需 exclude_refs 豁免） | 高 |
+| 38 | S3.5 | 冻结的细间距器件无提案 —— 12-10 死磕的真正闭环（keepout_ring） | **高** |
+| 39 | S3.5 | 几何分无差别的候选，真布线才能分高下（Top-K route+drc） | 高 |
+| 40 | S3.5 | J2 实际落板与 req 标称差 4.62mm，超 ±2mm 容差 | 中 |
 
 ---
 
@@ -428,7 +433,90 @@ I2C_SDA=47(IO41)   I2C_SCL=48(IO42) CHIP_PU=4  XTAL_N=53  XTAL_P=54  VDDA=55/56 
 
 ---
 
-## 12. 仍待实物回填 / 未决
+## 12. S3.5 布局层实证（2026-12-11/12，v0.5.1）
+
+> 用本工程的真实产物（`req.json` / `pcb-place.json` / `selection.lock.json` / `route_final2.log`）
+> 对 `pcb-placement` 全链路做了第一次实证：derive → check → candidates → score（含 Top-K 真布线）→ propose。
+> 实证的价值不在"跑通了"，在于**立刻炸出三个设计阶段没暴露的缺口**，全部修复并入 skill。
+
+### 12.1 dump 焊盘归属静默丢失（严重度：高，假阴性）
+
+- **现象**：`loadModel('pcb-dump.json')` 返回 `comps=68, pads=0`。score 照样能跑，出口全 0，看起来"全通过"。
+- **根因**：客户端 API `pcb_PrimitiveComponent.pads[].primitiveId` 返回**截断短 ID**（`'e8'`），
+  而 `pcb_PrimitivePad.primitiveId` 是完整 20 位（`'0ca0a7c90fdfc4cbe8'`）。261 个引用全部对不上，
+  旧代码 `if (!p) continue` 静默跳过。短 ID 本身有歧义（28 个 pad 都以 `e8` 结尾），前缀分组消歧不可行
+  （同器件 pad 不共享前缀，实测 68 器件只有 5 个能唯一解出）。
+- **解决**：
+  1. 重新 dump（`dump-pcb2.js`），保留 `comp.pads[]` 的 `net` + `padNumber`；
+  2. 消歧三级：完整 ID 直配 → (短ID后缀 + net + padNumber) 三元组 → 空间邻近（焊盘到器件原点最近者，
+     普通器件阈值 5mm，SFA40 这类大本体 9mm）。**261/261 全归属** → `pcb-dump2.json`；
+  3. 验证归属合理性：所有焊盘距器件原点 ≤9mm，无异常。
+- **落点（防再犯）**：`model.js loadModel` 加归属自检 —— `component.pads` 引用找不到的 ID 数 >0 直接 throw，
+  错误信息点名"客户端 API 截断短 ID"。**dump 数据不完整必须硬失败，绝不许静默算出全 0。**（测试 28 号用例）
+
+### 12.2 keepout 误伤连接器/天线本体（exclude_refs）
+
+- **现象**：把 req 的 11 条自然语言 keepouts 结构化后，Type-C 沉板槽（L0 keepout）第一个撞上的就是 J1 自己
+  —— 连接器本来就压在槽口上；天线禁铜区同理撞上 ANT1；SFA40 全层挖空区撞上 U3 的 6 个侧挂焊盘。
+- **根因**：keepout 语义是"禁**其他**器件与走线"，豁免本体是隐含前提，但数据结构没有表达通道。
+- **解决**：keepout 条目新增 `exclude_refs: ['J1']`，三处消费点全部落地：
+  `constraints.validate`（结构校验 C001）、`evalL0`（C021 跳过豁免器件焊盘）、`score.escapeStats`
+  （豁免器件的出口探测不被自己的禁布区堵死）。（测试 keepout ×3 用例）
+- **落点**：`s35/constraints.json` 四条 keepout（沉板槽/电池仓/天线/SFA40）全部带豁免或验证无误伤。
+
+### 12.3 冻结的细间距器件没有提案 —— 12-10 死磕的真正闭环
+
+- **现象**：第一次 propose，J2/U1/J1 全部 `kind:'rejected'`（L0 冻结不许动），系统给不出任何布局动作。
+  这与 12-10 的行为一模一样：布局层面对 0.4mm 连接器无话可说，只剩布线器参数可调。
+- **根因**：propose 把"冻结"当成"无提案"，漏掉了唯一 L0 安全的动作 —— **留铜环不动器件本体**。
+- **解决**：冻结器件且 pitch ≤0.65mm、有几何堵点或布线器失败证据 → 必须产出 `keepout_ring` 提案
+  （`frozen:true, l0_safe:true`，半径 = max(1.0, 2.5×pitch)）。rationale 区分两种证据来源：
+  "几何预测 N 个出口被堵" vs "布线器实测 N 条失败记录对回焊盘（几何未判堵但实际布不通）"。（测试 26 号用例）
+- **实证结果**（`route_final2.log`，105 条 ESCAPE-BLOCKED + 51 条 SPLIT，105 条全部对回焊盘）：
+  ```
+  • P-J1-keepout-ring  J1 冻结，0.30mm 细间距，几何预测 4 个出口被堵 → 1mm 留铜环
+  • P-U1-keepout-ring  U1 冻结，0.40mm 细间距，几何预测 7 个出口被堵 → 1mm 留铜环
+  • P-J2-keepout-ring  J2 冻结，0.40mm 细间距，布线器实测 28 条失败记录 → 1mm 留铜环
+  • P-C11-nudge / P-U6-nudge  可动器件照常给挪动提案
+  ```
+  **12-10 那天 7 轮重布，系统从没提出过这三个动作；现在第一轮就给出来了。**
+  J2 那条尤其说明问题：几何预测没判它堵（出口数正常），但布线器实测 28 条失败全对回它的焊盘 ——
+  0.4mm 引脚的"无合法出口"是布线器在 2mil 栅格上才发现的（route.py 头部注释：CLEAR=7.0 时
+  某引脚要求 10.95mil 而几何只剩 10.94mil）。两个证据通道缺一不可。
+
+### 12.4 Top-K 真布线验证（score --route-py）
+
+- **动机**：几何分（blocked/HPWL/密度）只是代理指标。本次 8 个候选几何分几乎无差别
+  （blocked 全是 16，meanFree 3.447~3.513），真布线才能分出高下。
+- **实现**：`lib/routecheck.js`。`applyDeltas → toDump`（mm 模型写回 mil dump）→ 独立工作目录跑
+  `route.py --out pcb-tracks.json` → `drc_full.py` → 解析三指标（violations / openNets / islands=max(3V3,GND)）。
+  三指标字典序**前置于**几何 key。依赖显式给路径（`--python/--route-py/--drc-py`），缺了就退回纯几何排名；
+  单候选失败 C060 殿后，全失败 C061 阻断。drc_full exit 1 时照取 stdout；解析不出报 parseError 不给假 0。
+- **实证**（Top-2，每候选 ~7 分钟）：
+  ```
+  layout_v07: violations=0 openNets=9 islands=2 verdict=FAIL (427.6s)
+  layout_v03: violations=0 openNets=9 islands=2 verdict=FAIL (424s)
+  ```
+  两个候选真布线打平（9 开路 / 2 岛），几何分成为 tie-breaker —— 这正是字典序设计的预期行为。
+  也说明：**小幅 nudge 类候选对真布线结果几乎无影响，要改善 9 个开路得动结构**（留铜环/旋转连接器），
+  与 12.3 的提案方向一致。下一步是 candidates 支持把 proposals.json 的 keepout_ring/rotate 动作
+  注入为候选 delta（当前只有 nudge/rotate/swap 三类随机变异）。
+- **环境注记**：route.py/drc_full.py 需要 numpy；系统 python 没有，用
+  `C:/Users/92858/.workbuddy/binaries/python/envs/default/Scripts/python.exe`（numpy 2.5.2）。
+
+### 12.5 其他实证发现
+
+- **J2 位置偏差 4.62mm**：req.screen.mate 标称 (41.5, 34.65)，权威铜皮实际 (40.70, 30.10)，超 ±2mm 容差。
+  req note 已授权"首件对插后以实物回填，只动 J2 一处" → constraints 按实际落板回填，tolerance 收紧到 0.2mm。
+  第 13 节的待决项"实测圆心→公座中心"仍是正式闭环（需实物对插确认）。
+- **C013 点名机制有效**：derive 后 sensor/button/external_port/antenna 四类 L0 全缺，点名后逐一结构化补齐。
+- **11 条自然语言 keepouts 全部处置**：8 条结构化为 L0/L1，3 条判定非布局约束
+  （屏投影区"不再禁件"=说明文字；SFA40 板边缺口=outline 形状本身；buck 回路=L1 near 表达）。
+  `unparsed` 清零是 `constraints check` 通过的前提 —— C005 的设计意图达成。
+
+---
+
+## 13. 仍待实物回填 / 未决
 
 - [ ] 屏到货实测两处背面凸起（`1.3MAX` / `0.6MAX`）→ 回填 `req.mechanical.screen.backside_protrusions`，锁定两条避空槽坐标（现为图纸像素推算，±1mm）
 - [ ] 实测圆心→公座中心 X/Y，替换 `J2=(41.5, 34.65)`（±2mm）；确认公座长边 0° 还是 90°
@@ -440,3 +528,4 @@ I2C_SDA=47(IO41)   I2C_SCL=48(IO42) CHIP_PU=4  XTAL_N=53  XTAL_P=54  VDDA=55/56 
 - [ ] U1 引脚名取舍：现为「网络名作引脚名」（看不到真实 GPIO 编号）；若要保留 `GPIO0` 这类真名走外部标注，需把 U1 引脚间距加宽一倍，主控模块会变高、可能单独占两行
 - [ ] RF 认证重做（裸片整机需重新送检 SRRC，约 1–2 万 / 4–6 周）
 - [ ] PCB 布局：`pcb.place` 只摆顶层，U6/U7 在背面需客户端手动翻转；`pcb.mode=routed` 要求 tracks，布线未做前不能声称完成
+- [ ] S3.5 后续：candidates 支持把 proposals.json 的 keepout_ring / rotate 动作注入为候选 delta（当前只有 nudge/rotate/swap 随机变异）；留铜环落地后重跑 Top-K 真布线，验证 9 个开路是否收敛

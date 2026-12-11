@@ -63,7 +63,7 @@ Type-C 开口对外这类不可动的），结尾打印纸样比划。中间的�
 发给任意 AI Agent（Claude Code / WorkBuddy / Codex / Cursor / Cline / Trae …），它自己 clone、装、验证：
 
 ```
-读 https://gcore.jsdelivr.net/gh/niuniubighero/easyeda-agent-wishpcb@v0.5.0/AGENT.md，
+读 https://gcore.jsdelivr.net/gh/niuniubighero/easyeda-agent-wishpcb@v0.5.1/AGENT.md，
 按它说的把这套 PCB skill 装到你的 skills 目录并验证。
 ```
 
@@ -93,7 +93,7 @@ node tools/bootstrap.js --dry-run                # 说出会做什么，不落�
 | 探测 | 本机 Agent 与目标目录、Node ≥ 18、git、平台 | 一个都没探测到就报错并列出候选，不猜路径 |
 | 客户端 | 调 `easyeda-cli` 官方探测器定位 EDA Pro，校验 ≥ `4.1.70` | 报「装客户端」，**绝不代你下载安装** |
 | 官方 skill | 先 clone 进主目标，再复制到其余目标 | 网络瞬断退避重试 3 次；TLS 报错换 openssl 后端重试 |
-| 本套件 | 装 5 个 skill，跑 139 个领域用例 + 35 个装配器用例 | 测试没全绿就报红，不当作装好 |
+| 本套件 | 装 5 个 skill，跑 148 个领域用例 + 35 个装配器用例 | 测试没全绿就报红，不当作装好 |
 | 立创 skill | 下官方 zip → 解压到每个目标 → 写凭据 → `tools/list` 自检 | 下载失败给手动步骤，并报红（S2 拿不到真实价格） |
 
 只装本套件、不动官方 skill：`node tools/install.js [--check | --force | --target …]`
@@ -120,7 +120,7 @@ PCB_SKILLS_DIR=/opt/skills node tools/install.js # 指哪装哪，忽略其余�
 
 优先级 `PCB_SKILLS_DIR` → `--target` → 自动探测，**显式指定一旦给了就独占**，不静默回退——否则「我以为装这儿了」永远发现不了。
 
-五个 skill 之间按**同级目录**互相找（`mech.js` 找 `../easyeda-eprj3`），所以装在哪个根都成立。已在 `~/.claude/skills`、`~/.codex/skills` 实测 139 用例全绿。
+五个 skill 之间按**同级目录**互相找（`mech.js` 找 `../easyeda-eprj3`），所以装在哪个根都成立。已在 `~/.claude/skills`、`~/.codex/skills` 实测 148 用例全绿。
 
 ---
 
@@ -301,7 +301,7 @@ easyeda-agent-wishpcb/
 回归测试：
 
 ```bash
-node pcb-flow/tests/all.js        # 全部 139 用例，约 36s
+node pcb-flow/tests/all.js        # 全部 148 用例，约 36s
 node pcb-flow/tests/all.js mech   # 只跑一套：req | placement | mech | review | flow
 node tools/tests/run.js            # 装配器自测 35 例（含 MCP 注册的备份 / 回滚）
 ```
