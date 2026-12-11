@@ -20,7 +20,7 @@ const fs = require('fs');
 const path = require('path');
 const T = require('./targets');
 
-const SKILLS = ['pcb-requirements', 'pcb-layout-rules', 'pcb-design-review', 'pcb-flow'];
+const SKILLS = ['pcb-requirements', 'pcb-layout-rules', 'pcb-placement', 'pcb-design-review', 'pcb-flow'];
 const DEP_SKILL = 'easyeda-eprj3';
 
 const args = process.argv.slice(2);

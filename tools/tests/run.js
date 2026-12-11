@@ -144,12 +144,12 @@ s.test('parseArgs：--target a,b 与 --target=a 等价，--scope 非法直接报
 });
 
 // ---------------------------------------------------------------- 安装
-s.test('install：装进指定目标，四个 skill 齐全', () => {
+s.test('install：装进指定目标，五个 skill 齐全', () => {
   const home = fakeHome(['.claude']);
   try {
     const r = node(INSTALL, ['--target', 'claude'], { HOME: home, USERPROFILE: home, PCB_SKILLS_DIR: '' });
     H.eq(r.code, 0, `应退出 0，实际：${r.out.slice(-400)}`);
-    for (const name of ['pcb-requirements', 'pcb-layout-rules', 'pcb-design-review', 'pcb-flow']) {
+    for (const name of ['pcb-requirements', 'pcb-layout-rules', 'pcb-placement', 'pcb-design-review', 'pcb-flow']) {
       H.ok(has(path.join(home, '.claude', 'skills', name, 'SKILL.md')), `${name} 应装到 ~/.claude/skills`);
     }
     H.eq(has(path.join(home, '.workbuddy')), false, '没指定 workbuddy 就不该写它的目录');

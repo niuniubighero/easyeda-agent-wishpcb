@@ -92,7 +92,7 @@ const OFFICIAL = [
   },
 ];
 
-const OUR_SKILLS = ['pcb-requirements', 'pcb-layout-rules', 'pcb-design-review', 'pcb-flow'];
+const OUR_SKILLS = ['pcb-requirements', 'pcb-layout-rules', 'pcb-placement', 'pcb-design-review', 'pcb-flow'];
 
 function log(s) { console.log(s); }
 function warn(s) { console.log('  ! ' + s); }
@@ -644,7 +644,7 @@ if (NO_TESTS) {
 } else {
   log('\n8. 回归测试');
 
-  // 8a 四个 skill 的领域用例
+  // 8a 五个 skill 的领域用例
   const testFile = path.join(primaryRoot, 'pcb-flow', 'tests', 'all.js');
   if (!exists(testFile)) {
     bad('找不到测试入口：' + testFile);
