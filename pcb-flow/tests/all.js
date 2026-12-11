@@ -18,6 +18,7 @@ const SUITES = {
   req: { name: 'pcb-requirements', file: '../../pcb-requirements/tests/run.js' },
   mech: { name: 'pcb-layout-rules', file: '../../pcb-layout-rules/tests/run.js' },
   review: { name: 'pcb-design-review', file: '../../pcb-design-review/tests/run.js' },
+  placement: { name: 'pcb-placement', file: '../../pcb-placement/tests/run.js' },
   flow: { name: 'pcb-flow', file: './run.js' },
 };
 

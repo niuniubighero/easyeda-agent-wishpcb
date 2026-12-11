@@ -36,6 +36,7 @@ function status(project, opts = {}) {
   const args = ['status', '--project', project, '--json'];
   if (opts.deliver) args.push('--deliver', opts.deliver);
   if (opts.strict) args.push('--strict');
+  if (opts.placement) args.push('--placement');
   return H.run(FLOW, args, { env: opts.env });
 }
 
@@ -334,6 +335,113 @@ s.test('联调：真实 req.js/select.js/mech.js 链路能跑通（防参数传�
     H.ok(r.json.gates.mech, '真实 mech.js 应被调用');
     H.noCode(r.json.findings, 'F013', '默认安装齐全，不该报脚本不可用');
   } finally { H.rmrf(d); }
+});
+
+// ---------------------------------------------------------------- 布局候选层（S3.5）
+const PF = require('../../pcb-placement/tests/lib/fixtures');
+
+/** 一个上游全通过 + 布局层产物齐备的工程。 */
+function placementProj(over = {}) {
+  const files = {
+    'req.json': F.goodReq(),
+    'selection.lock.json': F.goodLock(),
+    'design.json': '{}',
+    'pcb/x.epcb2': F.epcb2({ outline: F.board(45, 30) }),
+    'constraints.json': PF.constraints(),
+    'pcb-dump.json': PF.scene(),
+    'layout/layout_v01/meta.json': { schema: 'pcb-placement/candidate/1', id: 'layout_v01', seed: 1, deltas: [] },
+    'layout/score.json': { schema: 'pcb-placement/score/1', ok: true, ranking: [{ rank: 1, id: 'layout_v01' }] },
+    ...over,
+  };
+  return proj(files);
+}
+
+s.test('无 constraints.json 且未加 --placement → 只给 F017 warn，不阻断老工程', () => {
+  const d = proj({
+    'req.json': F.goodReq(),
+    'selection.lock.json': F.goodLock(),
+    'design.json': '{}',
+    'pcb/x.epcb2': F.epcb2({ outline: F.board(45, 30) }),
+  });
+  const fake = H.mkTmp('fakes');
+  try {
+    F.fakeScripts(fake);
+    const r = status(d, { env: upstream(fake) });
+    H.code(r, 0, '未启用布局层不该阻断');
+    H.hasCode(r.json.findings, 'F017', '应提示布局层未启用', 'warn');
+    H.eq(r.json.placement.on, false, 'placement.on 必须为 false');
+  } finally { H.rmrf(d); H.rmrf(fake); }
+});
+
+s.test('--placement 但缺 constraints.json → F017 阻断，停在 S1', () => {
+  const d = proj({
+    'req.json': F.goodReq(),
+    'selection.lock.json': F.goodLock(),
+    'design.json': '{}',
+    'pcb/x.epcb2': F.epcb2({ outline: F.board(45, 30) }),
+  });
+  const fake = H.mkTmp('fakes');
+  try {
+    F.fakeScripts(fake);
+    const r = status(d, { env: upstream(fake), placement: true });
+    H.code(r, 1, '强制启用后缺约束必须非零退出');
+    H.hasCode(r.json.findings, 'F017', '应报 F017', 'error');
+    H.eq(r.json.stage, 'S1', '应停在 S1');
+    H.ok(!r.json.gates.mech, '布局层没过，机械门禁不该跑');
+  } finally { H.rmrf(d); H.rmrf(fake); }
+});
+
+s.test('有 constraints 但缺 dump/score → F018 阻断，停在 S3.5，机械门禁不放行', () => {
+  const d = placementProj();
+  H.rmrf(path.join(d, 'layout'));
+  const fake = H.mkTmp('fakes');
+  try {
+    F.fakeScripts(fake);
+    const r = status(d, { env: upstream(fake) });
+    H.code(r, 1, '缺布局评分产物必须非零退出');
+    H.hasCode(r.json.findings, 'F018', '应报 F018', 'error');
+    H.eq(r.json.stage, 'S3.5', '应停在 S3.5');
+    H.ok(!r.json.gates.mech, '布局层未过，机械门禁不该跑');
+  } finally { H.rmrf(d); H.rmrf(fake); }
+});
+
+s.test('布局层产物齐备 → 真实 placement.js 门禁通过，流程推进', () => {
+  const d = placementProj();
+  const fake = H.mkTmp('fakes');
+  try {
+    F.fakeScripts(fake);
+    const r = status(d, { env: upstream(fake) });
+    H.ok(r.json.gates.constraints, 'constraints check 应被调用');
+    H.eq(r.json.gates.constraints.exit, 0, '约束应通过');
+    H.ok(r.json.gates.score, 'score 应被调用');
+    H.eq(r.json.gates.score.exit, 0, `布局评分应通过，实际 exit ${r.json.gates.score.exit}`);
+    H.eq(r.json.placement.ok, true, 'placement.ok 必须为 true');
+    H.noCode(r.json.findings, 'F017', '不该报约束问题');
+    H.noCode(r.json.findings, 'F018', '不该报布局评分问题');
+    H.ok(r.json.gates.mech, '布局层通过后机械门禁应运行');
+  } finally { H.rmrf(d); H.rmrf(fake); }
+});
+
+s.test('constraints 比 score 新 → F020', () => {
+  const d = placementProj();
+  const fake = H.mkTmp('fakes');
+  try {
+    F.fakeScripts(fake);
+    H.touch(path.join(d, 'layout/score.json'), '2026-12-10T10:00:00');
+    H.touch(path.join(d, 'constraints.json'), '2026-12-11T10:00:00');
+    const r = status(d, { env: upstream(fake) });
+    H.hasCode(r.json.findings, 'F020', '应报 F020', 'error');
+  } finally { H.rmrf(d); H.rmrf(fake); }
+});
+
+s.test('有布线失败记录但没有 proposals.json → F019 warn', () => {
+  const d = placementProj({ 'route-fails.txt': 'ESCAPE-BLOCKED net=SIG pad=1 at (800.0, 600.0) L1' });
+  const fake = H.mkTmp('fakes');
+  try {
+    F.fakeScripts(fake);
+    const r = status(d, { env: upstream(fake) });
+    H.hasCode(r.json.findings, 'F019', '应报 F019', 'warn');
+  } finally { H.rmrf(d); H.rmrf(fake); }
 });
 
 module.exports = s;

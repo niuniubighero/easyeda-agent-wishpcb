@@ -7,15 +7,21 @@
 
 | 项 | 内容 |
 |---|---|
-| 产出者 | `pcb-requirements` 的 `req.js template` + 用户填写 |
-| 消费者 | S2 选型（`select.js init --req`）、`easyeda-eprj3` 的 `intake.js resolve` |
-| 交接物 | `req.json` |
-| 出口判据 | `req.js check --req req.json` exit 0 |
+| 产出者 | `pcb-requirements` 的 `req.js template` + 用户填写；启用布局层时 `pcb-placement` 的 `constraints derive` + 用户确认 |
+| 消费者 | S2 选型（`select.js init --req`）、S3.5 布局候选（`constraints.json`）、`easyeda-eprj3` 的 `intake.js resolve` |
+| 交接物 | `req.json`；启用布局层时另有 `constraints.json`（L0 冻结约束，`confirmed_by` 非空） |
+| 出口判据 | `req.js check --req req.json` exit 0；启用布局层时 `placement.js constraints check` exit 0 |
 
 **缺了会怎样：** 非电气需求（怎么用、装不装壳、谁焊、回流几面、板框上限、每个接口的插拔方向与外伸）
 从未被采集。12-04 返工 8 轮的根因。选型没有约束，布局没有基准。
 
-**本层不判：** 必填到底缺哪几项 —— 那是 `req.js` 的 `missing` 清单，本层只读 exit code。
+`constraints.json` 缺了会怎样：屏接口必须在正面、气体传感器必须在背面、按键在板边、Type-C 开口对外
+这类约束只活在需求自然语言里，布局阶段判不了 —— 候选生成器不知道该冻谁、该让谁动。
+12-10 空气质量检测仪的布局死磕，一半根因在这。
+
+**人工确认点：** 需求摘要 + L0 冻结约束清单必须由用户回"可以"。**这是全流程唯一的前置人工参与。**
+
+**本层不判：** 必填到底缺哪几项 —— 那是 `req.js` 的 `missing` 清单；约束合不合理 —— 那是 `constraints.js` 的 C 系列。本层只读 exit code。
 
 ## S2 选型冻结
 
@@ -31,12 +37,15 @@
 
 **本层额外查的时序：** `req.json` 是否比锁新（F005）。冻结之后又改需求 = 锁里的尺寸可能已失效。
 
+**人工确认点：** 无。库存/价格/尺寸来源由 `select.js` 门禁自动判，异常才上报。关键件尺寸必须来自
+图纸/STEP，缺了 `select.js` 直接报阻断 —— 不是"问用户"，是脚本判不了就卡住。
+
 ## S3 原理图与布局
 
 | 项 | 内容 |
 |---|---|
 | 产出者 | `easyeda-eprj3` |
-| 消费者 | S4 机械门禁（读 `pcb/*.epcb2`）、S5 评审（读 `design.json`） |
+| 消费者 | S3.5 布局候选（读 `pcb-dump.json`）、S4 机械门禁（读 `pcb/*.epcb2`）、S5 评审（读 `design.json`） |
 | 交接物 | `design.json` + `pcb/*.epcb2` |
 | 出口判据 | 两个文件都存在 |
 
@@ -44,6 +53,30 @@
 本层越界判了就会和它给出两套结论。
 
 **本层额外查的时序：** `design.json` 是否比 PCB 新（F008）、选型锁是否比 PCB 新（F009）。
+
+## S3.5 布局候选与评分
+
+| 项 | 内容 |
+|---|---|
+| 产出者 | `pcb-placement` 的 `placement.js candidates` / `score` / `propose` / `verify` |
+| 消费者 | S4 机械门禁（只在 S3.5 通过后跑）、布线器（消费选优后的布局）、下一轮 `propose`（消费布线失败） |
+| 交接物 | `constraints.json`（输入）+ `pcb-dump.json` + `layout/score.json` + `layout/layout_vNN/`；布线后另有 `proposals.json` |
+| 出口判据 | `placement.js score` exit 0 **且** ranking 非空（至少一个 L0 全过的候选） |
+
+**为什么这一层存在：** 12-10 空气质量检测仪跑了 7 轮全量重布，失败网络 13/8/11/8/10/9/13 震荡，
+CLEAR / VIA_COST / 排序方向全调过，**布局一次没动**。最后靠转角惩罚、逃逸走廊、平面过孔保留区
+三个结构性修复降到 2，定稿仍接受 7 网络人工补线。那 7 个网络全是 0.4mm 连接器引脚：唯一合法出口是
+长轴尖端，贴脸铜 5.2mil，布线要 9.2mil —— 差 0.1mm。连接器转 90°、平移 0.3mm、或布局期留禁布环，
+这 7 个失败根本不存在。
+
+可布性主要由布局决定，布线器只能在剩余空间里协商。**搜索预算必须投在布局空间，不是布线器参数空间。**
+
+**闭环规则：** 有 `fails*.txt/log` 而没有 `proposals.json` → F019。布线失败必须先经 `propose`
+翻译成布局提案（旋转/内移/禁布环/改层），才允许调布线器参数。`propose` 也可能结论是
+"归因不在布局"（P000/P002/P003）—— 那也是结论，不是没跑。
+
+**人工确认点：** 无。L0 违反的候选由 `placement.js` 直接作废并报告，不许为过门禁放宽 L0。
+选优用字典序（L0 → L2 → L3），不用加权求和 —— 烂权重会把硬失败平均掉。
 
 ## S4 机械门禁
 
@@ -54,11 +87,13 @@
 | 交接物 | findings（0 条 error） |
 | 出口判据 | `mech.js check --pcb <pcb> --lock <lock>` exit 0 |
 
-**入口条件：** PCB 几何存在 **且** 选型锁已冻结。不满足时本层**不跑**机械门禁 ——
-没有尺寸基准的机械检查是空转，跑出来的"通过"比不跑更危险。
+**入口条件：** PCB 几何存在 **且** 选型锁已冻结 **且** 布局候选层通过（启用时）。不满足时本层**不跑**机械门禁 ——
+没有尺寸基准、或坐标从未经过 L0 检验与评分选优的机械检查是空转，跑出来的"通过"比不跑更危险。
 
-**修法分两类：** 改布局回 `easyeda-eprj3`；改约束（板框上限/限高/回流面）回 `pcb-requirements`
-并经用户确认。**不许为了过门禁放宽约束。**
+**修法：** 改布局回 `pcb-placement` 重新生成候选并评分（不是手工拖坐标）。**不许为了过门禁放宽约束** ——
+L0 违反就是候选作废；确实要改产品定义（板框上限/限高/回流面）才回 S1 重走人确认。
+
+**人工确认点：** 无。
 
 ## S5 交付评审
 
@@ -113,6 +148,7 @@
 |---|---|---|
 | 需求必填字段 | `req.js` | 读 exit code |
 | 选型阻断项（尺寸/板厚/回流面/限高） | `select.js` | 读 exit code + `frozen` |
+| L0 冻结约束、布局候选、评分、提案 C 系列 | `placement.js` | 读 exit code + code 列表 |
 | 机械干涉 M001–M012 | `mech.js` | 读 exit code + code 列表 |
 | 跨交付物一致性 R001–R016 | `review.js` | 读 exit code + code 列表 |
 | 电气 DRC / 布线 / 铺铜 | `easyeda-eprj3` / 客户端 | 只看产物存在性 |

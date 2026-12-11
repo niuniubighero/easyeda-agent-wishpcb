@@ -29,9 +29,9 @@ const STAGES = [
     name: '需求采集',
     owner: 'pcb-requirements',
     entry: '无（项目起点）',
-    exit: 'req.json 存在且 req.js check exit 0',
-    handoff: ['req.json'],
-    confirm: '需求摘要必须由用户回"可以"才能进 S2。不许 Agent 自己确认',
+    exit: 'req.json 存在且 req.js check exit 0；启用布局层时 constraints.json 通过 check',
+    handoff: ['req.json', 'constraints.json（L0 冻结约束，人确认）'],
+    confirm: '需求摘要 + L0 冻结约束清单必须由用户回"可以"才能进 S2。不许 Agent 自己确认 —— 人只在这里参与',
   },
   {
     id: 'S2',
@@ -40,7 +40,7 @@ const STAGES = [
     entry: 'S1 通过',
     exit: 'selection.lock.json 存在、select.js check exit 0 且 frozen=true',
     handoff: ['selection.lock.json'],
-    confirm: '选型由用户拍板；关键件尺寸必须来自图纸/STEP，不许猜',
+    confirm: '无人工确认点。库存/价格/尺寸来源由 select.js 门禁自动判；关键件尺寸必须来自图纸/STEP，缺了直接报阻断',
   },
   {
     id: 'S3',
@@ -52,13 +52,22 @@ const STAGES = [
     confirm: '本层不判电气与几何质量，交给 easyeda-eprj3 自己的门禁',
   },
   {
+    id: 'S3.5',
+    name: '布局候选与评分',
+    owner: 'pcb-placement',
+    entry: 'S3 产物齐 + constraints.json 通过',
+    exit: 'placement.js score exit 0 且 ranking 非空（至少一个 L0 全过的候选）',
+    handoff: ['constraints.json', 'pcb-dump.json', 'layout/score.json'],
+    confirm: '无人工确认点。L0 违反的候选由 placement.js 直接作废并报告，不许为过门禁放宽 L0',
+  },
+  {
     id: 'S4',
     name: '机械门禁',
     owner: 'pcb-layout-rules',
-    entry: 'S3 产物齐 + 锁已冻结',
+    entry: 'S3.5 通过（布局候选已评分）+ 锁已冻结',
     exit: 'mech.js check exit 0（阻断项清零）',
     handoff: ['mech findings = 0 error'],
-    confirm: '放宽约束（板框上限/限高/回流面）必须回 S1/S2 并经用户确认，不许为过门禁改约束',
+    confirm: '无人工确认点。放宽 L0 约束不再问人 —— 违反就判候选作废并报告；确实要改产品定义才回 S1',
   },
   {
     id: 'S5',
@@ -98,6 +107,10 @@ const RULES = {
   F014: { level: 'warn', stage: 'S5', text: '缺评审报告 / 评审包 / 1:1 纸样（人工项，本层只能看文件在不在）' },
   F015: { level: 'warn', stage: 'S6', text: '未指定交付包目录（--deliver），交付包完整性未检查' },
   F016: { level: 'warn', stage: '-', text: '同名交接物有多份 —— 本层取最浅一份，版本一致性由 pcb-design-review 的 R001 判定' },
+  F017: { level: 'error', stage: 'S1', text: '缺 constraints.json 或 constraints check 未通过（L0 冻结约束未定义/未人确认）' },
+  F018: { level: 'error', stage: 'S3.5', text: '缺布局候选评分产物（pcb-dump.json / layout/score.json）或 score 未通过' },
+  F019: { level: 'warn', stage: 'S3.5', text: '有布线失败记录但没有 proposals.json —— 布线反馈没有回流到布局' },
+  F020: { level: 'error', stage: 'S3.5', text: 'constraints.json 比 layout/score.json 新 —— 约束改了没重算候选' },
 };
 
 const EXPLAIN = {
@@ -117,6 +130,10 @@ const EXPLAIN = {
   F014: '评审报告、评审包、1:1 纸样是 S5/S6 的产物。文件存在不等于做过 —— 纸样必须真打印贴实物比划，这项只能人工签字。',
   F015: '没给 --deliver 就不检查交付包。12-04 的错图就是活在交付包里的。',
   F016: '同一份交接物有多个副本时，本层按最浅路径取一份。内容是否一致由 pcb-design-review 的 R001 判，本层不重复这条规则。',
+  F017: '没有 constraints.json 就没有"哪些器件不能动"的定义 —— 屏接口必须在正面、气体传感器必须在背面、按键在板边、Type-C 开口对外这类约束如果只是需求里的自然语言，布局阶段根本判不了。跑 pcb-placement 的 constraints derive 生成草案，逐条结构化，再由人确认（confirmed_by）。启用方式：加 --placement，或工程里已经存在 constraints.json。',
+  F018: '布局只有一份坐标集时，没有候选也没有择优，布线失败就只能死磕布线器参数。12-10 那块板七轮全量重布、布局零次调整就是这么来的。需要 pcb-dump.json（客户端读出的权威铜皮）与 layout/score.json（候选评分排名）。',
+  F019: '布线失败后必须先跑 pcb-placement 的 propose，把失败翻译成布局修改提案，再考虑调布线器参数。没有 proposals.json 说明这一步被跳过了 —— 但也要注意 propose 可能给出"失败归因不在布局"（P000/P002/P003），那也是结论。',
+  F020: '约束比候选新 = 改过 L0 却没重新生成与评分候选。回 pcb-placement 重跑 candidates + score。',
 };
 
 // ---------------------------------------------------------------- 工具
@@ -261,6 +278,8 @@ function status(opts) {
     select: scriptPath('PCB_REQUIREMENTS_SCRIPTS', 'pcb-requirements', 'select.js'),
     mech: scriptPath('PCB_LAYOUT_RULES_SCRIPTS', 'pcb-layout-rules', 'mech.js'),
     review: scriptPath('PCB_DESIGN_REVIEW_SCRIPTS', 'pcb-design-review', 'review.js'),
+    // 布局候选层。可用性只在启用时检查，避免给老工程添噪音。
+    placement: scriptPath('PCB_PLACEMENT_SCRIPTS', 'pcb-placement', 'placement.js'),
   };
 
   // ---- 产物探测
@@ -274,6 +293,11 @@ function status(opts) {
     report: pickBest(scan(root, /^(review|评审).*\.md$/i), pickOpts),
     pkg: pickBest(scan(root, /^pkg\.json$/i), pickOpts),
     paper: pickBest(scan(root, /纸样|paper|1to1.*\.(svg|pdf|png)$/i), pickOpts),
+    constraints: pickBest(scan(root, /^constraints\.json$/i), pickOpts),
+    dump: pickBest(scan(root, /^pcb-dump.*\.json$/i), pickOpts),
+    score: pickBest(scan(root, /^score\.json$/i), pickOpts),
+    proposals: pickBest(scan(root, /^proposals\.json$/i), pickOpts),
+    fails: pickBest(scan(root, /^(route-)?fails.*\.(txt|log)$/i), pickOpts),
   };
   const dupes = {};
   for (const [k, re] of Object.entries({
@@ -306,7 +330,29 @@ function status(opts) {
     !!(gates.req && gates.req.available && gates.req.code === 0) &&
     !!(gates.select && gates.select.available && gates.select.code === 0) &&
     frozen;
-  if (pcb && art.lock && upstreamOk) {
+
+  // ---- 布局候选层（S3.5）
+  // 启用判据：显式 --placement，或工程里已经有 constraints.json / score.json。
+  // 没启用时只给一条 warn，不给老工程添阻断 —— 但一旦启用就必须是阻断。
+  const placementOn = !!opts.placement || !!art.constraints || !!art.score;
+  let constraintsOk = false;
+  let scoreOk = false;
+  if (placementOn) {
+    if (art.constraints && scripts.placement) {
+      gates.constraints = runGate(scripts.placement, ['constraints', 'check', '--constraints', art.constraints, '--json']);
+      constraintsOk = !!(gates.constraints.available && gates.constraints.code === 0);
+    }
+    if (art.score && art.dump && art.constraints && scripts.placement) {
+      gates.score = runGate(scripts.placement, [
+        'score', '--dir', path.dirname(art.score), '--dump', art.dump,
+        '--constraints', art.constraints, '--no-write', '--json',
+      ]);
+      scoreOk = !!(gates.score.available && gates.score.code === 0);
+    }
+  }
+  const placementOk = !placementOn || (constraintsOk && scoreOk);
+
+  if (pcb && art.lock && upstreamOk && placementOk) {
     gates.mech = runGate(scripts.mech, ['check', '--pcb', pcb, '--lock', art.lock, '--json']);
   }
   const mechOk = !!(gates.mech && gates.mech.available && gates.mech.code === 0);
@@ -316,8 +362,9 @@ function status(opts) {
     gates.review = runGate(scripts.review, args);
   }
 
-  // ---- 脚本可用性
+  // ---- 脚本可用性（布局层只在启用时才查，避免给老工程添噪音）
   for (const [k, s] of Object.entries(scripts)) {
+    if (k === 'placement') continue;
     if (!s) add('F013', `上游脚本 ${k}.js 不可用，相关阶段无法判定（按未通过处理）`, { script: k });
   }
 
@@ -350,6 +397,30 @@ function status(opts) {
     });
   }
 
+  // ---- S1 约束（布局层的地基）
+  if (!placementOn) {
+    add('F017', '布局候选层未启用：工程里没有 constraints.json，也没加 --placement', {
+      level: 'warn',
+      fix: '新工程应该启用：node placement.js constraints derive --req req.json --out constraints.json，逐条结构化并由人确认',
+    });
+  } else if (!art.constraints) {
+    add('F017', '启用布局层但工程里没有 constraints.json —— 哪些器件不能动没有定义', {
+      fix: 'node placement.js constraints derive --req req.json --out constraints.json',
+    });
+  } else if (!scripts.placement) {
+    add('F013', 'pcb-placement 的 placement.js 不可用，约束无法判定（按未通过处理）', { script: 'placement' });
+  } else if (!gates.constraints || !gates.constraints.available) {
+    add('F013', 'placement.js constraints check 运行失败（按未通过处理）', { script: 'placement', stderr: gates.constraints ? gates.constraints.stderr : null });
+  } else if (!constraintsOk) {
+    const fs_ = gates.constraints.json && Array.isArray(gates.constraints.json.findings) ? gates.constraints.json.findings : [];
+    const errs = fs_.filter((f) => f.level === 'error');
+    const codes = [...new Set(errs.map((f) => f.code))];
+    add('F017', `约束校验 ${errs.length} 条阻断未清零${codes.length ? `：${codes.join(',')}` : ''}`, {
+      codes,
+      fix: 'C003 = L0 没有人确认；C005 = 还有自然语言约束没结构化。逐条修，不许为过门禁放宽 L0',
+    });
+  }
+
   // ---- S3
   if (!art.design) add('F006', '工程里没有 design.json', { fix: '回 easyeda-eprj3 产出 design.json' });
   if (!pcb) add('F007', '找不到 pcb/*.epcb2 —— 没有任何几何证据', { fix: '回 easyeda-eprj3 产出 PCB 文档；.eprj3 只是清单' });
@@ -364,6 +435,39 @@ function status(opts) {
       lock: rel(art.lock), pcb: rel(pcb),
       fix: '时序上不能证明布局用了最新尺寸。权威判定是 mech.js 的 M010；重跑 mech.js check 确认',
     });
+  }
+
+  // ---- S3.5 布局候选与评分
+  if (placementOn) {
+    const miss = [];
+    if (!art.dump) miss.push('pcb-dump.json（客户端读出的权威铜皮）');
+    if (!art.score) miss.push('layout/score.json（候选评分排名）');
+    if (miss.length) {
+      add('F018', `缺：${miss.join('、')}`, {
+        fix: 'node placement.js candidates --place pcb-place.json --dump pcb-dump.json --constraints constraints.json --n 8 --out layout && node placement.js score --dir layout --dump pcb-dump.json --constraints constraints.json',
+      });
+    } else if (!gates.score || !gates.score.available) {
+      add('F013', 'placement.js score 运行失败，布局候选无法判定（按未通过处理）', {
+        script: 'placement', stderr: gates.score ? gates.score.stderr : null,
+      });
+    } else if (!scoreOk) {
+      const fs_ = gates.score.json && Array.isArray(gates.score.json.findings) ? gates.score.json.findings : [];
+      const codes = [...new Set(fs_.filter((f) => f.level === 'error').map((f) => f.code))];
+      add('F018', `布局候选评分未通过${codes.length ? `：${codes.join(',')}` : ''}`, {
+        codes,
+        fix: 'C041 = 所有候选都违反 L0。回 constraints 核对 L0 范围，或加大 --n / --seed 重跑 candidates',
+      });
+    }
+    if (art.fails && !art.proposals) {
+      add('F019', `有布线失败记录（${rel(art.fails)}）但没有 proposals.json`, {
+        fix: 'node placement.js propose --dump pcb-dump.json --constraints constraints.json --fails <失败日志> --out proposals.json —— 先出布局提案，再考虑调布线器参数',
+      });
+    }
+    if (art.constraints && art.score && mtime(art.constraints) > mtime(art.score) + 1000) {
+      add('F020', `constraints.json(${fmtTime(mtime(art.constraints))}) 比 ${rel(art.score)}(${fmtTime(mtime(art.score))}) 新`, {
+        fix: '约束改了没重算候选。回 pcb-placement 重跑 candidates + score',
+      });
+    }
   }
 
   // ---- S4
@@ -425,7 +529,9 @@ function status(opts) {
   let stage = 'S6';
   if (!art.req || !reqOk) stage = 'S1';
   else if (!art.lock || !selectOk || !frozen) stage = 'S2';
+  else if (placementOn && !constraintsOk) stage = 'S1';
   else if (!art.design || !pcb) stage = 'S3';
+  else if (placementOn && !scoreOk) stage = 'S3.5';
   else if (!mechOk) stage = 'S4';
   else if (!gates.review || !gates.review.available || gates.review.code !== 0) stage = 'S5';
 
@@ -439,6 +545,7 @@ function status(opts) {
     ok: !errors.length,
     stage,
     upstreamOk,
+    placement: { on: placementOn, constraintsOk, scoreOk, ok: placementOk },
     artifacts: Object.fromEntries(Object.entries(art).map(([k, v]) => [k, v ? path.relative(root, v).replace(/\\/g, '/') : null])),
     gates: Object.fromEntries(Object.entries(gates).map(([k, g]) => [k, {
       available: g.available, exit: g.code, script: g.script ? path.basename(g.script) : null,
@@ -458,7 +565,9 @@ function nextCommands(st) {
       return [
         `node ${S.req || 'req.js'} template --out ${rel(A.req) === '<path>' ? 'req.json' : rel(A.req)}`,
         `node ${S.req || 'req.js'} check --req ${rel(A.req) === '<path>' ? 'req.json' : rel(A.req)}`,
-        '把必填 + 建议问一次性发给用户，等用户回"可以"再进 S2',
+        `node ${S.placement || 'placement.js'} constraints derive --req ${rel(A.req)} --out constraints.json`,
+        `node ${S.placement || 'placement.js'} constraints check --constraints constraints.json`,
+        '把必填 + 建议问、以及 L0 冻结约束清单一次性发给用户，等用户回"可以"再进 S2',
       ];
     case 'S2':
       return [
@@ -466,17 +575,24 @@ function nextCommands(st) {
         `node ${S.select || 'select.js'} add --lock <lock> --lcsc Cxxxxxx --role connector --ref J1 --set body_mm='{"l":..,"w":..}' --set height_mm=.. --set source=datasheet`,
         `node ${S.select || 'select.js'} check --lock <lock>`,
         `node ${S.select || 'select.js'} freeze --lock <lock>`,
-        '选型由用户拍板；关键件尺寸从供应商图纸或 3D STEP 取，API 给不了 3D 几何',
+        '无人工确认点：库存/价格/尺寸来源由门禁自动判；关键件尺寸从供应商图纸或 3D STEP 取，API 给不了 3D 几何',
       ];
     case 'S3':
       return [
         '交给 easyeda-eprj3：产出 design.json 与 pcb/*.epcb2',
         '本层不判电气与几何质量 —— 那是 easyeda-eprj3 自己的门禁',
       ];
+    case 'S3.5':
+      return [
+        `node ${S.placement || 'placement.js'} candidates --place pcb-place.json --dump ${rel(A.dump)} --constraints ${rel(A.constraints)} --n 8 --out layout`,
+        `node ${S.placement || 'placement.js'} score --dir layout --dump ${rel(A.dump)} --constraints ${rel(A.constraints)} --lock ${rel(A.lock)}`,
+        '取排名最前的候选落板（easyeda-eprj3 的 pcb.place），再重新 dump 跑 verify',
+        '布线失败时先跑 propose 出布局提案，再考虑调布线器参数',
+      ];
     case 'S4':
       return [
         `node ${S.mech || 'mech.js'} check --pcb ${rel(A.pcb)} --lock ${rel(A.lock)}`,
-        '逐条按 finding 的 fix 修：改布局回 easyeda-eprj3，改约束回 pcb-requirements（要用户确认）',
+        '逐条按 finding 的 fix 修：改布局回 easyeda-eprj3；改约束回 pcb-requirements（改的是产品定义，不是为过门禁放宽）',
       ];
     case 'S5':
       return [
@@ -525,17 +641,19 @@ function render(st) {
   L.push('');
 
   L.push('产物：');
-  const keys = [['req', 'req.json'], ['lock', 'selection.lock.json'], ['design', 'design.json'], ['pcb', 'PCB 几何'], ['bom', 'BOM.csv'], ['report', '评审报告'], ['pkg', '评审包'], ['paper', '1:1 纸样']];
+  const keys = [['req', 'req.json'], ['lock', 'selection.lock.json'], ['design', 'design.json'], ['pcb', 'PCB 几何'], ['constraints', 'constraints.json'], ['dump', 'pcb-dump.json'], ['score', '布局评分'], ['proposals', '布局提案'], ['bom', 'BOM.csv'], ['report', '评审报告'], ['pkg', '评审包'], ['paper', '1:1 纸样']];
   for (const [k, label] of keys) L.push(`  ${label.padEnd(22)} ${st.artifacts[k] || '—'}`);
   L.push('');
 
   L.push('门禁（上游 skill 的 exit code，本层不重判）：');
-  const gk = [['req', 'S1 req.js check'], ['select', 'S2 select.js check'], ['mech', 'S4 mech.js check'], ['review', 'S5 review.js verify']];
+  const gk = [['req', 'S1 req.js check'], ['select', 'S2 select.js check'], ['constraints', 'S1 约束 check'], ['score', 'S3.5 布局评分'], ['mech', 'S4 mech.js check'], ['review', 'S5 review.js verify']];
   for (const [k, label] of gk) {
     const g = st.gates[k];
     let txt;
     if (g) txt = !g.available ? '脚本不可用' : `exit ${g.exit}`;
     else if ((k === 'mech' || k === 'review') && st.upstreamOk === false) txt = '未运行（上游 S1/S2 未通过，不放行）';
+    else if ((k === 'constraints' || k === 'score') && st.placement && !st.placement.on) txt = '未启用（无 constraints.json，未加 --placement）';
+    else if (k === 'mech' && st.placement && st.placement.on && !st.placement.ok) txt = '未运行（布局候选层未通过，不放行）';
     else txt = '未运行';
     L.push(`  ${label.padEnd(24)} ${txt}`);
   }
@@ -592,8 +710,8 @@ function main() {
 
   if (cmd === 'status' || cmd === 'next') {
     const project = arg('project');
-    if (!project) { console.error('用法: node flow.js status --project <工程目录> [--deliver <交付包目录>] [--strict] [--json]'); return 2; }
-    const st = status({ project, deliver: arg('deliver'), strict: has('strict') });
+    if (!project) { console.error('用法: node flow.js status --project <工程目录> [--deliver <交付包目录>] [--strict] [--placement] [--json]'); return 2; }
+    const st = status({ project, deliver: arg('deliver'), strict: has('strict'), placement: has('placement') });
     if (has('json')) { process.stdout.write(JSON.stringify(st, null, 2) + '\n'); return st.ok ? 0 : 1; }
     if (cmd === 'next') {
       console.log(`当前阶段：${st.stage}`);
@@ -608,8 +726,11 @@ function main() {
   console.error('  node flow.js stages');
   console.error('  node flow.js rules');
   console.error('  node flow.js explain F012');
-  console.error('  node flow.js status --project <dir> [--deliver <dir>] [--strict] [--json]');
-  console.error('  node flow.js next   --project <dir> [--deliver <dir>] [--strict]');
+  console.error('  node flow.js status --project <dir> [--deliver <dir>] [--strict] [--placement] [--json]');
+  console.error('  node flow.js next   --project <dir> [--deliver <dir>] [--strict] [--placement]');
+  console.error('');
+  console.error('  --placement  强制启用布局候选层（constraints.json + 候选评分必须是阻断项）。');
+  console.error('               不给这个开关时：工程里有 constraints.json 就自动启用，没有就只给一条 warn。');
   return 2;
 }
 

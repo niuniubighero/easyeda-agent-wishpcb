@@ -1,14 +1,15 @@
 ---
 name: pcb-flow
 description: >-
-  PCB 三段式流程的薄编排层。只负责两件事：判断项目现在停在哪一阶段、下一步该哪个 skill 上；
+  PCB 流程的薄编排层。只负责两件事：判断项目现在停在哪一阶段、下一步该哪个 skill 上；
   检查进下一阶段所需的交接物在不在、有没有跳阶段、有没有比上游旧。领域规则一律不承载 ——
-  需求必填归 pcb-requirements，机械干涉归 pcb-layout-rules，跨交付物一致性归 pcb-design-review，
-  本 skill 只读它们的 exit code。当用户说"现在到哪一步了""接下来做什么""能不能进布局"
-  "流程走到哪了""先跑哪个""check the PCB flow status, what stage are we at, what next"
+  需求必填归 pcb-requirements，布局候选与评分归 pcb-placement，机械干涉归 pcb-layout-rules，
+  跨交付物一致性归 pcb-design-review，本 skill 只读它们的 exit code。当用户说"现在到哪一步了"
+  "接下来做什么""能不能进布局""流程走到哪了""先跑哪个"
+  "check the PCB flow status, what stage are we at, what next"
   时使用。本 skill 只读，不改工程文件、不 freeze、不出结论说"可以打样"。
 metadata:
-  version: "0.4.2"
+  version: "0.5.0"
 ---
 
 # PCB 流程编排（薄层）
@@ -26,9 +27,10 @@ metadata:
 |---|---|
 | 判定当前阶段 | 需求必填判定 → `pcb-requirements` 的 `req.js` |
 | 检查交接物存在性 / 新鲜度 / 跳阶段 | 选型阻断项 → `pcb-requirements` 的 `select.js` |
-| 调上游门禁，只读 exit code 与 `--json` | 机械干涉、Z 向、双面、沉板 → `pcb-layout-rules` |
-| 给出下一步该跑的确切命令 | 跨交付物一致性 → `pcb-design-review` |
-| 列出每阶段的人工确认点 | 电气 DRC、布线、铺铜 → `easyeda-eprj3` / 客户端 |
+| 调上游门禁，只读 exit code 与 `--json` | L0 冻结约束、布局候选与评分、布线失败回流 → `pcb-placement` |
+| 给出下一步该跑的确切命令 | 机械干涉、Z 向、双面、沉板 → `pcb-layout-rules` |
+| 列出每阶段的人工确认点 | 跨交付物一致性 → `pcb-design-review` |
+| | 电气 DRC、布线、铺铜 → `easyeda-eprj3` / 客户端 |
 | | 能不能打样 → **用户** |
 
 **不含任何领域规则。** 复制一行判据进来就会和上游漂移，漂移之后两层给出矛盾结论，
@@ -42,25 +44,29 @@ S=$SKILLS/pcb-flow/scripts
 
 node $S/flow.js stages
 node $S/flow.js rules
-node $S/flow.js explain F012
+node $S/flow.js explain F017
 
-node $S/flow.js status --project <工程目录> [--deliver <交付包目录>] [--strict] [--json]
-node $S/flow.js next   --project <工程目录> [--deliver <交付包目录>] [--strict]
+node $S/flow.js status --project <工程目录> [--deliver <交付包目录>] [--strict] [--placement] [--json]
+node $S/flow.js next   --project <工程目录> [--deliver <交付包目录>] [--strict] [--placement]
 ```
 
 `--strict` 把 F009（选型锁比 PCB 新）从警告升为阻断。
+`--placement` 强制启用布局候选层（S3.5）；工程里已经有 `constraints.json` 或 `score.json` 时自动启用。
+老工程两者都没有 → 只报 F017 warn，不阻断，保持向后兼容。
+
 **exit 1 = 有阻断项，不许进下一阶段。**
 
-上游脚本路径可用环境变量覆盖：`PCB_REQUIREMENTS_SCRIPTS`、`PCB_LAYOUT_RULES_SCRIPTS`、
+上游脚本路径可用环境变量覆盖：`PCB_REQUIREMENTS_SCRIPTS`、`PCB_PLACEMENT_SCRIPTS`、`PCB_LAYOUT_RULES_SCRIPTS`、
 `PCB_DESIGN_REVIEW_SCRIPTS`。找不到脚本时按**未通过**处理，绝不当成通过。
 
-## 六个阶段
+## 七个阶段
 
 | 阶段 | 名称 | 负责 | 出口判据 |
 |---|---|---|---|
-| **S1** | 需求采集 | `pcb-requirements` | `req.json` 存在且 `req.js check` exit 0 |
+| **S1** | 需求采集 | `pcb-requirements` | `req.json` 存在且 `req.js check` exit 0；启用布局层时 `constraints.json` 通过 check |
 | **S2** | 选型冻结 | `pcb-requirements` | `selection.lock.json` 存在、`select.js check` exit 0 且 `frozen=true` |
 | **S3** | 原理图与布局 | `easyeda-eprj3` | `design.json` 与 `pcb/*.epcb2` 存在 |
+| **S3.5** | 布局候选与评分 | `pcb-placement` | `placement.js score` exit 0 且 ranking 非空（至少一个 L0 全过的候选） |
 | **S4** | 机械门禁 | `pcb-layout-rules` | `mech.js check` exit 0 |
 | **S5** | 交付评审 | `pcb-design-review` | `review.js verify` exit 0，且 `review.md` / `pkg.json` 已产出 |
 | **S6** | 纸样与打样决定 | **人工** | 1:1 纸样真打印比划；"本地无证据"清单逐项签字 |
@@ -68,7 +74,12 @@ node $S/flow.js next   --project <工程目录> [--deliver <交付包目录>] [-
 **S3 的出口只看产物在不在。** 本层不判电气与几何质量 —— 那是 `easyeda-eprj3` 自己的门禁。
 越界判了就会和它给出两套结论。
 
-## 16 条检查项（只管交接与顺序）
+**S3.5 是 2026-12-11 新增的布局搜索层。** 布局不再是一次性产物：`constraints.json` 定义四级约束
+（L0 冻结 / L1 功能电气 / L2 可布性 / L3 美观），`pcb-placement` 生成 N 个候选布局并字典序评分选优，
+布线失败必须先经 `propose` 翻译成布局提案，才允许调布线器参数。S4 机械门禁的入口现在是 S3.5 通过，
+不是 S3 —— 布局候选层未通过时 `mech.js` 不跑。
+
+## 20 条检查项（只管交接与顺序）
 
 | 代码 | 级别 | 阶段 | 检查什么 |
 |---|---|---|---|
@@ -88,29 +99,41 @@ node $S/flow.js next   --project <工程目录> [--deliver <交付包目录>] [-
 | **F014** | warn | S5 | 缺评审报告 / 评审包 / 1:1 纸样 |
 | **F015** | warn | S6 | 未给 `--deliver`，交付包完整性未检查 |
 | **F016** | warn | — | 同名交接物有多份（版本一致性归 R001，本层不重复） |
+| **F017** | error\* | S1 | 缺 `constraints.json` 或 constraints check 未通过（L0 冻结约束未定义/未人确认）。未启用布局层时降为 warn |
+| **F018** | error | S3.5 | 缺布局候选评分产物（`pcb-dump.json` / `score.json`）或 score 未通过 |
+| **F019** | warn | S3.5 | 有布线失败记录（`fails*.txt/log`）但没有 `proposals.json` —— 布线反馈没回流布局 |
+| **F020** | error | S3.5 | `constraints.json` 比 `score.json` 新 —— 约束改了没重算候选 |
 
-## 三条最容易被低估的
+## 四条最容易被低估的
 
 **F012 跳阶段。** 这是本层的核心价值。`design.json` 和 `.epcb2` 都在，但 `req.json` 从来没过 check、
 或者锁从来没 freeze —— 这不是"做完了"，是跳过了。补齐上游再继续。
 
-**F005 / F008 / F009 时序。** 三层 skill 都只看自己那一刻的输入，不看谁先谁后。
-需求在冻结后被改过、设计改了没重建 PCB、选型在布局之后动过 —— 这些错在下游全部表现为
+**F005 / F008 / F009 / F020 时序。** 四层 skill 都只看自己那一刻的输入，不看谁先谁后。
+需求在冻结后被改过、设计改了没重建 PCB、选型在布局之后动过、约束改了没重算候选 —— 这些错在下游全部表现为
 "文件之间对不上"，但根因在顺序。
+
+**F019 布线反馈没回流。** 2026-12-10 空气质量检测仪跑了 7 轮全量重布，失败网络在 13/8/11/8/10/9/13
+之间震荡，CLEAR / VIA_COST / 排序方向全调过，**布局一次没动**。根因是 0.4mm 连接器引脚唯一合法出口
+被贴脸铜挤掉 0.1mm —— 转个角度就通。只要 `fails*.txt` 存在而没有 `proposals.json`，就是又在布线器里死磕。
 
 **F013 脚本不可用。** 找不到上游脚本时当通过处理，等于把整条链的判定权交给"什么都没跑"。
 所以本层一律按未通过处理。
 
 ## 每阶段的人工确认点（脚本判不了）
 
+人只在 S1 和 S6 参与，其余阶段全自动 —— 这是 2026-12-11 的明确调整：产品定义与需求完全确认
+之后，布局/布线/评审都交给算法，中途不插人。
+
 | 阶段 | 必须由人做的 |
 |---|---|
-| S1 | 需求摘要由用户回"可以"。不许 Agent 自己确认 |
-| S2 | 选型由用户拍板；关键件尺寸来自图纸/STEP，不许猜 |
+| S1 | 需求摘要 + **L0 冻结约束清单**由用户回"可以"（`confirmed_by` 写入）。不许 Agent 自己确认 |
+| S2 | **无人工确认点。** 库存/价格/尺寸来源由 `select.js` 门禁自动判，异常才上报 |
 | S3 | 电气与几何质量由 `easyeda-eprj3` 门禁判，本层不介入 |
-| S4 | 放宽约束（板框上限/限高/回流面）必须回 S1/S2 并经用户确认 |
+| S3.5 | **无人工确认点。** L0 违反的候选直接作废并报告，不许为过门禁放宽 L0 |
+| S4 | **无人工确认点。** 放宽 L0 不再问人 —— 违反就判候选作废；确实要改产品定义才回 S1 |
 | S5 | 评审者必须无继承上下文（fresh sub-agent 读 `pkg.json`） |
-| S6 | 1:1 纸样真打印贴实物比划；打样决定权在用户 |
+| S6 | 1:1 纸样真打印贴实物比划（物理验证，不是决策参与）；打样决定权在用户 |
 
 ## 硬规则（不可协商）
 
@@ -119,7 +142,9 @@ node $S/flow.js next   --project <工程目录> [--deliver <交付包目录>] [-
 3. **上游脚本不可用 = 未通过。** 绝不当成通过。
 4. **exit 1 不许进下一阶段。**
 5. **不许说"可以打样"。** 纸样与人工签字在 S6，本层结构上给不出这个结论。
-6. **不替用户确认任何人工确认点。**
+6. **人只在 S1 和 S6 参与。** 不许把"问用户要不要放宽约束"当成解决路径 —— L0 违反就是候选作废。
+7. **布线失败必须先出布局提案。** 有 `fails*.txt` 没 `proposals.json`，不许继续调布线器参数。
+8. **L0 冻结约束不许被任何阶段放宽。** 要改只能回 S1 重新走人确认。
 
 ## 常见错误
 
@@ -130,7 +155,12 @@ node $S/flow.js next   --project <工程目录> [--deliver <交付包目录>] [-
 | F005 报 req 比锁新 | 冻结后又改了需求 | 重跑 `select.js check` + `freeze` |
 | F009 一直警告 | 选型锁在布局后动过 | 重跑 `mech.js check`；要卡死就加 `--strict` |
 | F016 报多份副本 | 工程根与交付包各一份 | 本层取 `--deliver` 内那份，其次最浅；一致性交给 `review.js` 的 R001 |
+| F017 warn 但想启用布局层 | 工程里没 `constraints.json` | `placement.js constraints derive --req req.json --out constraints.json`，逐条结构化 + 人确认 |
+| F018 报缺评分产物 | 只放了布局没跑候选评分 | `placement.js candidates ... && placement.js score ...`，命令在 finding 的 fix 里 |
+| F019 警告 | 布线失败后直接调参数 | 先跑 `placement.js propose` 出布局提案，再决定动不动布线器 |
+| F020 报约束比候选新 | 改了 L0 没重算 | 回 `pcb-placement` 重跑 candidates + score |
 | 门禁显示"未运行" | 入口条件不满足（按设计不跑） | 先补上游阶段 |
+| 门禁显示"未启用" | 无 constraints.json 且未加 `--placement` | 老工程兼容行为；新工程应该启用 |
 | F014 报缺纸样 | 只有 SVG 没打印 | 真打印出来贴实物比划 |
 | F016 报的 pcb 份数很多 | `work/` 下留了二十多份试验板 | 清掉试验目录；本层只取权威一份，不代表其余已同步 |
 
@@ -148,29 +178,31 @@ node $S/flow.js next   --project <工程目录> [--deliver <交付包目录>] [-
 
 ## 门禁入口条件
 
-**S4 的入口是 `req.js check` 与 `select.js check` 都 exit 0 且 `frozen=true`，不是只看 `frozen`。**
+**S4 的入口是 `req.js check` 与 `select.js check` 都 exit 0、`frozen=true`，且布局候选层通过（启用时），不是只看 `frozen`。**
 
 实测踩过的坑：假锁 `{"frozen":true,"items":[]}` 能过 `frozen` 判定，于是 S4/S5 被放行，报告一边报 F012"上游从未通过、后面的通过没有基准"，一边自己给出了 F011 评审结论 —— 自相矛盾。现在上游未通过时 S4/S5 一律不跑，门禁区显示"未运行（上游 S1/S2 未通过，不放行）"。
 
+2026-12-11 起追加一条：布局候选层启用且未通过时，S4 同样不跑，显示"未运行（布局候选层未通过，不放行）"。理由相同 —— 机械门禁判的是一套没经过 L0 约束检验、没评分选优的坐标，判了也是假绿。
+
 ## 环境变量语义
 
-`PCB_REQUIREMENTS_SCRIPTS` / `PCB_LAYOUT_RULES_SCRIPTS` / `PCB_DESIGN_REVIEW_SCRIPTS` **给了就独占，不回退默认路径。**
+`PCB_REQUIREMENTS_SCRIPTS` / `PCB_PLACEMENT_SCRIPTS` / `PCB_LAYOUT_RULES_SCRIPTS` / `PCB_DESIGN_REVIEW_SCRIPTS` **给了就独占，不回退默认路径。**
 
 早期实现把它当第一候选、不存在就回退，后果是用户指定的实现会被静默换成默认的，而且 F013「脚本不可用按未通过处理」这条承诺永远触发不了。现在路径不存在直接返回不可用，报 F013 并卡住下游。
 
 ## 参考文档
 
-- `references/handoff-contract.md` — 六阶段的交接契约：谁产出、谁消费、缺了会怎样
+- `references/handoff-contract.md` — 七阶段的交接契约：谁产出、谁消费、缺了会怎样
 
 ## 回归测试
 
 ```bash
-node $SKILLS/pcb-flow/tests/all.js          # 四个 skill 全跑（约 12s）
+node $SKILLS/pcb-flow/tests/all.js          # 五个 skill 全跑（约 30s）
 node $SKILLS/pcb-flow/tests/all.js flow     # 只跑本层
 node $SKILLS/pcb-flow/tests/run.js          # 同上，直接跑本层套件
 ```
 
-109 个用例，全部用合成 fixture 写在系统临时目录，跑完清理，**绝不读写真实工程**。
+135 个用例（含 pcb-placement 的 19 个），全部用合成 fixture 写在系统临时目录，跑完清理，**绝不读写真实工程**。
 
 共享工具在 `tests/lib/`：
 
