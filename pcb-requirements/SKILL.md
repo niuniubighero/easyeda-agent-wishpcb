@@ -10,7 +10,7 @@ description: >-
   时使用。本 skill 只做需求与选型，不碰几何布局、不写 design.json、不布线——那是
   easyeda-eprj3 和 pcb-layout-rules 的事。
 metadata:
-  version: "0.4.2"
+  version: "0.5.0"
 ---
 
 # PCB 需求对齐与选型冻结
@@ -138,10 +138,45 @@ node $S/req.js check --req req.json
 - 插拔件缺 `overhang_mm` → 阻断（这是 12-05「沉板唇口穿不出去」那类错的直接防线）
 - 单面回流 → 自动提示"背面禁件"约束，会写进 lock 交给布局层
 - 板厚 ≠ 1.6mm → 提示沉板连接器型号要重新核对
+- `placement[]` 结构化约束体检：条目缺 `id`/`level`/`kind` 或 level 非法 → 阻断；L0 缺 `confirmed_by` → 提示待人确认
 
-### 第 2 步：确认需求（人机确认点）
+### 第 1.5 步：把布局硬约束写进 `placement[]`（S1 → constraints.json 的通道）
 
-把 `req.json` 摘要 + 约束提示贴给用户，**得到"可以"再进选型**。不要自己替用户确认。
+屏接口必须在正面、传感器必须在背面、按键在板边、Type-C 在凹槽且开口对外 —— 这类约束
+**必须结构化写进 `req.json` 的 `placement[]` 数组**，不许只写在 `mechanical.keepouts` 的自然语言里
+（机器判不了，`constraints check` 会以 C005 拦下）。
+
+每条格式（字段含义见 `pcb-placement/references/constraints-schema.md`）：
+
+```json
+{
+  "id": "sensor-back",
+  "level": "L0",
+  "kind": "side_fixed",
+  "ref": "U2",
+  "side": "bottom",
+  "category": "sensor",
+  "source": "用户 2026-12-11 确认：气体传感器必须在背面（采样口朝外）",
+  "confirmed_by": null,
+  "why": "采样气流路径决定"
+}
+```
+
+- `level`：L0 冻结 / L1 功能电气 / L2 可布性 / L3 美观。**L0 = 物理世界与产品定义决定，候选作废级。**
+- `source`：出处，必须能追到需求原文或用户确认记录。
+- `confirmed_by`：派生草案一律 `null`，**由用户在第 2 步确认后填入**（名字+日期）。Agent 不许自己填。
+
+下游 `pcb-placement` 的 `constraints derive --req req.json` 会消费 `placement[]`（连同
+`max_size_mm`/限高/安装孔/屏 mate），生成 `constraints.json`。
+
+### 第 2 步：确认需求（全流程唯一的前置人机确认点）
+
+把 `req.json` 摘要 + **L0 冻结约束清单**（逐条列出）+ 约束提示贴给用户，**得到"可以"再进选型**，
+并把确认人写入每条 L0 的 `confirmed_by`。不要自己替用户确认 —— `constraints check` 的 C003 会拦下
+`confirmed_by: null` 的 L0。
+
+**确认之后全流程不再需要人参与**，直到 S6 纸样验证。这是 2026-12-11 的明确设计：人只负责
+产品初定义和需求完全确认，后面的布局搜索、布线、评审全交给算法。
 
 ### 第 3 步：器件选型（数据源见 references/data-sources.md）
 
@@ -166,7 +201,7 @@ node $S/req.js check --req req.json
 4. **价格库存记为带北京时间戳的快照**，不表述成长期承诺。
 5. **采购量 = `CEILING(MAX(目标量, MOQ), 购买增量)`**。
 6. **三分候选**：全量候选 / 待核验候选 / 排除项，每项带理由。
-7. **不替用户拍板。** 只给"优先验证 / 均衡备选 / 供应风险"。
+7. **不替用户拍板候选，但选型门禁自动化。** 只给"优先验证 / 均衡备选 / 供应风险"；库存/价格/尺寸来源由 `select.js` 自动判，异常才上报 —— 正常路径不需要人参与。
 
 **关键件必须在选型阶段锁死尺寸。** 判据是"选错会导致布局返工"：
 
@@ -198,8 +233,8 @@ node $S/select.js freeze --lock selection.lock.json
 
 | 交接物 | 交给谁 | 内容 |
 |---|---|---|
-| `req.json` | `easyeda-eprj3`（`intake.js resolve`） | 电气 + 非电气需求全集 |
-| `selection.lock.json` | `pcb-layout-rules` | 关键件尺寸/高度/安装方式/插拔包络 + 板厚/回流面/板框上限/限高 |
+| `req.json`（含 `placement[]`） | `easyeda-eprj3`（`intake.js resolve`）、`pcb-placement`（`constraints derive`） | 电气 + 非电气需求全集 + 结构化布局约束 |
+| `selection.lock.json` | `pcb-layout-rules`、`pcb-placement` | 关键件尺寸/高度/安装方式/插拔包络 + 板厚/回流面/板框上限/限高 |
 
 ## 硬规则（不可协商）
 
@@ -213,6 +248,8 @@ node $S/select.js freeze --lock selection.lock.json
 8. **快照必须带时间戳。** 价格库存是易变数据。
 9. **`check` / `freeze` 不联网。** 联网取数只在 `fetch-price.js`，门禁必须离线可复现。
 10. **不许把单档价格说成阶梯，不许编库存数字。** 官方 MCP 已裁剪（3.11），如实标注。
+11. **布局硬约束必须结构化进 `placement[]`。** 只写在 keepouts 文本里的约束下游判不了（C005 拦）。
+12. **L0 的 `confirmed_by` 只能由用户确认后填。** Agent 自己填 = 伪造确认，C003 的存在就是防这个。
 
 ## 常见错误
 

@@ -195,6 +195,25 @@ function template() {
       mounting_holes: [],
       keepouts: [],
     },
+    // 结构化布局约束（S1 产出 → constraints derive 消费）。
+    // 每一条都必须带 level（L0/L1/L2/L3）与 source；L0 的 confirmed_by 由人确认后填。
+    // 屏接口必须在正面、传感器必须在背面、按键在板边、Type-C 开口对外 —— 全写在这里，
+    // 不许只写在 keepouts 的自然语言里（机器判不了，C005 会拦）。
+    placement: [
+      {
+        id: 'example-usbc',
+        level: 'L0',
+        kind: 'opening_outward',
+        ref: 'J1',
+        edge: 'x2',
+        max_offset_mm: 0.5,
+        rot_allowed: [90, 270],
+        category: 'external_port',
+        source: 'req.mechanical / 用户 2026-12-11 确认',
+        confirmed_by: null,
+        why: '示例条目：Type-C 必须在板边凹槽且开口对外。按实际改写或删除',
+      },
+    ],
     // 逐个接口的机械属性。pluggable=true 的必须给 overhang_mm（插拔后外伸长度）
     interfaces_detail: [
       {
@@ -275,6 +294,31 @@ function checkMech(req) {
         }
       }
     });
+  }
+
+  // placement 结构化约束体检（S1 → constraints.json 的通道）
+  const placement = getPath(req, 'placement');
+  if (Array.isArray(placement) && placement.length) {
+    let l0Unconfirmed = 0;
+    placement.forEach((it, idx) => {
+      const label = (it && it.id) || `#${idx + 1}`;
+      if (!it || typeof it !== 'object') {
+        missing.push({ key: `placement[${idx}]`, q: `布局约束「${label}」不是对象`, group: '布局约束' });
+        return;
+      }
+      for (const k of ['id', 'level', 'kind']) {
+        if (empty(it[k])) {
+          missing.push({ key: `placement[${idx}].${k}`, q: `布局约束「${label}」缺 ${k}（level 必须是 L0/L1/L2/L3）`, group: '布局约束' });
+        }
+      }
+      if (it.level && !['L0', 'L1', 'L2', 'L3'].includes(String(it.level))) {
+        missing.push({ key: `placement[${idx}].level`, q: `布局约束「${label}」的 level 非法：${it.level}（必须是 L0/L1/L2/L3）`, group: '布局约束' });
+      }
+      if (String(it.level) === 'L0' && empty(it.confirmed_by)) l0Unconfirmed += 1;
+    });
+    if (l0Unconfirmed) {
+      notes.push(`有 ${l0Unconfirmed} 条 L0 冻结约束未确认（confirmed_by 为空）。L0 必须由用户逐条确认后才生效 —— constraints check 会以 C003 拦下，Agent 不许自己填。`);
+    }
   }
 
   // 交叉一致性：单面回流 vs 背面有件（此刻还没布局，这里只做规则提示）

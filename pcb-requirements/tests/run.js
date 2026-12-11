@@ -84,6 +84,48 @@ s.test('req：必填齐全 → exit 0', () => {
   } finally { H.rmrf(d); }
 });
 
+s.test('req：placement 条目缺 level/kind → exit 1 点名', () => {
+  const d = tmp();
+  try {
+    const f = path.join(d, 'req.json');
+    const req = F.goodReq({ placement: [{ id: 'bad-1', kind: 'side_fixed', ref: 'U2', side: 'bottom' }] });
+    H.write(f, req);
+    const r = H.run(S('req.js'), ['check', '--req', f, '--json']);
+    H.code(r, 1, '缺 level 必须拦');
+    const keys = r.json.missing.map((m) => m.key);
+    H.ok(keys.includes('placement[0].level'), `应报 placement[0].level，实际: ${keys.join(',')}`);
+  } finally { H.rmrf(d); }
+});
+
+s.test('req：placement level 非法 → exit 1', () => {
+  const d = tmp();
+  try {
+    const f = path.join(d, 'req.json');
+    const req = F.goodReq({ placement: [{ id: 'bad-2', level: 'L9', kind: 'side_fixed', ref: 'U2', side: 'bottom' }] });
+    H.write(f, req);
+    const r = H.run(S('req.js'), ['check', '--req', f, '--json']);
+    H.code(r, 1, 'level 非法必须拦');
+    H.ok(r.json.missing.some((m) => m.key === 'placement[0].level'), '应报 level 非法');
+  } finally { H.rmrf(d); }
+});
+
+s.test('req：L0 未确认 → 不阻断，但 notes 提示待人确认', () => {
+  const d = tmp();
+  try {
+    const f = path.join(d, 'req.json');
+    const req = F.goodReq({
+      placement: [{
+        id: 'sensor-back', level: 'L0', kind: 'side_fixed', ref: 'U2', side: 'bottom',
+        category: 'sensor', source: '用户确认', confirmed_by: null, why: '采样口朝背面',
+      }],
+    });
+    H.write(f, req);
+    const r = H.run(S('req.js'), ['check', '--req', f, '--json']);
+    H.code(r, 0, 'L0 未确认在 S1 不阻断（拦截在 constraints check 的 C003）');
+    H.ok(r.json.notes.some((n) => /confirmed_by/.test(n)), 'notes 应提示 L0 待确认');
+  } finally { H.rmrf(d); }
+});
+
 s.test('req：缺单项（mechanical.max_size_mm）→ exit 1 且只报这一项', () => {
   const d = tmp();
   try {

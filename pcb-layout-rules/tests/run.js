@@ -60,6 +60,19 @@ s.test('基准板必须干净（exit 0）—— 否则后续断言不可信', ()
   H.eq(r.json.findings.length, 0, '基准板不该有任何 finding');
 });
 
+s.test('finding 必须带 constraint_level：机械项是 L0，M012 是 L3', () => {
+  const r = check({ spec: { outline: F.board(50, 40), comps: [] } });
+  H.code(r, 1, '超上限必须非零退出');
+  const m001 = r.json.findings.find((f) => f.code === 'M001');
+  H.ok(!!m001, '应报 M001');
+  H.eq(m001.constraint_level, 'L0', 'M001 是 L0 冻结约束 —— 违反即候选作废，不问人');
+  // M012 是唯一的美观项
+  const rules = H.run(MECH, ['rules']);
+  H.code(rules, 0, 'rules 命令应成功');
+  H.ok(/M012\s+warn\s+L3/.test(rules.stdout), `rules 输出里 M012 应标 L3，实际:\n${rules.stdout}`);
+  H.ok(/M001\s+error\s+L0/.test(rules.stdout), 'rules 输出里 M001 应标 L0');
+});
+
 s.test('板框读不到 + 锁里有关键件 → 只能报 M010，不得凭空判几何', () => {
   const r = check({ spec: { outline: null, comps: [] } });
   H.code(r, 1, '锁里的关键件在 PCB 上找不到，必须拦');

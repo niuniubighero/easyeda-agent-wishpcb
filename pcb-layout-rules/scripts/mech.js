@@ -47,19 +47,22 @@ const AGENT_DIRS = [
   '.workbuddy', '.config/opencode', '.trae', '.windsurf', '.openclaw',
 ];
 
+// constraint_level：对应 pcb-placement 的四级约束模型（L0 冻结 / L1 功能电气 / L2 可布性 / L3 美观）。
+// 机械维度全部是 L0（物理世界与产品定义决定，违反 = 候选作废），只有 M012 是 L3（美观偏好）。
+// 这个字段让上层能把机械 finding 直接翻译成布局候选层的处置：L0 → 候选作废并报告，L3 → 只进评分。
 const RULES = {
-  M001: { level: 'error', text: '器件超出板框上限' },
-  M002: { level: 'error', text: '器件本体超出板框' },
-  M003: { level: 'error', text: '焊盘超出板框或距板边不足' },
-  M004: { level: 'error', text: 'Z 向干涉 / 超限高' },
-  M005: { level: 'error', text: '双面违规' },
-  M006: { level: 'error', text: '插拔包络被占用' },
-  M007: { level: 'error', text: '沉板结构错误' },
-  M008: { level: 'error', text: '禁布区被占用' },
-  M009: { level: 'error', text: '板厚与沉板型号不匹配' },
-  M010: { level: 'error', text: '关键件尺寸与选型锁不一致' },
-  M011: { level: 'error', text: '装配顺序矛盾' },
-  M012: { level: 'warn', text: '竖向长条板接口位置不当' },
+  M001: { level: 'error', constraint_level: 'L0', text: '器件超出板框上限' },
+  M002: { level: 'error', constraint_level: 'L0', text: '器件本体超出板框' },
+  M003: { level: 'error', constraint_level: 'L0', text: '焊盘超出板框或距板边不足' },
+  M004: { level: 'error', constraint_level: 'L0', text: 'Z 向干涉 / 超限高' },
+  M005: { level: 'error', constraint_level: 'L0', text: '双面违规' },
+  M006: { level: 'error', constraint_level: 'L0', text: '插拔包络被占用' },
+  M007: { level: 'error', constraint_level: 'L0', text: '沉板结构错误' },
+  M008: { level: 'error', constraint_level: 'L0', text: '禁布区被占用' },
+  M009: { level: 'error', constraint_level: 'L0', text: '板厚与沉板型号不匹配' },
+  M010: { level: 'error', constraint_level: 'L0', text: '关键件尺寸与选型锁不一致' },
+  M011: { level: 'error', constraint_level: 'L0', text: '装配顺序矛盾' },
+  M012: { level: 'warn', constraint_level: 'L3', text: '竖向长条板接口位置不当' },
 };
 
 // 焊盘到板边最小间距。接口件不跳过 —— 12-04 的检查器跳过了 J1/J2，
@@ -234,7 +237,7 @@ function padRect(p) {
 function check(opts) {
   const { geo, lock, layout } = opts;
   const findings = [];
-  const add = (code, msg, extra = {}) => findings.push({ code, level: RULES[code].level, msg, ...extra });
+  const add = (code, msg, extra = {}) => findings.push({ code, level: RULES[code].level, constraint_level: RULES[code].constraint_level, msg, ...extra });
 
   const fpByRef = new Map(geo.footprints.map((f) => [f.ref, f]));
   const lockByRef = new Map((lock.items || []).map((i) => [i.ref, i]));
@@ -250,7 +253,7 @@ function check(opts) {
     const bw = mm(board.x2 - board.x1); const bh = mm(board.y2 - board.y1);
     if (bw > Number(lockMax.w) + 0.01 || bh > Number(lockMax.h) + 0.01) {
       add('M001', `板框 ${bw}×${bh}mm 超过上限 ${lockMax.w}×${lockMax.h}mm`, {
-        fix: '缩板框或回 pcb-requirements 改 mechanical.max_size_mm（要用户确认）',
+        fix: '缩板框。板框上限是 L0 冻结约束 —— 不许为了过门禁放宽；确实要改产品定义才回 S1 重走人确认',
       });
     }
   }
@@ -321,7 +324,7 @@ function check(opts) {
     for (const fp of geo.footprints) {
       if (fp.layer === 'back') {
         add('M005', `${fp.ref} 在背面，但要求单面回流`, {
-          ref: fp.ref, fix: '移到正面，或回需求阶段改双面回流（要用户确认）',
+          ref: fp.ref, fix: '移到正面（回流面是 L0 冻结约束，不许为过门禁改双面回流；确实要改产品定义才回 S1）',
         });
       }
     }
@@ -439,7 +442,7 @@ function check(opts) {
       if (koSide !== 'both' && fp.layer !== koSide) continue;
       if (rectsOverlap(kr, fp.rect)) {
         add('M008', `禁布区「${ko.name || '未命名'}」被 ${fp.ref} 占用`, {
-          ref: fp.ref, fix: `把 ${fp.ref} 移出禁布区，或缩小禁布区（要用户确认）`,
+          ref: fp.ref, fix: `把 ${fp.ref} 移出禁布区。禁布区是 L0 冻结约束 —— 不许缩小禁布区来迁就布局；要改回 S1 重走人确认`,
         });
       }
     }
@@ -576,15 +579,15 @@ function main() {
   if (cmd === 'explain') {
     const code = process.argv[3];
     if (!RULES[code]) { console.error(`未知检查项 ${code}。可用：${Object.keys(RULES).join(' ')}`); return 2; }
-    console.log(`${code} — ${RULES[code].text}（${RULES[code].level}）`);
+    console.log(`${code} — ${RULES[code].text}（${RULES[code].level}，约束层级 ${RULES[code].constraint_level}）`);
     console.log('');
     console.log(EXPLAIN[code] || '');
     return 0;
   }
   if (cmd === 'rules') {
-    console.log('code   level  说明');
-    console.log('-'.repeat(70));
-    for (const [k, v] of Object.entries(RULES)) console.log(`${k}  ${v.level.padEnd(6)} ${v.text}`);
+    console.log('code   level  约束层级  说明');
+    console.log('-'.repeat(76));
+    for (const [k, v] of Object.entries(RULES)) console.log(`${k}  ${v.level.padEnd(6)} ${String(v.constraint_level).padEnd(9)} ${v.text}`);
     return 0;
   }
   if (cmd === 'check') {
