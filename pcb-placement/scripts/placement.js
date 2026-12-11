@@ -22,6 +22,7 @@ const C = require('./lib/constraints');
 const S = require('./lib/score');
 const K = require('./lib/candidates');
 const P = require('./lib/propose');
+const R = require('./lib/routecheck');
 
 function arg(name, dflt = null) {
   const i = process.argv.indexOf(`--${name}`);
@@ -163,9 +164,56 @@ function cmdScore() {
     const score = S.scoreCandidate(model, meta.deltas || [], c, { heights });
     return { id, deltas: meta.deltas || [], score };
   });
-  const ranking = S.rank(scored);
-  const valid = scored.filter((x) => x.score.l0.violations === 0);
+
+  // Top-K 真布线验证：几何分只是代理指标，12-10 的教训是代理分看不出
+  // 0.4mm 连接器实际布不通。给了 --route-py/--drc-py 就对几何排名 Top-K
+  // 各跑一遍真布线 + 真 DRC，三指标字典序前置于几何 key。
   const findings = [];
+  const routePy = arg('route-py');
+  const drcPy = arg('drc-py');
+  const python = arg('python');
+  const topk = Number(arg('topk', 3));
+  let routed = false;
+  if (routePy && drcPy && python) {
+    for (const [k, f] of [['--route-py', routePy], ['--drc-py', drcPy], ['--python', python]]) {
+      if (!fs.existsSync(f)) die(`${k} 文件不存在：${f}`);
+    }
+    routed = true;
+    const geoRank = S.rank(scored);
+    const picks = geoRank.filter((r) => scored.find((x) => x.id === r.id).score.l0.violations === 0)
+      .slice(0, topk).map((r) => r.id);
+    const workRoot = arg('route-dir') || path.join(dir, 'routecheck');
+    process.stderr.write(`Top-${picks.length} 真布线验证（${picks.join(', ')}）→ ${workRoot}\n`);
+    for (const id of picks) {
+      const x = scored.find((s) => s.id === id);
+      x.route = R.checkCandidate({
+        baseModel: model,
+        deltas: x.deltas,
+        workDir: path.join(workRoot, id),
+        routePy: path.resolve(routePy),
+        drcPy: path.resolve(drcPy),
+        python,
+        routeTimeoutMs: Number(arg('route-timeout', 900000)),
+      });
+      if (!x.route.ok) {
+        findings.push({
+          code: 'C060',
+          level: 'warn',
+          msg: `${id} 真布线验证失败：${x.route.error}`,
+          fix: '检查 python/route.py/drc_full.py 依赖（numpy）。失败的候选排在验证过的候选之后，不会冒充结果',
+        });
+      } else {
+        process.stderr.write(`  ${id}: violations=${x.route.violations} openNets=${x.route.openNets} islands=${x.route.islands} verdict=${x.route.verdict} (${x.route.seconds}s)\n`);
+      }
+    }
+    const okCount = picks.filter((id) => scored.find((x) => x.id === id).route.ok).length;
+    if (!okCount) {
+      findings.push({ code: 'C061', level: 'error', msg: `Top-${picks.length} 真布线验证全部失败，无法用硬指标复核候选`, fix: '先修 route.py/drc_full.py 环境，再跑 score；不许拿纯几何分当验证结论' });
+    }
+  }
+
+  const ranking = routed ? S.rankWithRoute(scored) : S.rank(scored);
+  const valid = scored.filter((x) => x.score.l0.violations === 0);
   if (!valid.length) {
     findings.push({ code: 'C041', level: 'error', msg: '所有候选都违反 L0，没有可用的布局', fix: '回 constraints 核对 L0，或回 candidates 加大 --n / --seed' });
   }
@@ -173,6 +221,7 @@ function cmdScore() {
     schema: 'pcb-placement/score/1',
     ok: !findings.some((f) => f.level === 'error'),
     dir,
+    routed,
     candidates: scored.map((x) => ({
       id: x.id,
       deltas: x.deltas,
@@ -187,6 +236,7 @@ function cmdScore() {
       },
       l3: x.score.l3,
       key: x.score.key,
+      route: x.route || null,
     })),
     ranking,
     findings,
@@ -194,11 +244,16 @@ function cmdScore() {
   // --no-write：给只读的编排层（pcb-flow）用，评分但不落盘
   if (!has('no-write')) fs.writeFileSync(path.join(dir, 'score.json'), `${JSON.stringify(out, null, 1)}\n`);
   emit(out, (o) => [
-    `候选 ${o.candidates.length} 个，L0 全过 ${valid.length} 个 → ${path.join(dir, 'score.json')}`,
-    '排名（字典序：L0 → L1 → blocked → 出口数 → HPWL → 密度 → 长网络 → 美观）：',
+    `候选 ${o.candidates.length} 个，L0 全过 ${valid.length} 个${o.routed ? `，Top-K 真布线验证 ${o.candidates.filter((x) => x.route && x.route.ok).length} 个` : ''} → ${path.join(dir, 'score.json')}`,
+    o.routed
+      ? '排名（字典序：真布线[违规→开路→平面岛] → L0 → L1 → blocked → 出口数 → HPWL → 密度 → 长网络 → 美观）：'
+      : '排名（字典序：L0 → L1 → blocked → 出口数 → HPWL → 密度 → 长网络 → 美观）：',
     ...o.ranking.map((r) => {
       const cnd = o.candidates.find((x) => x.id === r.id);
-      return `  #${r.rank} ${r.id}  L0=${r.l0} L1=${r.l1} blocked=${cnd.l2.blockedPads} free=${cnd.l2.meanFree} hpwl=${cnd.l2.hpwl} den=${cnd.l2.densityMax} long=${cnd.l2.longNets} l3=${cnd.l3.composite}`;
+      const rt = cnd.route && cnd.route.ok
+        ? `viol=${cnd.route.violations} open=${cnd.route.openNets} isl=${cnd.route.islands} `
+        : (cnd.route ? 'route=FAIL ' : '');
+      return `  #${r.rank} ${r.id}  ${rt}L0=${r.l0} L1=${r.l1} blocked=${cnd.l2.blockedPads} free=${cnd.l2.meanFree} hpwl=${cnd.l2.hpwl} den=${cnd.l2.densityMax} long=${cnd.l2.longNets} l3=${cnd.l3.composite}`;
     }),
     ...o.findings.map((f) => `  [${f.level}] ${f.code} ${f.msg}`),
   ].join('\n'));
@@ -294,6 +349,8 @@ const RULE_DOC = {
   C040: '一个候选都没生成出来',
   C041: '所有候选都违反 L0',
   C050: '候选落板后预测与实际铜皮不一致',
+  C060: '某候选的真布线验证执行失败（环境/脚本报错），该候选排在验证过的候选之后',
+  C061: 'Top-K 真布线验证全部失败，不许拿纯几何分当验证结论',
   P000: '没有任何可执行的布局提案 —— 失败归因不在布局',
   P001: '某器件有失败记录但没有任何布局动作能改善',
   P002: 'VIA-CROWD 属于布线器参数，不是布局问题',

@@ -209,6 +209,196 @@ s.test('score：全部候选违反 L0 → C041 阻断', () => {
   } finally { H.rmrf(d); }
 });
 
+// ---------------------------------------------------------------- Top-K 真布线验证
+// 用 node 假扮 python：fake-route.js 读预测 dump 写 tracks，fake-drc.js 按 tracks 出三指标。
+// 验证的是整条链：deltas → 预测 dump（mil）→ 布线器消费 → DRC 三指标 → 字典序压过几何分。
+const RC = require('../scripts/lib/routecheck');
+const MD = require('../scripts/lib/model');
+
+s.test('loadModel：component.pads 引用找不到的 ID → 硬失败（短 ID 假阴性防御）', () => {
+  // 客户端 API 把 primitiveId 截断成短 ID（'e8'），对不回 pads 表的完整 20 位 ID。
+  // 静默 skip 会让 pads=0、score 全 0 还显示"通过" —— 必须 throw，不许假阴性。
+  const d = proj({});
+  try {
+    const badDump = path.join(d, 'bad.json');
+    H.write(badDump, {
+      units: 'mil',
+      components: [{ ref: 'U1', layer: 1, x: 100, y: 100, rot: 0, footprint: { name: 'FP' }, pads: ['e8', 'e9'] }],
+      pads: { '0ca0a7c90fdfc4cbe8': { id: '0ca0a7c90fdfc4cbe8', net: 'SIG', layer: 1, number: '1', x: 100, y: 100, rot: 0, pad: ['RECT', 20, 20, 0], hole: null } },
+    });
+    let threw = null;
+    try { MD.loadModel(badDump); } catch (e) { threw = e; }
+    H.ok(threw, '归属不全必须 throw');
+    H.ok(/归属不全|找不到/.test(threw.message), '错误信息必须点明归属问题');
+    // 完整归属的 dump 正常通过
+    const okDump = path.join(d, 'ok.json');
+    H.write(okDump, F.dump([{ ref: 'U1', layer: 1, x: 100, y: 100, pads: [F.pad('u1_1', 1, 'SIG', 100, 100, 20, 20)] }]));
+    const m = MD.loadModel(okDump);
+    H.eq(m.pads.length, 1, '完整归属正常加载');
+  } finally { H.rmrf(d); }
+});
+
+s.test('routecheck.parseDrc：真实格式解析三指标', () => {
+  const text = [
+    'tracks 726  vias 173  pads(net) 226',
+    '=== VIOLATIONS (gap < 5.5 mil) : 2 ===',
+    '=== OPEN NETS : 7 ===',
+    '  I2C_SCL       5 pads,  4 split',
+    '=== 3V3 PLANE (L16) INTEGRITY ===',
+    '  islands holding a 3V3 point: 3',
+    '=== GND PLANE (L15) INTEGRITY ===',
+    '  islands holding a GND point: 1',
+    'VERDICT: FAIL',
+  ].join('\n');
+  const m = RC.parseDrc(text);
+  H.eq(m.violations, 2, 'violations');
+  H.eq(m.openNets, 7, 'openNets');
+  H.eq(m.islands, 3, 'islands 取 3V3/GND 的 max');
+  H.eq(m.verdict, 'FAIL', 'verdict');
+  H.eq(m.parseError, null, '不该报解析错误');
+});
+
+s.test('routecheck.parseDrc：格式变化 → parseError，不给假 0', () => {
+  const m = RC.parseDrc('route.py crashed\nTraceback ...');
+  H.ok(m.parseError, '必须报 parseError');
+  H.eq(m.violations, null, '不许给假 0');
+});
+
+s.test('score --route-py：真布线三指标字典序压过几何分', () => {
+  const d = candEnv();
+  try {
+    // fake route.py：读 cwd/pcb-dump.json，把 U1 位置嵌进 tracks
+    H.write(path.join(d, 'fake-route.js'), `
+      const fs = require('fs');
+      const dump = JSON.parse(fs.readFileSync('pcb-dump.json', 'utf8'));
+      const u1 = dump.components.find((c) => c.ref === 'U1');
+      fs.writeFileSync('pcb-tracks.json', JSON.stringify({ tracks: [{ u1x: u1 ? u1.x : 0 }], vias: [] }));
+    `);
+    // fake drc_full.py：U1 没动过 → 0 开路 PASS；动过 → 1 开路 FAIL（exit 1，stdout 仍完整）
+    H.write(path.join(d, 'fake-drc.js'), `
+      const fs = require('fs');
+      const t = JSON.parse(fs.readFileSync('pcb-tracks.json', 'utf8'));
+      const open = Math.abs(t.tracks[0].u1x - 800) < 1 ? 0 : 1;
+      console.log('=== VIOLATIONS (gap < 5.5 mil) : 0 ===');
+      console.log('=== OPEN NETS : ' + open + ' ===');
+      console.log('  islands holding a 3V3 point: 1');
+      console.log('  islands holding a GND point: 1');
+      console.log('VERDICT: ' + (open ? 'FAIL' : 'PASS'));
+      process.exit(open ? 1 : 0);
+    `);
+    // v01 不动 U1（真布线 0 开路）；v02 挪 U1（几何分更高，但真布线 1 开路）
+    const dir = layoutDir(d, {
+      layout_v01: [],
+      layout_v02: [{ ref: 'U1', dx: 0.5, dy: 0, drot: 0, kind: 'nudge' }],
+    });
+    const r = run(['score', '--dir', dir, '--dump', path.join(d, 'pcb-dump.json'),
+      '--constraints', path.join(d, 'constraints.json'),
+      '--python', process.execPath, '--route-py', path.join(d, 'fake-route.js'),
+      '--drc-py', path.join(d, 'fake-drc.js'), '--topk', '2', '--json']);
+    H.code(r, 0, '真布线验证跑通就不该失败');
+    H.eq(r.json.routed, true, 'routed 标记');
+    const byId = Object.fromEntries(r.json.candidates.map((x) => [x.id, x]));
+    H.ok(byId.layout_v01.route && byId.layout_v01.route.ok, 'v01 route 结果必须存在');
+    H.eq(byId.layout_v01.route.openNets, 0, 'v01 U1 未动 → 0 开路');
+    H.eq(byId.layout_v02.route.openNets, 1, 'v02 U1 挪动 → 1 开路（exit 1 也要拿到 stdout）');
+    H.eq(r.json.ranking[0].id, 'layout_v01', '真布线 0 开路的必须排第一，压过几何分更高的 v02');
+    // 预测 dump 真的写进了候选工作目录（route.py 的输入）
+    H.ok(fs.existsSync(path.join(dir, 'routecheck', 'layout_v01', 'pcb-dump.json')), 'routecheck 工作目录必须有预测 dump');
+    H.ok(fs.existsSync(path.join(dir, 'routecheck', 'layout_v01', 'drc.log')), 'drc.log 必须留档');
+  } finally { H.rmrf(d); }
+});
+
+s.test('score --route-py：全部候选真布线失败 → C061 阻断（不许拿几何分冒充验证）', () => {
+  const d = candEnv();
+  try {
+    H.write(path.join(d, 'bad-route.js'), 'process.exit(3);');
+    H.write(path.join(d, 'bad-drc.js'), 'process.exit(0);');
+    const dir = layoutDir(d, { layout_v01: [] });
+    const r = run(['score', '--dir', dir, '--dump', path.join(d, 'pcb-dump.json'),
+      '--constraints', path.join(d, 'constraints.json'),
+      '--python', process.execPath, '--route-py', path.join(d, 'bad-route.js'),
+      '--drc-py', path.join(d, 'bad-drc.js'), '--json']);
+    H.code(r, 1, '全部验证失败必须非零退出');
+    H.hasCode(r.json.findings, 'C060', '单候选失败报 C060', 'warn');
+    H.hasCode(r.json.findings, 'C061', '全部失败报 C061', 'error');
+  } finally { H.rmrf(d); }
+});
+
+// keepout 的 exclude_refs：连接器/天线本体压在沉板槽/禁铜区上是合法的，
+// 不豁免就会误伤自己（12-11 空气质检仪 J1 实证）。
+function keepoutEnv(ko) {
+  const c = F.constraints();
+  c.levels.L0.push(ko);
+  return proj({
+    'constraints.json': c,
+    'pcb-dump.json': F.scene(),
+    'pcb-place.json': F.place(),
+  });
+}
+
+s.test('keepout 无豁免：压区焊盘 C021 + 出口被禁布区堵死', () => {
+  const ko = {
+    id: 'u1-zone', kind: 'keepout', side: 'top',
+    geometry: { x1: F.mm(780), y1: F.mm(580), x2: F.mm(820), y2: F.mm(620) },
+    source: 'req.mechanical.keepouts[9]', confirmed_by: 'user@2026-12-11', why: 'U1 周边禁布',
+  };
+  const d = keepoutEnv(ko);
+  try {
+    const dir = layoutDir(d, { layout_v01: [] });
+    const r = run(['score', '--dir', dir, '--dump', path.join(d, 'pcb-dump.json'),
+      '--constraints', path.join(d, 'constraints.json'), '--json']);
+    const cnd = r.json.candidates.find((x) => x.id === 'layout_v01');
+    H.ok(cnd.l0.violations > 0, 'U1 焊盘压禁布区必须判 L0 违规');
+    H.hasCode(cnd.l0.findings, 'C021', '应报 C021');
+    const u1 = cnd.l0.findings.find((f) => f.code === 'C021' && f.ref === 'U1');
+    H.ok(u1, 'C021 必须点名 U1');
+    // 无豁免时禁布区把 U1 的 +x 缺口也堵了 → blockedPads 比豁免版多 1（见下一个用例）
+    H.ok(cnd.l2.blockedPads >= 1, 'U1 出口应被禁布区堵死');
+  } finally { H.rmrf(d); }
+});
+
+s.test('keepout exclude_refs：豁免器件不报 C021，出口不被自己的禁布区堵', () => {
+  const ko = {
+    id: 'u1-zone', kind: 'keepout', side: 'top',
+    geometry: { x1: F.mm(780), y1: F.mm(580), x2: F.mm(820), y2: F.mm(620) },
+    exclude_refs: ['U1'],
+    source: 'req.mechanical.keepouts[9]', confirmed_by: 'user@2026-12-11', why: 'U1 周边禁布但 U1 本体豁免',
+  };
+  const d = keepoutEnv(ko);
+  try {
+    const chk = run(['constraints', 'check', '--constraints', path.join(d, 'constraints.json'), '--json']);
+    H.eq(chk.json.findings.filter((f) => f.level === 'error').length, 0, 'exclude_refs 结构合法');
+    const dir = layoutDir(d, { layout_v01: [] });
+    const r = run(['score', '--dir', dir, '--dump', path.join(d, 'pcb-dump.json'),
+      '--constraints', path.join(d, 'constraints.json'), '--json']);
+    const cnd = r.json.candidates.find((x) => x.id === 'layout_v01');
+    H.ok(!cnd.l0.findings.some((f) => f.code === 'C021' && f.ref === 'U1'), '豁免器件不许报 C021');
+    // 豁免后 U1 的 +x 缺口不再被禁布区堵 → blockedPads 应与无禁布区基线一致
+    const bd = proj({ 'constraints.json': F.constraints(), 'pcb-dump.json': F.scene(), 'pcb-place.json': F.place() });
+    try {
+      const baseDir = layoutDir(bd, { layout_v01: [] });
+      const base = run(['score', '--dir', baseDir, '--dump', path.join(bd, 'pcb-dump.json'),
+        '--constraints', path.join(bd, 'constraints.json'), '--json']);
+      const bcnd = base.json.candidates.find((x) => x.id === 'layout_v01');
+      H.eq(cnd.l2.blockedPads, bcnd.l2.blockedPads, '豁免后 blockedPads 应与无禁布区基线一致');
+    } finally { H.rmrf(bd); }
+  } finally { H.rmrf(d); }
+});
+
+s.test('keepout exclude_refs 非数组 → C001', () => {
+  const ko = {
+    id: 'bad-exclude', kind: 'keepout', side: 'top',
+    geometry: { x1: 0, y1: 0, x2: 1, y2: 1 },
+    exclude_refs: 'U1',
+    source: 'x', confirmed_by: 'user@2026-12-11', why: '非法结构',
+  };
+  const d = keepoutEnv(ko);
+  try {
+    const r = run(['constraints', 'check', '--constraints', path.join(d, 'constraints.json'), '--json']);
+    H.hasCode(r.json.findings, 'C001', '应报 C001', 'error');
+  } finally { H.rmrf(d); }
+});
+
 // ---------------------------------------------------------------- propose
 const FAILS = [
   'ESCAPE-BLOCKED net=SIG pad=1 at (800.0, 600.0) L1',
@@ -232,6 +422,40 @@ s.test('propose：冻结器件提案被拒，可动器件给出带预测的动�
     H.ok(u1.predicted && u1.predicted.meanFreeAfter >= u1.predicted.meanFreeBefore, '提案必须带预测改善');
     H.hasCode(r.json.findings, 'P002', 'VIA-CROWD 必须被判为布线器参数问题');
     H.ok(r.json.router.mapped >= 2, '带坐标的失败记录必须对回焊盘');
+  } finally { H.rmrf(d); }
+});
+
+// 12-10 空气质检仪教训：0.4mm 的 J2/U1 被 L0 冻结、出口被堵，7 轮重布死磕布线器参数。
+// 冻结的细间距器件不许挪/转，但留铜环不动器件本体 —— 系统必须自己给出 keepout_ring。
+s.test('propose：冻结的细间距器件出口被堵 → 必须给 keepout_ring（不许只 rejected）', () => {
+  // J2 改成 0.4mm 双焊盘（细间距），at_fixed 冻结；U9 环形焊盘把它全堵死
+  const comps = [
+    { ref: 'J2', layer: 1, x: 200, y: 200, pads: [
+      F.pad('j2_1', 1, 'LCD', 200 - 0.2 / F.MIL, 200, 12, 40),
+      F.pad('j2_2', 2, 'LCD_RST', 200 + 0.2 / F.MIL, 200, 12, 40),
+    ] },
+    { ref: 'U9', layer: 1, x: 200, y: 200, pads: F.ringPads('u9', 200, 200, 40, 20, 'GND', []) },
+    { ref: 'U1', layer: 1, x: 800, y: 600, pads: [F.pad('u1_1', 1, 'SIG', 800, 600, 20, 20)] },
+    { ref: 'U2', layer: 1, x: 800, y: 600, pads: F.ringPads('u2', 800, 600, 55, 20, 'GND', [0]) },
+    { ref: 'U3', layer: 2, x: 1200, y: 900, pads: [F.pad('u3_1', 1, 'SENS', 1200, 900, 30, 30, { layer: 2 })] },
+    { ref: 'SW1', layer: 1, x: 60, y: 600, pads: [F.pad('sw1_1', 1, 'KEY', 60, 600, 30, 30)] },
+    { ref: 'J1', layer: 2, x: 800, y: 40, pads: [F.pad('j1_1', 1, 'VBUS', 800, 40, 40, 30, { layer: 2 })] },
+  ];
+  const d = proj({
+    'constraints.json': F.constraints(),
+    'pcb-dump.json': F.dump(comps),
+    'pcb-place.json': F.place(),
+  });
+  try {
+    H.write(path.join(d, 'fails.txt'), 'ESCAPE-BLOCKED net=LCD pad=1 at (192.3, 200.0) L1\nESCAPE-BLOCKED net=LCD_RST pad=2 at (207.7, 200.0) L1');
+    const r = run(['propose', '--dump', path.join(d, 'pcb-dump.json'), '--constraints', path.join(d, 'constraints.json'),
+      '--fails', path.join(d, 'fails.txt'), '--json']);
+    H.code(r, 0, 'propose 不该失败');
+    const ring = r.json.proposals.find((p) => p.ref === 'J2' && p.kind === 'keepout_ring');
+    H.ok(ring, '冻结的 0.4mm 细间距器件出口被堵，必须给出 keepout_ring 提案');
+    H.ok(ring.l0_safe === true && ring.frozen === true, '留铜环不动器件本体，必须 L0 安全且标注 frozen');
+    H.ok(ring.params.radius_mm >= 1.0, '留铜环半径不小于 1mm');
+    H.ok(!r.json.proposals.some((p) => p.ref === 'J2' && p.kind === 'rejected'), '给了 keepout_ring 就不该再只 rejected');
   } finally { H.rmrf(d); }
 });
 

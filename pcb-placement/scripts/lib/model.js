@@ -43,6 +43,7 @@ function loadModel(dumpFile) {
 
   const comps = [];
   const pads = [];
+  let missingPadRefs = 0;
   for (const c of raw.components) {
     const side = sideOfLayer(c.layer);
     const comp = {
@@ -56,7 +57,7 @@ function loadModel(dumpFile) {
     };
     for (const id of c.pads || []) {
       const p = raw.pads[id];
-      if (!p) continue;
+      if (!p) { missingPadRefs += 1; continue; }
       const shape = Array.isArray(p.pad) ? p.pad : ['RECT', 0, 0, 0];
       const pad = {
         id: p.id,
@@ -77,6 +78,16 @@ function loadModel(dumpFile) {
       pads.push(pad);
     }
     comps.push(comp);
+  }
+  // 归属自检：component.pads 引用的 ID 必须都能在 pads 表里找到。
+  // 找不到通常是客户端 API 把 primitiveId 截断成短 ID（'e8' 对不回 '0ca0…e8'），
+  // 静默 skip 会让 pads=0、score 全 0 还显示"通过"——这是最危险的假阴性，必须硬失败。
+  if (missingPadRefs > 0) {
+    throw new Error(
+      `dump 焊盘归属不全：${missingPadRefs} 个 component.pads 引用的 ID 在 pads 表里找不到（${path.basename(dumpFile)}）。`
+      + '典型原因是客户端 API 返回截断短 ID（如 "e8" 对不回 "0ca0a7c90fdfc4cbe8"）。'
+      + '用带消歧的 dump 脚本重新导出（短ID后缀 + net + padNumber 三元组，或空间邻近），见 docs/pitfalls。',
+    );
   }
   return { units: 'mm', source: path.basename(dumpFile), comps, pads };
 }
@@ -168,6 +179,38 @@ function comparePads(predicted, actual, tol) {
   return { maxDev: Number(maxDev.toFixed(4)), tol, mismatches: bad };
 }
 
+/**
+ * 把 mm 模型写回 dump 格式（mil），供 route.py / drc_full.py 消费。
+ * 真布线验证的入口：applyDeltas(base, deltas) → toDump → 写进候选工作目录。
+ */
+function toDump(model) {
+  const K = 1 / G.MM_PER_MIL;
+  const pads = {};
+  const components = model.comps.map((c) => ({
+    ref: c.ref,
+    layer: c.side === BOTTOM ? 2 : 1,
+    x: c.x * K,
+    y: c.y * K,
+    rot: c.rot,
+    footprint: { name: c.footprint || '' },
+    pads: c.pads.map((p) => {
+      pads[p.id] = {
+        id: p.id,
+        net: p.net || '',
+        layer: p.side === BOTTOM ? 2 : 1,
+        number: String(p.number),
+        x: p.x * K,
+        y: p.y * K,
+        rot: p.rot,
+        pad: ['RECT', p.w * K, p.h * K, 0],
+        hole: p.hole === null || p.hole === undefined ? null : p.hole * K,
+      };
+      return p.id;
+    }),
+  }));
+  return { units: 'mil', components, pads };
+}
+
 module.exports = {
-  TOP, BOTTOM, readJson, loadModel, loadPlace, padBox, compBox, applyDeltas, comparePads,
+  TOP, BOTTOM, readJson, loadModel, loadPlace, padBox, compBox, applyDeltas, comparePads, toDump,
 };

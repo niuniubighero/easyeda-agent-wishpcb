@@ -146,6 +146,31 @@ function propose(model, c, opts = {}) {
     if (!g.blocked.length && !evidence.length) continue;
 
     if (frozen.has(ref)) {
+      // 冻结器件不许挪/转，但留铜环不动器件本体，是 L0 安全的唯一布局动作。
+      // 12-10 空气质检仪：0.4mm 的 J2/U1 出口被堵，7 轮重布死磕布线器参数，
+      // 根因是引脚间留铜不足（5.2mil < 9.2mil）—— 系统必须自己给出 keepout_ring。
+      const pitch = S.compPitch(comp);
+      const fine = pitch !== null && pitch <= 0.65;
+      if (fine && (g.blocked.length || evidence.length)) {
+        const box = M.compBox(comp);
+        const r = Number(Math.max(1.0, 2.5 * pitch).toFixed(2));
+        const why = g.blocked.length
+          ? `几何预测有 ${g.blocked.length} 个引脚出口被堵`
+          : `布线器实测 ${evidence.length} 条失败记录对回该器件焊盘（当前几何预测未判堵，但实际布不通）`;
+        proposals.push({
+          id: `P-${ref}-keepout-ring`,
+          kind: 'keepout_ring',
+          placement: true,
+          ref,
+          l0_safe: true,
+          frozen: true,
+          params: { radius_mm: r, around: box },
+          cost: 0,
+          rationale: `${ref} 被 L0 冻结不许挪动，且是 ${pitch.toFixed(2)}mm 细间距器件、${why} —— 唯一 L0 安全的布局动作是在它周围加 ${r}mm 留铜环（写进 constraints 的 L2 escape_margin 或 L0 keepout，exclude_refs 豁免自身），把邻居推远`,
+          evidence,
+        });
+        continue;
+      }
       proposals.push({
         id: `P-${ref}-frozen`,
         kind: 'rejected',

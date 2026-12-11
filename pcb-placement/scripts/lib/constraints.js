@@ -99,6 +99,9 @@ function validate(c) {
       if (r.kind === 'keepout' && !G.normShape(r.geometry)) {
         out.push(f('C001', 'error', `${where} 是 keepout 但 geometry 缺失或非法`));
       }
+      if (r.exclude_refs !== undefined && (!Array.isArray(r.exclude_refs) || r.exclude_refs.some((x) => typeof x !== 'string'))) {
+        out.push(f('C001', 'error', `${where} 的 exclude_refs 必须是字符串数组（禁布区豁免的器件位号）`));
+      }
       if (r.kind === 'mounting_hole' && !(Number(r.x) >= 0 && Number(r.y) >= 0 && Number(r.d) > 0)) {
         out.push(f('C001', 'error', `${where} 是 mounting_hole 但 x/y/d 非法`));
       }
@@ -309,7 +312,9 @@ function evalL0(model, c, opts = {}) {
     if (r.kind === 'keepout') {
       const shape = G.normShape(r.geometry);
       const sides = r.side === 'both' || !r.side ? ['top', 'bottom'] : [r.side];
+      const exempt = new Set(Array.isArray(r.exclude_refs) ? r.exclude_refs : []);
       for (const p of model.pads) {
+        if (exempt.has(p.ref)) continue; // 禁布区豁免：连接器/天线本体允许压在槽口/禁铜区上
         if (!p.sides.some((s) => sides.includes(s))) continue;
         const box = M.padBox(p);
         const hit = shape.type === 'circle'

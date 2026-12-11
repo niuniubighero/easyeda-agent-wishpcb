@@ -11,7 +11,7 @@ description: >-
   本 skill 不画原理图、不布线、不铺铜、不改 design.json —— 坐标落盘由 easyeda-eprj3 完成，
   布线由 route.py / 客户端引擎完成。
 metadata:
-  version: "0.1.0"
+  version: "0.5.1"
 ---
 
 # PCB 布局候选与评分
@@ -144,6 +144,20 @@ node $SKILLS/pcb-requirements/scripts/select.js freeze --lock selection.lock.jso
 对 Top-K 才跑真布线（`route.py` + `drc_full.py` 三指标：违规数 / 未连通数 / **平面岛数**）。
 **布线器自报的连通不可信，必须用独立检查器复核** —— 12-10 的教训。
 
+```bash
+node $S/placement.js score --dir layout --dump pcb-dump.json \
+  --constraints constraints.json --lock selection.lock.json \
+  --python <python.exe> --route-py route.py --drc-py drc_full.py --topk 3
+```
+
+真布线三指标字典序**前置于**几何 key（真结果永远压过几何预测）。规则：
+
+- 外部依赖显式给路径（`--python/--route-py/--drc-py`），不猜环境；缺任何一个就不跑真布线，退回纯几何排名。
+- 每个候选在 `layout/routecheck/<id>/` 独立工作目录跑：写预测 dump → route → drc，互不污染，日志留档（`route.log`/`drc.log`）。
+- 验证执行失败报 C060（warn），该候选排在所有验证过的候选之后 —— 失败不冒充结果。
+- Top-K 全部失败报 C061（error）阻断：**不许拿纯几何分当验证结论**。
+- `drc_full.py` 有违规时 exit 1 但 stdout 完整，解析照做；输出格式变了报 parseError，绝不给假 0。
+
 ### 第 3 步：布线失败必须先出提案
 
 布线失败时**先跑 `propose`，再考虑调布线器参数**。提案来源有两条：
@@ -157,7 +171,10 @@ node $SKILLS/pcb-requirements/scripts/select.js freeze --lock selection.lock.jso
 | `VIA-CROWD` | **不是布局问题**，调 `VIA_MIN_PITCH` |
 | 平面孤岛 | **先看层分配**，别靠挪器件 |
 
-被 L0 冻结的器件，提案一律标 `l0_safe:false` 并说明原因，由上层丢弃。
+被 L0 冻结的器件不许挪/转；但**冻结的细间距器件（pitch ≤0.65mm）出口被堵时必须给
+`keepout_ring` 提案**（留铜环不动器件本体，L0 安全，标 `frozen:true`）—— 12-10 的
+J2/U1 正是这种情况，7 轮重布死磕布线器参数，系统从没提出过这个动作。
+其余冻结器件提案标 `l0_safe:false` 并说明原因，由上层丢弃。
 
 ### 第 4 步：落板后复核
 
@@ -195,5 +212,5 @@ node $SKILLS/pcb-requirements/scripts/select.js freeze --lock selection.lock.jso
 node $SKILLS/pcb-placement/tests/run.js
 ```
 
-19 个用例，全部用合成 fixture（`tests/lib/fixtures.js`）写在系统临时目录，跑完清理，
+28 个用例，全部用合成 fixture（`tests/lib/fixtures.js`）写在系统临时目录，跑完清理，
 **绝不读写真实工程**。每个用例断言具体 code 或 exit code；断言"没有报错"等于没测。

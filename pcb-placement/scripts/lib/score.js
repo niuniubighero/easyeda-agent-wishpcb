@@ -29,8 +29,8 @@ for (let k = 0; k < 8; k += 1) {
 function keepoutsFor(c, side) {
   return ((c.levels && c.levels.L0) || [])
     .filter((r) => r && r.kind === 'keepout' && (!r.side || r.side === 'both' || r.side === side))
-    .map((r) => G.normShape(r.geometry))
-    .filter(Boolean);
+    .map((r) => ({ shape: G.normShape(r.geometry), exempt: new Set(Array.isArray(r.exclude_refs) ? r.exclude_refs : []) }))
+    .filter((k) => k.shape);
 }
 
 /** 组件内最小焊盘间距（mm）。用来识别细间距器件。 */
@@ -92,8 +92,9 @@ function escapeStats(model, c) {
             if (G.pointInRect(x, y, o.box, clear)) { ok = false; blockers.add(o.pad.ref); break; }
           }
           if (!ok) break;
-          for (const shape of kos[s]) {
-            if (G.pointInShape(x, y, shape, clear)) { ok = false; blockers.add('<禁布区>'); break; }
+          for (const ko of kos[s]) {
+            if (ko.exempt.has(p.ref)) continue; // 豁免器件的焊盘出口不被自己的禁布区堵
+            if (G.pointInShape(x, y, ko.shape, clear)) { ok = false; blockers.add('<禁布区>'); break; }
           }
         }
       }
@@ -263,6 +264,31 @@ function rank(scored) {
     .map((x, i) => ({ rank: i + 1, id: x.id, key: x.score.key, l0: x.score.l0.violations, l1: x.score.l1.penalties }));
 }
 
+/** 真布线 key：验证过的排前面，三指标字典序；没跑/失败的一律殿后（只信验证过的）。 */
+function routeKey(x) {
+  const r = x.route;
+  if (r && r.ok) return [0, r.violations, r.openNets, r.islands];
+  return [1, 0, 0, 0];
+}
+
+/**
+ * 带真布线验证的排名。x.route 来自 routecheck.checkCandidate：
+ * { ok, violations, openNets, islands } 或 { ok:false, error }。
+ * 字典序：真布线三指标 → 几何 key。真布线结果永远压过几何预测。
+ */
+function rankWithRoute(scored) {
+  return [...scored]
+    .sort((x, y) => compareKey([...routeKey(x), ...x.score.key], [...routeKey(y), ...y.score.key]))
+    .map((x, i) => ({
+      rank: i + 1,
+      id: x.id,
+      key: [...routeKey(x), ...x.score.key],
+      l0: x.score.l0.violations,
+      l1: x.score.l1.penalties,
+      routed: Boolean(x.route && x.route.ok),
+    }));
+}
+
 module.exports = {
-  compPitch, escapeStats, hpwl, density, aesthetics, scoreCandidate, compareKey, rank, DIRS,
+  compPitch, escapeStats, hpwl, density, aesthetics, scoreCandidate, compareKey, rank, rankWithRoute, routeKey, DIRS,
 };
