@@ -1,0 +1,331 @@
+'use strict';
+/**
+ * electrical.js — 原生证据驱动的电气验收门禁（E001–E009）。
+ *
+ * 只读 `.wishpcb/runs/<run-id>/exec/` 证据，不启动客户端、不访问网络、不改工程。
+ * 证据缺失一律按“未获取”阻断；未知不等于通过。
+ */
+const fs = require('fs');
+const path = require('path');
+
+const RULES = {
+  E001: { level: 'error', text: 'SCH DRC 错误未清零' },
+  E002: { level: 'error', text: 'PCB DRC 不完整或违规未清零' },
+  E003: { level: 'error', text: '仍有未布线网络' },
+  E004: { level: 'error', text: '原理图/PCB 网表存在差异' },
+  E005: { level: 'error', text: '真实铜拓扑存在浮铜、跨网短接或断路' },
+  E006: { level: 'error', text: '过孔环距不满足设计规则' },
+  E007: { level: 'error', text: '覆铜未重建或未读回真实填充' },
+  E008: { level: 'error', text: '铜对象读回不完整或被截断' },
+  E009: { level: 'error', text: '关键电源回路连续性证据不足或不通过' },
+};
+
+const EXPLAIN = {
+  E001: '原理图 DRC 是网表正确性的第一道门。warning 策略必须显式配置，缺省不放行。',
+  E002: 'PCB_Drc.checkDetailed 可能返回 INCOMPLETE_RESULT；这不是“0 违规”，必须判失败。',
+  E003: 'route-result 必须给出终态与未布线数量。manual-required 不是已完成。',
+  E004: '原理图与 PCB 网表必须逐焊盘一致，差异数组长度必须为 0。',
+  E005: '用真实铜对象建网连通图：空网络=浮铜，不同网坐标接触=跨网，焊盘分裂成多个连通分量=断路。',
+  E006: '过孔环距 = (外径 - 孔径) / 2，必须达到当前设计规则；规则缺失时不得猜默认值。',
+  E007: '只有覆铜边框不够，必须读回 PCB_PrimitivePoured 的实际填充区域。',
+  E008: 'counts 必须等于实际数组长度，且不得带 truncated 标记。',
+  E009: '关键电源回路必须引用需求/设计中的明确对象；没有对应需求时标 not-applicable，不得把未知当通过。',
+};
+
+function arg(name) { const i = process.argv.indexOf(`--${name}`); return i > -1 ? process.argv[i + 1] : null; }
+function has(name) { return process.argv.includes(`--${name}`); }
+
+function readJsonSafe(file) {
+  if (!file || !fs.existsSync(file)) return null;
+  try {
+    let s = fs.readFileSync(file, 'utf8');
+    if (s.charCodeAt(0) === 0xFEFF) s = s.slice(1);
+    return JSON.parse(s);
+  } catch (e) { return null; }
+}
+
+function resolveEvidence(opts) {
+  if (opts.evidence) {
+    const p = path.resolve(opts.evidence);
+    return fs.existsSync(path.join(p, 'exec')) ? p : path.dirname(p);
+  }
+  const project = path.resolve(opts.project || '.');
+  const current = readJsonSafe(path.join(project, '.wishpcb', 'current.json'));
+  if (current && current.runDir) return path.resolve(project, '.wishpcb', current.runDir);
+  return null;
+}
+
+function containsIncomplete(value) {
+  const s = JSON.stringify(value || {});
+  return /INCOMPLETE_RESULT/i.test(s);
+}
+
+function drcErrors(result) {
+  if (result === null || result === undefined) return null;
+  if (Array.isArray(result)) return result.length;
+  if (Array.isArray(result.violations)) return result.violations.length;
+  if (Array.isArray(result.errors)) return result.errors.length;
+  if (typeof result.errorCount === 'number') return result.errorCount;
+  if (typeof result.count === 'number') return result.count;
+  return null;
+}
+
+function drcWarnings(result) {
+  if (!result || typeof result !== 'object') return 0;
+  if (Array.isArray(result.warnings)) return result.warnings.length;
+  if (typeof result.warningCount === 'number') return result.warningCount;
+  return 0;
+}
+
+function dist2(a, b) { return (a.x - b.x) ** 2 + (a.y - b.y) ** 2; }
+
+class DSU {
+  constructor() { this.p = new Map(); }
+  find(x) { if (!this.p.has(x)) this.p.set(x, x); let r = x; while (this.p.get(r) !== r) r = this.p.get(r); while (this.p.get(x) !== x) { const n = this.p.get(x); this.p.set(x, r); x = n; } return r; }
+  union(a, b) { const ra = this.find(a); const rb = this.find(b); if (ra !== rb) this.p.set(ra, rb); }
+}
+
+function topologyFindings(copper, toleranceMil = 10) {
+  const findings = [];
+  const tol = Number.isFinite(toleranceMil) ? Math.abs(toleranceMil) : 10;
+  const tol2 = tol * tol;
+  const cell = Math.max(tol, 1);
+  const grid = new Map();
+  const points = [];
+  const floatingSeen = new Set();
+  const crossSeen = new Set();
+
+  const pointKey = (x, y) => `${Math.floor(x / cell)}:${Math.floor(y / cell)}`;
+  const addPoint = (net, kind, id, x, y) => {
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+    const p = { index: points.length, net: net === undefined || net === null ? '' : String(net), kind, id: id === undefined ? null : String(id), x, y };
+    points.push(p);
+    const k = pointKey(x, y);
+    if (!grid.has(k)) grid.set(k, []);
+    grid.get(k).push(p);
+    return p;
+  };
+  const addLineLike = (kind, o) => {
+    const a = addPoint(o.net, kind, o.id, o.startX, o.startY);
+    const b = addPoint(o.net, kind, o.id, o.endX, o.endY);
+    if (a && b) dsu.union(a.index, b.index);
+  };
+
+  const dsu = new DSU();
+  for (const o of copper.lines || []) addLineLike('line', o);
+  for (const o of copper.arcs || []) {
+    if (Number.isFinite(o.startX) && Number.isFinite(o.startY) && Number.isFinite(o.endX) && Number.isFinite(o.endY)) addLineLike('arc', o);
+    else addPoint(o.net, 'arc', o.id, o.x, o.y);
+  }
+  for (const o of copper.vias || []) addPoint(o.net, 'via', o.id, o.x, o.y);
+  for (const o of copper.pads || []) addPoint(o.net, 'pad', o.id, o.x, o.y);
+
+  for (const p of points) {
+    if (!p.net) {
+      const key = `${p.kind}:${p.id || p.index}`;
+      if (!floatingSeen.has(key)) {
+        floatingSeen.add(key);
+        findings.push({ code: 'E005', level: 'error', msg: `发现无网络的${p.kind}对象 ${p.id || ''}`.trim(), fix: '删除浮铜或指定正确网络', evidence: ['exec/copper.json'] });
+      }
+    }
+    const gx = Math.floor(p.x / cell);
+    const gy = Math.floor(p.y / cell);
+    for (let dx = -1; dx <= 1; dx += 1) {
+      for (let dy = -1; dy <= 1; dy += 1) {
+        const bucket = grid.get(`${gx + dx}:${gy + dy}`);
+        if (!bucket) continue;
+        for (const q of bucket) {
+          if (q.index <= p.index) continue;
+          if (dist2(p, q) > tol2) continue;
+          dsu.union(p.index, q.index);
+          if (p.net && q.net && p.net !== q.net) {
+            const pair = [p.net, q.net].sort().join('|');
+            if (!crossSeen.has(pair)) {
+              crossSeen.add(pair);
+              findings.push({ code: 'E005', level: 'error', msg: `网络 ${p.net} 与 ${q.net} 的对象在 (${p.x},${p.y}) 附近接触`, fix: '拉开间距或修正错连', evidence: ['exec/copper.json'] });
+            }
+          }
+        }
+      }
+    }
+  }
+
+  const pouredNets = new Set(((copper.poured || [])).filter((p) => (p.fillCount || 0) > 0).map((p) => String(p.net || '')));
+  const pourBorderNets = new Set((copper.pours || []).map((p) => String(p.net || '')));
+  const padsByNet = new Map();
+  for (const p of points) {
+    if (p.kind !== 'pad' || !p.net) continue;
+    if (!padsByNet.has(p.net)) padsByNet.set(p.net, []);
+    padsByNet.get(p.net).push(p);
+  }
+  for (const [net, pads] of padsByNet.entries()) {
+    if (pads.length < 2) continue;
+    if (pouredNets.has(net) || pourBorderNets.has(net)) continue;
+    const roots = new Set(pads.map((p) => dsu.find(p.index)));
+    if (roots.size > 1) {
+      findings.push({ code: 'E005', level: 'error', msg: `网络 ${net} 的焊盘分裂为 ${roots.size} 个连通分量`, fix: '补走线/过孔，或确认覆铜已真实填充并连接', evidence: ['exec/copper.json', 'exec/pour.json'] });
+    }
+  }
+  return findings;
+}
+
+function check(opts) {
+  const findings = [];
+  const add = (code, msg, fix, evidence = []) => findings.push({ code, level: RULES[code].level, msg, fix, evidence });
+  const runDir = resolveEvidence(opts);
+  if (!runDir) {
+    add('E002', '找不到原生执行证据（.wishpcb/current.json 或 --evidence）', '先运行 pcb-exec run 生成 exec/ 证据；legacy 模式不得假装电气通过', ['.wishpcb/current.json']);
+    return { ok: false, findings, evidenceDir: null };
+  }
+  const execDir = path.join(runDir, 'exec');
+  const read = (name) => readJsonSafe(path.join(execDir, name));
+  const schDrcFile = read('sch-drc.json');
+  const pcbDrcFile = read('pcb-drc.json');
+  const netlistDiff = read('netlist-diff.json');
+  const copperFile = read('copper.json');
+  const pourFile = read('pour.json');
+  const routeFile = read('route-result.json');
+  const designRules = read('design-rules.json');
+  const design = readJsonSafe(opts.design) || null;
+  const strictWarnings = opts.warningPolicy === 'error';
+
+  // E001
+  if (!schDrcFile) add('E001', '缺 exec/sch-drc.json，原理图 DRC 未获取', '运行 pcb-exec 的 sch.exportEvidence');
+  else if (containsIncomplete(schDrcFile.result)) add('E001', 'SCH DRC 返回不完整结果', '重新执行完整 DRC；INCOMPLETE_RESULT 不得视为通过');
+  else {
+    const errs = drcErrors(schDrcFile.result);
+    if (errs === null) add('E001', 'SCH DRC 结果格式无法解析', '保留客户端完整原始结果');
+    else if (errs > 0) add('E001', `SCH DRC 还有 ${errs} 条错误`, '逐条修复原理图');
+    else if (strictWarnings && drcWarnings(schDrcFile.result) > 0) add('E001', `SCH DRC 有 ${drcWarnings(schDrcFile.result)} 条 warning，且当前配置把 warning 当阻断`, '修复 warning 或显式调整 warning 策略');
+  }
+
+  if (opts.stage === 'S3') {
+    const earlyErrors = findings.filter((f) => f.level === 'error');
+    return { ok: !earlyErrors.length, findings, errors: earlyErrors, warns: findings.filter((f) => f.level === 'warn'), evidenceDir: runDir, stage: 'S3' };
+  }
+
+  // E002
+  if (!pcbDrcFile) add('E002', '缺 exec/pcb-drc.json，PCB DRC 未获取', '运行 pcb-exec 的 pcb.exportEvidence');
+  else if (containsIncomplete(pcbDrcFile.result) || (pcbDrcFile.result && pcbDrcFile.result.complete === false)) add('E002', 'PCB DRC 返回 INCOMPLETE_RESULT 或 complete=false', '重新执行完整 DRC；不得把不完整结果当 0 违规');
+  else {
+    const errs = drcErrors(pcbDrcFile.result);
+    if (errs === null) add('E002', 'PCB DRC 结果格式无法解析', '保留客户端完整原始结果');
+    else if (errs > 0) add('E002', `PCB DRC 还有 ${errs} 条违规`, '按 DRC 明细逐条修复');
+  }
+
+  // E003
+  if (!routeFile) add('E003', '缺 exec/route-result.json，布线状态未获取', '运行 route.apply 或人工布线后重新导出证据');
+  else if (routeFile.status === 'manual-required') add('E003', '布线策略仍为 manual-required，尚未完成布线', '完成人工/辅助布线后重新导出 route-result');
+  else if (routeFile.status !== 'completed') add('E003', `布线终态为 ${routeFile.status || 'unknown'}`, '按 route-result 的失败网络与日志修复后重跑');
+  else if (typeof routeFile.unroutedCount !== 'number') add('E003', 'route-result 缺少 unroutedCount，未布线数量未获取', '读回飞线/未布线网络后重新生成证据');
+  else if (routeFile.unroutedCount > 0) add('E003', `仍有 ${routeFile.unroutedCount} 个未布线网络`, '先跑 placement.js propose 判断是否布局问题，再修布线');
+
+  // E004
+  if (!netlistDiff) add('E004', '缺 exec/netlist-diff.json，网表差异未获取', '运行 pcb-exec readback 生成网表对比');
+  else {
+    const diff = Array.isArray(netlistDiff.diff) ? netlistDiff.diff : netlistDiff.diff;
+    if (!Array.isArray(diff)) add('E004', 'netlist-diff 格式非法', '保留客户端返回的差异数组');
+    else if (diff.length) add('E004', `原理图/PCB 网表存在 ${diff.length} 条差异`, '重新导入原理图变更或修正 PCB 网络');
+  }
+
+  const copper = copperFile || null;
+  // E005
+  if (!copper) add('E005', '缺 exec/copper.json，真实铜拓扑未获取', '运行 pcb.dump / pcb.exportEvidence');
+  else findings.push(...topologyFindings(copper, opts.toleranceMil || 10));
+
+  // E006
+  if (!copper) {
+    // E005 已报缺证据
+  } else if (!designRules || typeof designRules.viaAnnularMinMil !== 'number') {
+    add('E006', '缺过孔环距设计规则 viaAnnularMinMil', '从客户端 DRC 规则配置导出 exec/design-rules.json；不得猜默认值');
+  } else {
+    for (const v of copper.vias || []) {
+      const ring = (Number(v.diameter) - Number(v.holeDiameter)) / 2;
+      if (!Number.isFinite(ring)) { add('E006', `过孔 ${v.id || ''} 缺外径/孔径`, '读回完整过孔几何'); break; }
+      if (ring + 1e-9 < designRules.viaAnnularMinMil) {
+        add('E006', `过孔 ${v.id || ''} 环距 ${ring}mil 小于规则 ${designRules.viaAnnularMinMil}mil`, '加大过孔外径或减小孔径');
+      }
+    }
+  }
+
+  // E007
+  if (!pourFile && !copper) add('E007', '缺覆铜读回证据', '运行 pcb.rebuildPour / pcb.exportEvidence');
+  else {
+    const borders = (pourFile && pourFile.borders) || (copper && copper.pours) || [];
+    const poured = (pourFile && pourFile.poured) || (copper && copper.poured) || [];
+    if (borders.length) {
+      for (const b of borders) {
+        const hit = poured.find((p) => String(p.pourPrimitiveId || '') === String(b.id || '') && (p.fillCount || 0) > 0);
+        if (!hit) add('E007', `覆铜边框 ${b.id || b.name || ''} 没有真实填充`, '重建覆铜并读回 PCB_PrimitivePoured');
+      }
+    }
+  }
+
+  // E008
+  if (copper) {
+    const c = copper.counts || {};
+    const pairs = [['lines', copper.lines], ['vias', copper.vias], ['pads', copper.pads], ['components', copper.components], ['pours', copper.pours], ['poured', copper.poured]];
+    for (const [name, arr] of pairs) {
+      if (typeof c[name] === 'number' && Array.isArray(arr) && c[name] !== arr.length) add('E008', `${name} 数量 ${c[name]} 与读回数组长度 ${arr.length} 不一致`, '重新完整读回，禁止截断');
+    }
+    if (copper.truncated === true) add('E008', '铜对象读回被标记为 truncated', '分页完整读取后重新生成证据');
+  }
+
+  // E009
+  const loops = (design && (design.power_loops || design.powerLoops || (design.power && design.power.loops))) || null;
+  if (!loops) {
+    findings.push({ code: 'E009', level: 'warn', msg: '设计文件未声明关键电源回路，按 not-applicable 处理', fix: '若存在关键电源需求，应在 design.json 中结构化 power_loops', evidence: ['design.json'], status: 'not-applicable' });
+  } else if (!Array.isArray(loops) || !loops.length) {
+    add('E009', 'power_loops 非法或为空', '按 {name,nets,returnPath} 结构化关键电源回路');
+  } else if (!copper) {
+    add('E009', '缺铜拓扑证据，无法验证关键电源回路', '先运行 pcb.exportEvidence');
+  } else {
+    const netSet = new Set([...(copper.pads || []), ...(copper.lines || []), ...(copper.vias || [])].map((o) => String(o.net || '')));
+    for (const loop of loops) {
+      const nets = loop.nets || [];
+      if (!nets.length) { add('E009', `电源回路 ${loop.name || '未命名'} 未声明 nets`, '补齐回路网络'); continue; }
+      const missing = nets.filter((n) => !netSet.has(String(n)));
+      if (missing.length) add('E009', `电源回路 ${loop.name || '未命名'} 的网络在真实铜中缺失：${missing.join(',')}`, '检查布线/铺铜/网表导入');
+      if (!loop.returnPath) add('E009', `电源回路 ${loop.name || '未命名'} 未声明回流路径`, '补齐输入/输出/回流路径证据');
+    }
+  }
+
+  const errors = findings.filter((f) => f.level === 'error');
+  return { ok: !errors.length, findings, errors, warns: findings.filter((f) => f.level === 'warn'), evidenceDir: runDir };
+}
+
+function main() {
+  const cmd = process.argv[2];
+  if (cmd === 'rules') {
+    for (const [c, r] of Object.entries(RULES)) console.log(`${c}  ${r.level.padEnd(6)} ${r.text}`);
+    return 0;
+  }
+  if (cmd === 'explain') {
+    const code = process.argv[3];
+    if (!RULES[code]) { console.error(`未知检查项 ${code}`); return 2; }
+    console.log(`${code} — ${RULES[code].text}\n\n${EXPLAIN[code]}`);
+    return 0;
+  }
+  if (cmd === 'check') {
+    const opts = {
+      project: arg('project'),
+      evidence: arg('evidence'),
+      design: arg('design'),
+      stage: arg('stage'),
+      toleranceMil: arg('tolerance') ? Number(arg('tolerance')) : 10,
+      warningPolicy: arg('warning-policy') || (has('strict-warnings') ? 'error' : 'warn'),
+    };
+    const res = check(opts);
+    if (has('json')) console.log(JSON.stringify(res, null, 2));
+    else {
+      console.log(`电气门禁：${res.errors ? res.errors.length : 0} 阻断 / ${res.warns ? res.warns.length : 0} 警告`);
+      for (const f of res.findings) console.log(`${f.level === 'error' ? '✗' : '!'} ${f.code} ${f.msg}`);
+    }
+    return res.ok ? 0 : 1;
+  }
+  console.error('用法：node electrical.js check --project <工程> [--evidence <runDir>] [--design design.json] [--json]');
+  return 2;
+}
+
+module.exports = { RULES, EXPLAIN, check, resolveEvidence, topologyFindings };
+if (require.main === module) process.exit(main());

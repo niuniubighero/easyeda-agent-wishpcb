@@ -1,0 +1,111 @@
+---
+name: pcb-exec
+description: >-
+  PCB 原生客户端执行层。它是嘉立创/EasyEDA Pro CLI 的唯一安全适配器：探测安装版 CLI、
+  管理自有会话、校验工程/文档 UUID、生成可验证备份、执行白名单操作、等待落盘、读回 DRC/
+  网表/真实铜拓扑/覆铜，并把全过程写入 .wishpcb/runs/<run-id> 证据。它不判断设计是否正确，
+  不放宽规则，不执行任意用户代码，也不说“可以打样”。当需要把 design/layout/route/pour
+  真正落到 .eprj3 工程，或需要原生客户端证据供电气/美观/评审门禁使用时调用。
+metadata:
+  version: "0.6.0"
+---
+
+# PCB 原生执行层（pcb-exec）
+
+**执行层只负责“安全地做并取证”；对不对仍由领域门禁判定。**
+
+`pcb-exec` 补上 wishpcb 原先缺失的真实执行闭环：以前流程只能检查文件是否存在，
+现在每一次原生写入都必须经过计划白名单、身份双锁、备份、保存、磁盘读回和证据哈希。
+
+## 我做什么 / 不做什么
+
+| 做 | 不做（交给谁） |
+|---|---|
+| 探测官方 CLI、版本与运行模式 | 需求/选型 → `pcb-requirements` |
+| 只使用 CLI 自有会话，不碰用户窗口 | 布局候选与评分 → `pcb-placement` |
+| 校验工程、文档 UUID 与源文件哈希 | 机械/电气/美观规则 → `pcb-layout-rules` |
+| 写入前生成可验证备份 | 交付一致性与评审状态 → `pcb-design-review` |
+| 执行注册操作并读回证据 | 阶段顺序 → `pcb-flow` |
+| 超时标 UNKNOWN，禁止自动重放副作用 | 打样结论 → 用户 |
+
+## 铁律
+
+1. **唯一写入口**：`exec.js run --plan ... --allow-write`。没有 `--allow-write` 只做 dry-run。
+2. **白名单操作**：`sch.exportEvidence`、`pcb.importChanges`、`pcb.dump`、`layout.apply`、`route.apply`、`pcb.rebuildPour`、`pcb.exportEvidence`、`project.export`。
+3. **不接受任意 JavaScript**：客户端代码只能来自 `scripts/client/*.js` 注册模板。
+4. **save=true 不等于落盘**：必须等待稳定并复核磁盘哈希。
+5. **超时是未知，不是失败可重试**：标 `UNKNOWN`，先读回，人工确认。
+6. **备份必须可验证**：当前安装版没有专用工程导出 API；`.eprj3` 双向同步目录经持久化屏障、稳定哈希与复制复核后作为权威备份。
+7. **证据不可篡改**：`operations.jsonl` 只追加，manifest 带全部证据 SHA-256，`current.json` 只指向当前 run。
+
+## 用法
+
+```bash
+S=<skills根>/pcb-exec/scripts
+
+node $S/exec.js detect --json
+node $S/exec.js snapshot --session <cli-session> --json
+
+node $S/exec.js run \
+  --plan operation-plan.json \
+  --project <工程根> \
+  --session <cli-session> \
+  --allow-write
+```
+
+操作计划：
+
+```json
+{
+  "schema": "pcb-exec/plan/1",
+  "profile": "native-v2",
+  "strategy": "manual-assisted",
+  "projectRoot": "<工程根>",
+  "expectedIdentity": { "projectUuid": "...", "pcbUuid": "..." },
+  "operations": [
+    { "opId": "dump", "op": "pcb.dump" },
+    { "opId": "layout", "op": "layout.apply", "args": { "file": "layout/score-best.json" }, "dependsOn": ["dump"] }
+  ]
+}
+```
+
+布线策略：
+
+- `manual-assisted`（默认）：只产出人工/辅助布线状态，不假装已布线。
+- `auto`：使用安装版 `startAutoRouting` + `getAutoJobStatus` 作业模型；完成、取消、失败和超时都写回 `exec/route-result.json`。
+
+## 证据布局
+
+```text
+.wishpcb/
+  current.json
+  runs/<run-id>/
+    manifest.json
+    plan.json
+    backup/project/...
+    exec/
+      session.json
+      capabilities.json
+      operations.jsonl
+      backup.json
+      readback.json
+      sch-drc.json
+      pcb-drc.json
+      netlist-diff.json
+      copper.json
+      pcb-dump.json
+      pour.json
+      route-result.json
+```
+
+`pcb-flow` 只读 `current.json` 指向的 run；`.wishpcb` 不参与普通交接物扫描。
+
+## 测试
+
+```bash
+node pcb-exec/tests/run.js                 # 假 CLI，21 个安全回归
+node pcb-exec/tests/live-smoke.js          # 默认 dry-run，不启动客户端
+node pcb-exec/tests/live-smoke.js --allow-real-client --cli <detected-exe>
+```
+
+真实写入冒烟必须同时传 `--allow-real-client --allow-write`，且 `--project` 只能位于系统临时目录。

@@ -1,6 +1,6 @@
 'use strict';
 /**
- * 四个 pcb-* skill 的统一回归入口。
+ * 五个领域 pcb-* skill + pcb-flow 的统一回归入口。
  *
  *   node all.js            跑全部
  *   node all.js flow       只跑 pcb-flow
@@ -16,6 +16,7 @@ const H = require('./lib/harness');
 
 const SUITES = {
   req: { name: 'pcb-requirements', file: '../../pcb-requirements/tests/run.js' },
+  exec: { name: 'pcb-exec', file: '../../pcb-exec/tests/run.js' },
   mech: { name: 'pcb-layout-rules', file: '../../pcb-layout-rules/tests/run.js' },
   review: { name: 'pcb-design-review', file: '../../pcb-design-review/tests/run.js' },
   placement: { name: 'pcb-placement', file: '../../pcb-placement/tests/run.js' },

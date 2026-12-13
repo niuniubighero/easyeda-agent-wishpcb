@@ -1,21 +1,20 @@
 ---
 name: pcb-layout-rules
 description: >-
-  PCB 布局阶段的机械规则门禁。在 easyeda-eprj3 排完布局之后、交付之前，检查 eprj3 的 DRC
-  结构上抓不到的那一半：Z 向干涉与限高、双面管控（单面回流背面禁件、插拔件投影区两面禁件）、
-  插拔包络（卡体外伸/线缆出线/手指空间）、沉板连接器结构、禁布区、板厚与沉板型号匹配、
-  装配顺序矛盾、关键件尺寸与选型锁一致性、焊盘到板边间距（含接口件，不跳过）。
-  输入是 .epcb2/.eprj3 + pcb-requirements 产出的 selection.lock.json。
-  当用户说"布局对不对""检查布局""这块板能不能打样""机械干涉""沉板对不对"
-  "USB-C 底下能不能放东西""按键够不够得着""限高够不够""单面回流背面有没有件"
-  "装配顺序有没有问题"（英文：check PCB layout, mechanical clearance, enclosure fit,
-  placement review, can we fab this board）时使用。本 skill 只做机械门禁，不布线、
-  不铺铜、不改 design.json 几何——改坐标回 easyeda-eprj3。
+  PCB 布局阶段的机械、电气与美观规则门禁。在布局/布线/铺铜之后、交付之前，检查生成后端 DRC
+  结构上抓不到的那一半：Z 向干涉与限高、双面管控、插拔包络、沉板连接器结构、禁布区、板厚匹配、
+  装配顺序、关键件尺寸一致性、焊盘板边间距；native-v2 还消费 pcb-exec 的原始证据，检查 SCH/PCB DRC、
+  网表差异、真实铜拓扑、过孔环距、覆铜读回、原理图分区/文本、丝印与接口标识。
+  输入是 .epcb2/.eprj3、selection.lock.json、可选 layout.json，以及 .wishpcb/runs/<run-id>/exec 证据。
+  当用户说"布局对不对""检查布局""机械干涉""电气验收""美观检查""丝印压焊盘""覆铜有没有真的填上"
+  "USB-C 底下能不能放东西""限高够不够""单面回流背面有没有件""装配顺序有没有问题"
+  （英文：check PCB layout, mechanical clearance, electrical acceptance, aesthetic lint）时使用。
+  本 skill 只做门禁，不写工程、不布线、不铺铜、不改 design.json 几何。
 metadata:
-  version: "0.5.0"
+  version: "0.6.0"
 ---
 
-# PCB 机械规则门禁
+# PCB 机械 / 电气 / 美观规则门禁
 
 **DRC 通过 ≠ 布局合格。几何不重叠 ≠ 物理上成立。**
 
@@ -36,11 +35,11 @@ metadata:
 
 | 做 | 不做（交给谁） |
 |---|---|
-| 机械干涉、Z 向、双面、包络、沉板、禁布、装配顺序门禁 | 电气 DRC（铜间距/线宽/未布线）→ `easyeda-eprj3` |
-| 复用 eprj3 的 `drc.pcbGeometry()` 提取几何 | 改坐标、改板框 → `easyeda-eprj3` 的 `pcb.place` |
-| 报"本地无证据、必须人工验证"的项 | 布线、铺铜 → `easyeda-eprj3` / 客户端 |
-| | 需求采集、选型 → `pcb-requirements` |
-| | 独立评审报告 + 1:1 纸样 → `pcb-design-review` |
+| 机械干涉、Z 向、双面、包络、沉板、禁布、装配顺序门禁（M001–M016） | 原生写入、备份、DRC/铜/覆铜读回 → `pcb-exec` |
+| 原生证据驱动的电气验收（E001–E009） | 改坐标、改板框、布线、铺铜 → 生成后端 / `pcb-exec` |
+| 原理图与 PCB 美观硬错误（A001–A008） | 需求采集、选型 → `pcb-requirements` |
+| 复用 eprj3 的 `drc.pcbGeometry()` 提取机械几何 | 独立评审报告、verdict/ledger、三文档同步 → `pcb-design-review` |
+| 报"本地无证据、必须人工验证"的项 | 能不能打样 → **用户** |
 
 **不重写第三份几何代码。** 直接 `require` eprj3 的 `scripts/lib/drc.js` 和 `eprj3.js`，
 只在外层补三个它没给的字段（通孔标记 `hasThru`、焊盘 `thru` 层、统一的 copper 形状）。
@@ -52,14 +51,22 @@ SKILLS=${SKILLS:-~/.workbuddy/skills}    # 换成你的 skills 根：~/.claude/s
 S=$SKILLS/pcb-layout-rules/scripts
 PCB=<工程>/pcb/PCB1.epcb2     # 或 .eprj3（自动找同目录 pcb/*.epcb2）
 
-node $S/mech.js check --pcb "$PCB" --lock selection.lock.json [--layout layout.json] [--json]
-node $S/mech.js rules          # 12 条检查项清单
+node $S/mech.js check --pcb "$PCB" --lock selection.lock.json [--layout layout.json] [--native] [--json]
+node $S/mech.js rules          # 16 条机械检查项清单
 node $S/mech.js explain M007   # 某条的判据与修法
+
+node $S/electrical.js check --project <工程> [--evidence <runDir>] [--design design.json] [--stage S3] [--json]
+node $S/electrical.js rules  # E001–E009
+
+node $S/aesthetics.js check --project <工程> [--evidence <runDir>] [--design design.json] [--constraints constraints.json] [--json]
+node $S/aesthetics.js rules  # A001–A008
 ```
 
-`--layout` 可选，提供 `keepouts`（禁布区）和 `assembly_order`（装配顺序）。
+`--layout` 可选，提供 `keepouts`、`assembly_order`、`clocks`、`power_requirements` 与 `measurements`。
+`--native` 启用 M013–M016：插拔包络、时钟、天线净空和电源策略必须有实测/冻结证据，缺证据不得通过。
+电气与美观门禁只读 `.wishpcb/runs/<run-id>/exec/`，不启动客户端。
 
-## 12 条检查项
+## 16 条机械检查项
 
 每条带 `constraint_level`，对应 `pcb-placement` 的四级约束模型：机械维度全部是 **L0 冻结**
 （物理世界与产品定义决定，违反 = 候选作废，不许放宽、不许问人），只有 M012 是 L3（美观偏好，只进评分）。
@@ -78,6 +85,13 @@ node $S/mech.js explain M007   # 某条的判据与修法
 | **M010** | error | L0 | 关键件尺寸与选型锁不一致 / 锁里有但 PCB 上没有 | — |
 | **M011** | error | L0 | 装配顺序矛盾（通孔件标最后手焊但要求单面回流） | — |
 | **M012** | warn | L3 | 竖向长条板连接器不在长边 | — |
+| **M013** | error | L0 | native：插拔包络/板边实测间距与冻结数据不符或缺失 | 文档外伸量与实物不符 |
+| **M014** | error | L1 | 时钟路径长度、参考层、参考地焊盘不满足冻结约束 | — |
+| **M015** | error | L0 | `kind=antenna` 的天线净空区被器件、铜或其它对象侵入 | — |
+| **M016** | error | L1 | 电源回路面积、反馈布线、去耦距离缺测量或超限 | — |
+
+电气 E001–E009 见 [`references/electrical-rules.md`](references/electrical-rules.md)。
+美观 A001–A008 见 [`references/aesthetic-rules.md`](references/aesthetic-rules.md)。
 
 ## 工作流程
 
@@ -126,9 +140,10 @@ exit 1 = 有阻断项，不许交付。
 
 机械门禁通过 **不等于** 可以打样。还差：
 
-1. `easyeda-eprj3` 的电气 DRC（`build.js` 五道门）
-2. `pcb-design-review` 的独立评审
-3. **1:1 纸样比对** —— 唯一真正独立于执行者的验证，不许省
+1. native-v2 的电气验收：`electrical.js check`
+2. native-v2 的美观门禁：`aesthetics.js check`
+3. `pcb-design-review` 的独立评审与三文档同步
+4. **1:1 纸样比对** —— 唯一真正独立于执行者的物理验证，不许省
 
 ## 硬规则（不可协商）
 
@@ -169,7 +184,9 @@ exit 1 = 有阻断项，不许交付。
 
 ## 参考文档
 
-- `references/mech-rules.md` — 12 条检查项的完整判据、坐标口径、修复方向
+- `references/mech-rules.md` — 机械检查项的完整判据、坐标口径、修复方向
+- `references/electrical-rules.md` — E001–E009 电气验收判据与证据要求
+- `references/aesthetic-rules.md` — A001–A008 美观硬错误与风格警告边界
 - `references/eprj3-gaps.md` — eprj3 DRC 的覆盖边界实测（哪些它管、哪些不管）
 
 ## 回归测试
@@ -179,6 +196,6 @@ node $SKILLS/pcb-layout-rules/tests/run.js
 node $SKILLS/pcb-flow/tests/all.js mech
 ```
 
-M001–M012 每条都有"该抓的抓住"和"不该误报的不报"两类用例，另有基准板必须 exit 0 的前置断言（基准不干净，后面所有"抓到了"都不可信）。
+M001–M016 每条都有"该抓的抓住"和"不该误报的不报"两类用例；E001–E009 与 A001–A008 也各有正反 fixture。基准板必须 exit 0（基准不干净，后面所有"抓到了"都不可信）。
 
 fixture 用合成 `.epcb2`（`pcb-flow/tests/lib/fixtures.js` 的 `epcb2()`），每个违规都是手工摆出来的。**生成器的文档顺序有讲究**：所有 `COMPONENT`/`ATTR` 必须留在 PCB 文档内，之后才开 `FOOTPRINT` 文档 —— 把 FOOTPRINT 文档紧跟每个器件的 ATTR 之后写，第二个器件的 COMPONENT 会落进上一个 FOOTPRINT 文档，`pcbGeometry` 只解析出 1 个 footprint，所有"额外器件"的违规用例会静默变成空断言。

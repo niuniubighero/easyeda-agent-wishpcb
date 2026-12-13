@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.6.0 — 2026-12-13
+
+**吸收 eda-flow-agent 的五类能力，但按 wishpcb 的“多 skill + 薄编排 + 机器门禁”架构重写。**
+
+- 新增 `pcb-exec`：嘉立创/EasyEDA Pro CLI 的唯一安全执行适配器。支持官方探测器、能力协商、CLI 自有会话、工程/文档 UUID 双锁、白名单操作计划、stdin `--code-file -`、可验证备份、保存后磁盘稳定哈希、读回证据、manifest/current 指针。写入必须显式 `--allow-write`；超时标 `UNKNOWN`，禁止自动重放副作用。
+- 新增 `.wishpcb/runs/<run-id>` run 级证据与 `.wishpcb/current.json` 指针；`flow.js` 不再递归选取备份/证据目录里的 PCB。
+- `pcb-flow` 新增 `legacy` / `native-v2` profile、`--native`、`--profile`、`--route manual-assisted|auto`，阶段从 7 个调整为 8 个（新增 S4.5），规则扩展至 F001–F030。
+- `pcb-layout-rules` 新增电气门禁 `electrical.js`（E001–E009）与美观门禁 `aesthetics.js`（A001–A008）；`mech.js` 扩展 M013–M016，覆盖插拔包络实测、时钟约束、天线净空、电源回路/反馈/去耦。
+- `pcb-design-review` 评审包升级到 schema v2，新增 `review-state.js`、`docs-sync.js`、`lib/verdict.js`，支持 fresh verdict、输入/评审包哈希失效、P0/P1 ledger、`open → fixed → verified`、两轮返工升级，以及 DESIGN/BOM/CHECKLIST 三文档同步（R017–R023）。
+- 安装器从 5 个 skill 扩展到 6 个；统一回归入口新增 `exec` 套件。当前 **220 领域用例 + 35 装配器用例全绿**。
+- 真实客户端写入冒烟必须同时显式传 `--allow-real-client --allow-write`，且只允许系统临时目录内的合成工程；默认 smoke 只打印步骤，不启动客户端。
+- 审查后补强：操作计划缺 `projectRoot` 不再崩溃；连续写操作分别记录各自 before/after 磁盘哈希；native-v2 的 `pcb-dump.json` 在布局评分前替换为当前 run 证据；`review.js` 对损坏的 `current.json/manifest.json` 做防护；E005 铜拓扑检查改用空间网格，避免大板上 O(n²) 接触判断。
+
 ## 0.5.1 — 2026-12-12
 
 **Top-K 真布线验证接入 score；真实工程实证暴露的三个缺口全部修复。**

@@ -13,6 +13,8 @@ const H = require('../../pcb-flow/tests/lib/harness');
 const F = require('../../pcb-flow/tests/lib/fixtures');
 
 const MECH = H.skillScript('pcb-layout-rules', 'mech.js');
+const ELECTRICAL = H.skillScript('pcb-layout-rules', 'electrical.js');
+const AESTHETICS = H.skillScript('pcb-layout-rules', 'aesthetics.js');
 const s = new H.Suite('pcb-layout-rules');
 
 const BW = 40; // 板宽 mm（长宽比 1.33 < 1.5，避开 M012 干扰）
@@ -37,7 +39,7 @@ function baseSpec(extraComps = []) {
 function baseLock(over = {}) { return F.goodLock(over); }
 
 /** 跑一次 mech check。spec/lock/layout 都可覆盖。 */
-function check({ spec, lock, layout } = {}) {
+function check({ spec, lock, layout, native } = {}) {
   const d = H.mkTmp('mech');
   try {
     const pcb = F.writePcb(d, 'x.epcb2', spec || baseSpec());
@@ -49,6 +51,7 @@ function check({ spec, lock, layout } = {}) {
       H.write(lf, layout);
       args.push('--layout', lf);
     }
+    if (native) args.push('--native');
     return H.run(MECH, args);
   } finally { H.rmrf(d); }
 }
@@ -395,6 +398,205 @@ s.test('CLI：rules / explain 正常', () => {
   H.code(e, 0, 'explain 应成功');
   H.ok(/沉板/.test(e.stdout), 'explain M007 应讲沉板');
   H.code(H.run(MECH, ['explain', 'M999']), 2, '未知检查项应 exit 2');
+});
+
+// ---------------------------------------------------------------- M013–M016
+s.test('M013：native 模式缺插拔实测包络 → 阻断', () => {
+  const r = check({ native: true });
+  H.hasCode(r.json.findings, 'M013', '插拔件缺实测数据必须拦', 'error');
+});
+
+s.test('M013：实测外伸与冻结值不一致 → 阻断', () => {
+  const r = check({
+    native: true,
+    layout: { measurements: { plug_envelopes: [{ ref: 'J1', overhang_mm: 1.8, board_edge_clearance_mm: 0.5 }] } },
+  });
+  H.hasCode(r.json.findings, 'M013', '外伸量漂移必须拦', 'error');
+});
+
+s.test('M013：实测一致 → 不报', () => {
+  const r = check({
+    native: true,
+    layout: { measurements: { plug_envelopes: [{ ref: 'J1', overhang_mm: 0.8, board_edge_clearance_mm: 0.5 }] } },
+  });
+  H.noCode(r.json.findings, 'M013', '实测一致不该报');
+});
+
+s.test('M014：时钟约束缺实测路径 → 阻断', () => {
+  const r = check({ layout: { clocks: [{ net: 'CLK_40M', max_length_mil: 800, reference_layer: 'GND' }] } });
+  H.hasCode(r.json.findings, 'M014', '缺时钟测量不得通过', 'error');
+});
+
+s.test('M014：时钟路径超长 → 阻断', () => {
+  const r = check({ layout: { clocks: [{ net: 'CLK_40M', max_length_mil: 800, reference_layer: 'GND' }], measurements: { clock_paths: [{ net: 'CLK_40M', length_mil: 900, reference_layer: 'GND', ground_pad_refs: [] }] } } });
+  H.hasCode(r.json.findings, 'M014', '超长必须拦', 'error');
+});
+
+s.test('M015：天线净空区被器件占用 → 阻断', () => {
+  const r = check({
+    spec: baseSpec([F.comp('ANT1', { x: 100, y: 100, w: 80, h: 80 })]),
+    layout: { keepouts: [{ name: 'antenna', kind: 'antenna', x1: 0, y1: 0, x2: 200, y2: 200 }] },
+  });
+  H.hasCode(r.json.findings, 'M015', '天线净空侵入必须拦', 'error');
+});
+
+s.test('M016：电源策略缺测量 → 阻断', () => {
+  const r = check({ layout: { power_requirements: [{ name: 'VCC', max_loop_area_mm2: 20 }] } });
+  H.hasCode(r.json.findings, 'M016', '缺电源测量不得通过', 'error');
+});
+
+s.test('M016：电源回路面积超限 → 阻断', () => {
+  const r = check({ layout: { power_requirements: [{ name: 'VCC', max_loop_area_mm2: 20 }], measurements: { power: [{ name: 'VCC', loop_area_mm2: 35 }] } } });
+  H.hasCode(r.json.findings, 'M016', '回路面积超限必须拦', 'error');
+});
+
+// ---------------------------------------------------------------- electrical / aesthetics
+function makeRun(files) {
+  const d = H.mkTmp('evidence');
+  for (const [rel, content] of Object.entries(files)) H.write(path.join(d, rel), content);
+  return d;
+}
+
+function goodElectricalFiles(over = {}) {
+  return Object.assign({
+    'exec/sch-drc.json': { result: [] },
+    'exec/pcb-drc.json': { result: { violations: [], complete: true } },
+    'exec/route-result.json': { status: 'completed', unroutedCount: 0 },
+    'exec/netlist-diff.json': { diff: [] },
+    'exec/design-rules.json': { viaAnnularMinMil: 5 },
+    'exec/copper.json': {
+      counts: { lines: 1, arcs: 0, vias: 0, pads: 2, components: 0, pours: 0, poured: 0 },
+      lines: [{ id: 'L1', net: 'N1', layer: 1, startX: 0, startY: 0, endX: 10, endY: 0, width: 10 }],
+      arcs: [], vias: [], pads: [{ id: 'P1', net: 'N1', x: 0, y: 0 }, { id: 'P2', net: 'N1', x: 10, y: 0 }],
+      components: [], pours: [], poured: [],
+    },
+    'exec/pour.json': { borders: [], poured: [] },
+  }, over);
+}
+
+function runElectrical(files, extraArgs = []) {
+  const d = makeRun(files);
+  try {
+    return H.run(ELECTRICAL, ['check', '--evidence', d, '--json', ...extraArgs]);
+  } finally { H.rmrf(d); }
+}
+
+s.test('electrical：完整合格证据 → exit 0', () => {
+  const r = runElectrical(goodElectricalFiles());
+  H.code(r, 0, `合格电气证据不该阻断：${JSON.stringify(r.json && r.json.findings)}`);
+});
+
+s.test('electrical：缺证据 → E002 阻断', () => {
+  const r = runElectrical({});
+  H.code(r, 1, '缺证据必须阻断');
+  H.hasCode(r.json.findings, 'E002', '应报 PCB DRC 证据缺失', 'error');
+});
+
+s.test('electrical：PCB DRC INCOMPLETE_RESULT → E002', () => {
+  const r = runElectrical(goodElectricalFiles({ 'exec/pcb-drc.json': { result: { code: 'INCOMPLETE_RESULT', violations: [] } } }));
+  H.hasCode(r.json.findings, 'E002', '不完整 DRC 不得视为通过', 'error');
+});
+
+s.test('electrical：未布线 manual-required → E003', () => {
+  const r = runElectrical(goodElectricalFiles({ 'exec/route-result.json': { status: 'manual-required', unroutedCount: 3 } }));
+  H.hasCode(r.json.findings, 'E003', '人工未完成不得放行', 'error');
+});
+
+s.test('electrical：网表差异 → E004', () => {
+  const r = runElectrical(goodElectricalFiles({ 'exec/netlist-diff.json': { diff: [{ type: 'net' }] } }));
+  H.hasCode(r.json.findings, 'E004', '网表差异必须拦', 'error');
+});
+
+s.test('electrical：浮铜/跨网/断路 → E005', () => {
+  const floating = goodElectricalFiles({ 'exec/copper.json': { counts: { lines: 1, arcs: 0, vias: 0, pads: 0, components: 0, pours: 0, poured: 0 }, lines: [{ id: 'L1', net: '', startX: 0, startY: 0, endX: 5, endY: 0 }], arcs: [], vias: [], pads: [], components: [], pours: [], poured: [] } });
+  H.hasCode(runElectrical(floating).json.findings, 'E005', '空网络浮铜必须拦', 'error');
+
+  const cross = goodElectricalFiles({ 'exec/copper.json': { counts: { lines: 0, arcs: 0, vias: 0, pads: 2, components: 0, pours: 0, poured: 0 }, lines: [], arcs: [], vias: [], pads: [{ id: 'P1', net: 'N1', x: 0, y: 0 }, { id: 'P2', net: 'N2', x: 0, y: 0 }], components: [], pours: [], poured: [] } });
+  H.hasCode(runElectrical(cross).json.findings, 'E005', '跨网接触必须拦', 'error');
+
+  const broken = goodElectricalFiles({ 'exec/copper.json': { counts: { lines: 0, arcs: 0, vias: 0, pads: 2, components: 0, pours: 0, poured: 0 }, lines: [], arcs: [], vias: [], pads: [{ id: 'P1', net: 'N1', x: 0, y: 0 }, { id: 'P2', net: 'N1', x: 100, y: 100 }], components: [], pours: [], poured: [] } });
+  H.hasCode(runElectrical(broken).json.findings, 'E005', '断路必须拦', 'error');
+});
+
+s.test('electrical：过孔环距不足 → E006', () => {
+  const files = goodElectricalFiles({
+    'exec/copper.json': { counts: { lines: 0, arcs: 0, vias: 1, pads: 0, components: 0, pours: 0, poured: 0 }, lines: [], arcs: [], vias: [{ id: 'V1', net: 'N1', x: 0, y: 0, holeDiameter: 12, diameter: 18 }], pads: [], components: [], pours: [], poured: [] },
+  });
+  H.hasCode(runElectrical(files).json.findings, 'E006', '环距 3mil < 5mil 必须拦', 'error');
+});
+
+s.test('electrical：覆铜只有边框没有填充 → E007', () => {
+  const files = goodElectricalFiles({
+    'exec/pour.json': { borders: [{ id: 'POUR1', net: 'GND' }], poured: [] },
+    'exec/copper.json': { counts: { lines: 1, arcs: 0, vias: 0, pads: 2, components: 0, pours: 1, poured: 0 }, lines: [{ id: 'L1', net: 'N1', startX: 0, startY: 0, endX: 10, endY: 0 }], arcs: [], vias: [], pads: [{ id: 'P1', net: 'N1', x: 0, y: 0 }, { id: 'P2', net: 'N1', x: 10, y: 0 }], components: [], pours: [{ id: 'POUR1', net: 'GND' }], poured: [] },
+  });
+  H.hasCode(runElectrical(files).json.findings, 'E007', '未读回真实填充必须拦', 'error');
+});
+
+s.test('electrical：铜对象计数不一致 → E008', () => {
+  const files = goodElectricalFiles();
+  files['exec/copper.json'].counts.pads = 99;
+  H.hasCode(runElectrical(files).json.findings, 'E008', '静默截断必须拦', 'error');
+});
+
+function goodAestheticFiles(over = {}) {
+  return Object.assign({
+    design: {
+      version: '1.0.0',
+      parts: [{ id: 'J1', role: 'connector' }, { id: 'R1' }],
+      schematic: {
+        zones: [{ name: 'power', refs: ['J1'] }, { name: 'signal', refs: ['R1'] }],
+        parts: [{ id: 'J1', orientation: 'left', signalDirection: 'right' }, { id: 'R1', orientation: 'right', signalDirection: 'left' }],
+      },
+    },
+    constraints: { aesthetics: { gridMil: 10, edgeClearanceMil: 5, silkMinHeightMil: 30, silkMinLineWidthMil: 5 } },
+    'exec/sch-texts.json': { page: { x1: 0, y1: 0, x2: 100, y2: 100 }, items: [{ text: 'VCC', bbox: { x1: 1, y1: 1, x2: 9, y2: 9 } }] },
+    'exec/pcb-dump.json': { outline: { x1: 0, y1: 0, x2: 100, y2: 100 }, components: [{ designator: 'R1', x: 10, y: 10, rotation: 0 }] },
+    'exec/copper.json': { boardOutline: { x1: 0, y1: 0, x2: 100, y2: 100 }, components: [{ designator: 'R1', x: 10, y: 10, rotation: 0 }], lines: [], vias: [], pads: [{ id: 'P1', net: 'N1', x: 50, y: 50, width: 20, height: 20 }], pours: [], poured: [] },
+    'exec/silkscreen.json': { items: [{ ref: 'J1', text: 'J1 PIN1 +', bbox: { x1: 20, y1: 20, x2: 30, y2: 30 }, heightMil: 40, lineWidthMil: 6, layer: 'top', pin1: true, polarity: true }] },
+  }, over);
+}
+
+function runAesthetics(files) {
+  const d = makeRun(files);
+  try {
+    const designFile = path.join(d, 'design.json');
+    H.write(designFile, files.design || {});
+    const constraintsFile = path.join(d, 'constraints.json');
+    H.write(constraintsFile, files.constraints || {});
+    return H.run(AESTHETICS, ['check', '--evidence', d, '--design', designFile, '--constraints', constraintsFile, '--json']);
+  } finally { H.rmrf(d); }
+}
+
+s.test('aesthetics：合格证据 → exit 0', () => {
+  const r = runAesthetics(goodAestheticFiles());
+  H.code(r, 0, `合格美观证据不该阻断：${JSON.stringify(r.json && r.json.findings)}`);
+});
+
+s.test('aesthetics：功能分区缺失 → A001', () => {
+  const files = goodAestheticFiles();
+  delete files.design.schematic.zones;
+  H.hasCode(runAesthetics(files).json.findings, 'A001', '缺分区必须拦', 'error');
+});
+
+s.test('aesthetics：文本重叠 → A003', () => {
+  const files = goodAestheticFiles({ 'exec/sch-texts.json': { page: { x1: 0, y1: 0, x2: 100, y2: 100 }, items: [{ text: 'A', bbox: { x1: 0, y1: 0, x2: 10, y2: 10 } }, { text: 'B', bbox: { x1: 5, y1: 5, x2: 15, y2: 15 } }] } });
+  H.hasCode(runAesthetics(files).json.findings, 'A003', '文本重叠必须拦', 'error');
+});
+
+s.test('aesthetics：板边间距不足 → A005', () => {
+  const files = goodAestheticFiles({ 'exec/copper.json': { boardOutline: { x1: 0, y1: 0, x2: 100, y2: 100 }, components: [], lines: [{ id: 'L1', net: 'N1', startX: 1, startY: 50, endX: 20, endY: 50 }], vias: [], pads: [], pours: [], poured: [] } });
+  H.hasCode(runAesthetics(files).json.findings, 'A005', '实测板边不足必须拦', 'error');
+});
+
+s.test('aesthetics：丝印压焊盘 → A006', () => {
+  const files = goodAestheticFiles({ 'exec/silkscreen.json': { items: [{ ref: 'J1', text: 'J1 PIN1 +', bbox: { x1: 45, y1: 45, x2: 55, y2: 55 }, heightMil: 40, lineWidthMil: 6, layer: 'top', pin1: true, polarity: true }] } });
+  H.hasCode(runAesthetics(files).json.findings, 'A006', '丝印压焊盘必须拦', 'error');
+});
+
+s.test('aesthetics：接口缺 1 脚标识 → A008', () => {
+  const files = goodAestheticFiles({ 'exec/silkscreen.json': { items: [{ ref: 'J1', text: 'J1', bbox: { x1: 20, y1: 20, x2: 30, y2: 30 }, heightMil: 40, lineWidthMil: 6, layer: 'top' }] } });
+  H.hasCode(runAesthetics(files).json.findings, 'A008', '接口标识必须拦', 'error');
 });
 
 module.exports = s;

@@ -8,9 +8,14 @@
  *
  * 基准项目（base）尽量干净，每个违规用例只改一处。
  */
+const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 const H = require('../../pcb-flow/tests/lib/harness');
 const F = require('../../pcb-flow/tests/lib/fixtures');
+const V = require('../scripts/lib/verdict');
+const reviewState = require('../scripts/review-state');
+const docsSync = require('../scripts/docs-sync');
 
 const REVIEW = H.skillScript('pcb-design-review', 'review.js');
 const s = new H.Suite('pcb-design-review');
@@ -337,6 +342,185 @@ s.test('CLI：rules / explain 正常', () => {
   const e = H.run(REVIEW, ['explain', 'R006']);
   H.code(e, 0, 'explain 应成功');
   H.code(H.run(REVIEW, ['explain', 'R999']), 2, '未知检查项应 exit 2');
+});
+
+// ---------------------------------------------------------------- 原生评审状态 / 三文档
+function shaText(s) { return crypto.createHash('sha256').update(s).digest('hex'); }
+
+function makeNativeProject(files = {}, runFiles = {}) {
+  const d = proj(Object.assign(baseFiles(), files));
+  const runDir = path.join(d, '.wishpcb', 'runs', 'r1');
+  for (const [rel, content] of Object.entries(runFiles)) H.write(path.join(runDir, rel), content);
+  const manifestPath = path.join(runDir, 'manifest.json');
+  if (!fs.existsSync(manifestPath)) H.write(manifestPath, { schema: 'pcb-exec/manifest/1', status: 'passed', evidence: { sha256: 'evidence' } });
+  const manifestSha256 = V.sha256File(manifestPath);
+  H.write(path.join(d, '.wishpcb', 'current.json'), { schema: 'pcb-exec/current/1', runId: 'r1', runDir: 'runs/r1', manifestPath: 'runs/r1/manifest.json', manifestSha256, profile: 'native-v2', status: 'passed' });
+  return d;
+}
+
+function verdict(over = {}) {
+  return Object.assign({
+    schema: V.VERDICT_SCHEMA,
+    stage: 'S5',
+    status: 'passed',
+    reviewer: 'fresh-reviewer',
+    executor: 'implementer',
+    reviewPackageSha256: 'pkg-hash',
+    inputHashes: { design: 'design-hash' },
+    startedAt: '2026-12-13T00:00:00Z',
+    finishedAt: '2026-12-13T00:01:00Z',
+    statusHistory: [{ status: 'pending', at: '2026-12-13T00:00:00Z' }, { status: 'reviewing', at: '2026-12-13T00:00:30Z' }, { status: 'passed', at: '2026-12-13T00:01:00Z' }],
+    findings: [],
+    ok: true,
+  }, over);
+}
+
+function ledger(issues = []) {
+  return { schema: V.LEDGER_SCHEMA, issues };
+}
+
+s.test('docs-sync：三文档齐全且 CHECKLIST 有证据 → 通过', () => {
+  const d = proj({
+    'DESIGN.md': '# Design\nversion: 1.0.0\n',
+    'BOM.csv': baseBom(),
+    'CHECKLIST.md': '# Checklist\nversion: 1.0.0\n- [x] 电气门禁 evidence: .wishpcb/runs/r1/exec/pcb-drc.json\n',
+  });
+  try {
+    const r = docsSync.verify({ project: d, version: '1.0.0' });
+    H.eq(r.findings.length, 0, `三文档同步不该报错：${JSON.stringify(r.findings)}`);
+  } finally { H.rmrf(d); }
+});
+
+s.test('docs-sync：缺文档 → R017；版本漂移 → R018；勾选无证据 → R019', () => {
+  const d = proj({ 'DESIGN.md': '# Design\nversion: 0.9.0\n', 'CHECKLIST.md': '- [x] 已检查\n' });
+  try {
+    const r = docsSync.verify({ project: d, version: '1.0.0' });
+    const c = r.findings.map((f) => f.code);
+    H.ok(c.includes('R017'), '缺 BOM 应报 R017');
+    H.ok(c.includes('R018'), '版本漂移应报 R018');
+    H.ok(c.includes('R019'), '勾选无证据应报 R019');
+  } finally { H.rmrf(d); }
+});
+
+s.test('review-state：缺 verdict → R022', () => {
+  const d = makeNativeProject();
+  try {
+    const r = reviewState.verify({ project: d, stage: 'S5' });
+    H.eq(r.ok, false, '缺 verdict 必须阻断');
+    H.hasCode(r.findings, 'R022', '应报必跑评审缺失', 'error');
+  } finally { H.rmrf(d); }
+});
+
+s.test('review-state：评审者与执行者相同 → R022', () => {
+  const d = makeNativeProject({}, {
+    'review/final-review.json': verdict({ reviewer: 'same', executor: 'same' }),
+    'review/sch-review.json': verdict({ stage: 'S3' }),
+  });
+  try {
+    const r = reviewState.verify({ project: d, stage: 'S5' });
+    H.hasCode(r.findings, 'R022', '自评必须拦', 'error');
+  } finally { H.rmrf(d); }
+});
+
+s.test('review-state：P0 open / fixed 未 verified → R020', () => {
+  const open = makeNativeProject({}, {
+    'review/final-review.json': verdict(),
+    'review/sch-review.json': verdict({ stage: 'S3' }),
+    'review/ledger.json': ledger([{ id: 'I1', priority: 'P0', status: 'open', history: [{ status: 'open' }] }]),
+  });
+  try {
+    H.hasCode(reviewState.verify({ project: open, stage: 'S5' }).findings, 'R020', 'P0 open 必须拦', 'error');
+  } finally { H.rmrf(open); }
+
+  const fixed = makeNativeProject({}, {
+    'review/final-review.json': verdict(),
+    'review/sch-review.json': verdict({ stage: 'S3' }),
+    'review/ledger.json': ledger([{ id: 'I1', priority: 'P0', status: 'fixed', history: [{ status: 'open' }, { status: 'fixed' }] }]),
+  });
+  try {
+    H.hasCode(reviewState.verify({ project: fixed, stage: 'S5' }).findings, 'R020', 'fixed 不等于通过', 'error');
+  } finally { H.rmrf(fixed); }
+});
+
+s.test('review-state：输入哈希变化 → 旧 verdict 失效 R020', () => {
+  const d = makeNativeProject({}, {
+    'review/final-review.json': verdict({ inputHashes: { design: 'old' } }),
+    'review/sch-review.json': verdict({ stage: 'S3', inputHashes: { design: 'old' } }),
+  });
+  try {
+    const r = reviewState.verify({ project: d, stage: 'S5', inputHashes: { design: 'new' } });
+    H.hasCode(r.findings, 'R020', '设计变化后旧 verdict 必须失效', 'error');
+  } finally { H.rmrf(d); }
+});
+
+s.test('review-state：非法 issue 跳转与两轮返工升级', () => {
+  const illegal = makeNativeProject({}, {
+    'review/final-review.json': verdict(),
+    'review/sch-review.json': verdict({ stage: 'S3' }),
+    'review/ledger.json': ledger([{ id: 'I1', priority: 'P0', status: 'verified', history: [{ status: 'open' }, { status: 'verified' }] }]),
+  });
+  try {
+    H.hasCode(reviewState.verify({ project: illegal, stage: 'S5' }).findings, 'R020', 'open→verified 非法', 'error');
+  } finally { H.rmrf(illegal); }
+
+  const esc = makeNativeProject({}, {
+    'review/final-review.json': verdict(),
+    'review/sch-review.json': verdict({ stage: 'S3' }),
+    'review/ledger.json': ledger([{ id: 'I1', priority: 'P1', rootCause: 'same', status: 'fixed', rounds: 2, history: [{ status: 'open' }, { status: 'fixed' }] }]),
+  });
+  try {
+    H.hasCode(reviewState.verify({ project: esc, stage: 'S5' }).findings, 'R020', '同根因两轮失败必须升级', 'error');
+  } finally { H.rmrf(esc); }
+});
+
+s.test('review-state：非法评审状态流转 → R020', () => {
+  const d = makeNativeProject({}, {
+    'exec/session.json': {},
+    'exec/capabilities.json': { ok: true },
+    'exec/operations.jsonl': '{}\n',
+    'exec/sch-drc.json': { result: [] },
+    'review/final-review.json': verdict({ status: 'passed', statusHistory: [{ status: 'pending' }, { status: 'passed' }] }),
+    'review/sch-review.json': verdict({ stage: 'S3' }),
+  });
+  try {
+    H.hasCode(reviewState.verify({ project: d, stage: 'S5' }).findings, 'R020', 'pending→passed 非法', 'error');
+  } finally { H.rmrf(d); }
+});
+
+s.test('review-state：缺原始执行证据 → R021', () => {
+  const d = makeNativeProject({}, {
+    'review/final-review.json': verdict(),
+    'review/sch-review.json': verdict({ stage: 'S3' }),
+  });
+  try {
+    H.hasCode(reviewState.verify({ project: d, stage: 'S5' }).findings, 'R021', '缺 exec 原始证据必须拦', 'error');
+  } finally { H.rmrf(d); }
+});
+
+s.test('review-state：manifest 哈希不匹配 → R021', () => {
+  const d = makeNativeProject({}, {
+    'review/final-review.json': verdict(),
+    'review/sch-review.json': verdict({ stage: 'S3' }),
+  });
+  try {
+    const currentPath = path.join(d, '.wishpcb', 'current.json');
+    const cur = JSON.parse(fs.readFileSync(currentPath, 'utf8'));
+    cur.manifestSha256 = shaText('tampered');
+    H.write(currentPath, cur);
+    H.hasCode(reviewState.verify({ project: d, stage: 'S5' }).findings, 'R021', '证据哈希不匹配必须拦', 'error');
+  } finally { H.rmrf(d); }
+});
+
+s.test('review.js --native：缺三文档与 verdict → R017/R022/R023', () => {
+  const d = makeNativeProject();
+  try {
+    const r = H.run(REVIEW, ['verify', '--project', d, '--native', '--json']);
+    H.code(r, 1, '原生模式缺同步材料必须阻断');
+    const c = codes(r);
+    H.ok(c.includes('R017'), '应报三文档缺失');
+    H.ok(c.includes('R022'), '应报 fresh 评审缺失');
+    H.ok(c.includes('R023'), '应报最终导出缺失');
+  } finally { H.rmrf(d); }
 });
 
 module.exports = s;

@@ -63,6 +63,10 @@ const RULES = {
   M010: { level: 'error', constraint_level: 'L0', text: '关键件尺寸与选型锁不一致' },
   M011: { level: 'error', constraint_level: 'L0', text: '装配顺序矛盾' },
   M012: { level: 'warn', constraint_level: 'L3', text: '竖向长条板接口位置不当' },
+  M013: { level: 'error', constraint_level: 'L0', text: '插拔包络/板边实测间距与冻结数据不符' },
+  M014: { level: 'error', constraint_level: 'L1', text: '时钟路径、参考层或参考地不满足冻结约束' },
+  M015: { level: 'error', constraint_level: 'L0', text: '天线净空区被铜、器件或丝印侵入' },
+  M016: { level: 'error', constraint_level: 'L1', text: '电源回路、反馈布线或去耦策略未验证/不满足' },
 };
 
 // 焊盘到板边最小间距。接口件不跳过 —— 12-04 的检查器跳过了 J1/J2，
@@ -82,6 +86,10 @@ const EXPLAIN = {
   M010: '选型锁冻结的尺寸不许在布局阶段偷改。改了要回 pcb-requirements 重跑选型。',
   M011: '写出焊接与装配步骤（先焊哪面、二次回流、外壳怎么扣），任何"先装 A 才能焊 B"的组合即违规。',
   M012: '竖向长条板：USB-C 放长边（宽边）居中，按键靠边角并保证插线时手指可及（BOOT 与 USB 同端）。',
+  M013: '插拔件不能只查包络是否被占，还要实测本体相对板边的外伸量是否与选型锁冻结值一致；尺寸缺失时标"未获取"并阻断。',
+  M014: '时钟约束来自已冻结需求/布局测量：路径长度、参考层、参考地焊盘必须全部有证据。没有测量数据不得猜通过。',
+  M015: '天线净空区是 L0。器件、铜、丝印都不得侵入；净空边界只能来自需求或器件手册。',
+  M016: '电源回路面积、反馈布线、去耦位置属于功能电气约束。没有策略或测量证据时列为待确认，不能自动通过。',
 };
 
 // ---------------------------------------------------------------- 工具
@@ -235,7 +243,7 @@ function padRect(p) {
 
 // ---------------------------------------------------------------- 检查
 function check(opts) {
-  const { geo, lock, layout } = opts;
+  const { geo, lock, layout, native } = opts;
   const findings = [];
   const add = (code, msg, extra = {}) => findings.push({ code, level: RULES[code].level, constraint_level: RULES[code].constraint_level, msg, ...extra });
 
@@ -433,26 +441,31 @@ function check(opts) {
     // ② 焊盘必须全在板上 —— 已在 M003 覆盖
   }
 
-  // ---- M008 禁布区
+  // ---- M008 / M015 禁布区（天线净空单独报 M015）
   const keepouts = (layout && layout.keepouts) || [];
   for (const ko of keepouts) {
     const kr = { x1: ko.x1, y1: ko.y1, x2: ko.x2, y2: ko.y2 };
     const koSide = ko.side || 'both';
+    const antenna = String(ko.kind || '').toLowerCase() === 'antenna';
+    const code = antenna ? 'M015' : 'M008';
+    const label = ko.name || (antenna ? '天线净空区' : '未命名');
     for (const fp of geo.footprints) {
       if (koSide !== 'both' && fp.layer !== koSide) continue;
       if (rectsOverlap(kr, fp.rect)) {
-        add('M008', `禁布区「${ko.name || '未命名'}」被 ${fp.ref} 占用`, {
-          ref: fp.ref, fix: `把 ${fp.ref} 移出禁布区。禁布区是 L0 冻结约束 —— 不许缩小禁布区来迁就布局；要改回 S1 重走人确认`,
+        add(code, `${antenna ? '天线净空区' : '禁布区'}「${label}」被 ${fp.ref} 占用`, {
+          ref: fp.ref, fix: `把 ${fp.ref} 移出${antenna ? '天线净空区' : '禁布区'}。这是 L0 冻结约束 —— 不许缩小区域来迁就布局；要改回 S1 重走人确认`,
         });
       }
     }
     for (const c of geo.copper) {
-      if (c.kind !== 'track') continue;
-      if (koSide !== 'both' && c.layer !== koSide) continue;
-      const tr = { x1: Math.min(c.x1, c.x2), y1: Math.min(c.y1, c.y2), x2: Math.max(c.x1, c.x2), y2: Math.max(c.y1, c.y2) };
-      if (rectsOverlap(kr, tr)) {
-        add('M008', `禁布区「${ko.name || '未命名'}」内有走铜`, {
-          fix: '天线区/结构凸台内不许走铜',
+      if (koSide !== 'both' && c.layer !== koSide && c.layer !== 'thru') continue;
+      let cr = null;
+      if (c.rect) cr = c.rect;
+      else if (c.kind === 'track') cr = { x1: Math.min(c.x1, c.x2), y1: Math.min(c.y1, c.y2), x2: Math.max(c.x1, c.x2), y2: Math.max(c.y1, c.y2) };
+      if (!cr) continue;
+      if (rectsOverlap(kr, cr)) {
+        add(code, `${antenna ? '天线净空区' : '禁布区'}「${label}」内有${c.kind === 'pad' ? '焊盘' : c.kind === 'via' ? '过孔' : c.kind === 'pour' ? '铺铜' : '走铜'}`, {
+          fix: antenna ? '天线净空区内不得有任何铜、器件或丝印' : '天线区/结构凸台内不许走铜',
         });
       }
     }
@@ -534,6 +547,63 @@ function check(opts) {
     }
   }
 
+  // ---- M013 插拔包络与板边实测间距
+  const measurements = (layout && layout.measurements) || {};
+  const plugMeasurements = measurements.plug_envelopes || measurements.plugEnvelopes || [];
+  for (const lk of (lock.items || [])) {
+    if (!lk.pluggable) continue;
+    const m = plugMeasurements.find((x) => x && x.ref === lk.ref);
+    if (!m) {
+      if (native) add('M013', `${lk.ref} 是插拔件，但缺原生实测插拔包络数据`, { ref: lk.ref, fix: '用 pcb-exec 导出实测包络与板边间距；不得用封装 bbox 猜测' });
+      continue;
+    }
+    if (empty(m.overhang_mm)) add('M013', `${lk.ref} 的实测外伸量未获取`, { ref: lk.ref, fix: '补齐 overhang_mm；尺寸不许猜' });
+    else if (!empty(lk.overhang_mm) && Math.abs(Number(m.overhang_mm) - Number(lk.overhang_mm)) > 0.05) {
+      add('M013', `${lk.ref} 实测外伸 ${m.overhang_mm}mm 与选型锁冻结值 ${lk.overhang_mm}mm 不一致`, { ref: lk.ref, fix: '按供应商图纸重新定位连接器，或回 S2 修正冻结数据' });
+    }
+    if (typeof m.board_edge_clearance_mm !== 'number') add('M013', `${lk.ref} 缺实测板边间距`, { ref: lk.ref, fix: '补齐 board_edge_clearance_mm' });
+    else if (typeof lk.min_edge_clearance_mm === 'number' && m.board_edge_clearance_mm + 0.001 < lk.min_edge_clearance_mm) {
+      add('M013', `${lk.ref} 实测板边间距 ${m.board_edge_clearance_mm}mm 小于要求 ${lk.min_edge_clearance_mm}mm`, { ref: lk.ref, fix: '内移连接器或改板框' });
+    }
+  }
+
+  // ---- M014 时钟路径 / 参考层 / 参考地
+  const clocks = (layout && layout.clocks) || [];
+  const clockMeasurements = measurements.clock_paths || measurements.clockPaths || [];
+  for (const c of clocks) {
+    const key = c.net || c.name;
+    const m = clockMeasurements.find((x) => x && (x.net || x.name) === key);
+    if (!m) { add('M014', `时钟约束 ${key || '未命名'} 缺实测路径数据`, { fix: '导出实际走线长度、参考层与参考地连接' }); continue; }
+    if (typeof m.length_mil !== 'number') add('M014', `时钟 ${key} 路径长度未获取`, { fix: '补齐 length_mil' });
+    else if (typeof c.max_length_mil === 'number' && m.length_mil > c.max_length_mil + 1e-9) add('M014', `时钟 ${key} 实测 ${m.length_mil}mil 超过上限 ${c.max_length_mil}mil`, { fix: '缩短时钟路径' });
+    if (c.reference_layer && m.reference_layer !== c.reference_layer) add('M014', `时钟 ${key} 参考层为 ${m.reference_layer || '未获取'}，要求 ${c.reference_layer}`, { fix: '调整叠层或走线层' });
+    for (const g of c.ground_pad_refs || []) {
+      const refs = m.ground_pad_refs || m.groundPadRefs || [];
+      if (!refs.includes(g)) add('M014', `时钟 ${key} 缺参考地连接 ${g}`, { fix: '补充参考地过孔/焊盘连接' });
+    }
+  }
+
+  // ---- M016 电源回路 / 反馈 / 去耦
+  const powerReqs = (layout && layout.power_requirements) || [];
+  const powerMeasurements = measurements.power || [];
+  for (const req of powerReqs) {
+    const key = req.name || req.net;
+    const m = powerMeasurements.find((x) => x && (x.name || x.net) === key);
+    if (!m) { add('M016', `电源策略 ${key || '未命名'} 缺测量证据`, { fix: '导出回路面积、反馈路径与去耦距离；不得把未知当通过' }); continue; }
+    if (typeof req.max_loop_area_mm2 === 'number') {
+      if (typeof m.loop_area_mm2 !== 'number') add('M016', `电源回路 ${key} 面积未获取`, { fix: '补齐 loop_area_mm2' });
+      else if (m.loop_area_mm2 > req.max_loop_area_mm2 + 1e-9) add('M016', `电源回路 ${key} 面积 ${m.loop_area_mm2}mm² 超过上限 ${req.max_loop_area_mm2}mm²`, { fix: '缩小功率回路' });
+    }
+    if (typeof req.max_feedback_length_mm === 'number') {
+      if (typeof m.feedback_length_mm !== 'number') add('M016', `电源 ${key} 反馈路径长度未获取`, { fix: '补齐 feedback_length_mm' });
+      else if (m.feedback_length_mm > req.max_feedback_length_mm + 1e-9) add('M016', `电源 ${key} 反馈路径 ${m.feedback_length_mm}mm 超过上限 ${req.max_feedback_length_mm}mm`, { fix: '缩短反馈布线' });
+    }
+    if (typeof req.decoupling_max_mm === 'number') {
+      if (typeof m.decoupling_distance_mm !== 'number') add('M016', `电源 ${key} 去耦距离未获取`, { fix: '补齐 decoupling_distance_mm' });
+      else if (m.decoupling_distance_mm > req.decoupling_max_mm + 1e-9) add('M016', `电源 ${key} 去耦距离 ${m.decoupling_distance_mm}mm 超过上限 ${req.decoupling_max_mm}mm`, { fix: '把去耦电容靠近电源引脚' });
+    }
+  }
+
   const errors = findings.filter((f) => f.level === 'error');
   const warns = findings.filter((f) => f.level === 'warn');
   return { ok: !errors.length, findings, errors, warns };
@@ -603,8 +673,9 @@ function main() {
       return 1;
     }
     const layout = arg('layout') ? readJson(arg('layout')) : null;
+    const native = has('native') || !!(layout && layout.native);
     const geo = pcbGeometry(pcb);
-    const res = check({ geo, lock, layout });
+    const res = check({ geo, lock, layout, native });
     if (has('json')) process.stdout.write(JSON.stringify(res, null, 2) + '\n');
     else console.log(render(res, { geo, lock }));
     return res.ok ? 0 : 1;

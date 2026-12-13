@@ -1,0 +1,128 @@
+'use strict';
+/**
+ * capabilities.js — 运行时能力协商。
+ *
+ * 客户端 API 会随版本变化，安装版的 `doc api` 是唯一权威。本模块只把能力清单
+ * 固定成“缺了就失败”，不把某个版本号当永久契约。
+ */
+const REQUIRED = {
+  identity: [
+    ['DMT_Project', 'getCurrentProjectInfo'],
+    ['DMT_SelectControl', 'getCurrentDocumentInfo'],
+    ['DMT_Pcb', 'getAllPcbsInfo'],
+    ['DMT_Schematic', 'getAllSchematicsInfo'],
+  ],
+  editor: [
+    ['DMT_EditorControl', 'openDocument'],
+    ['DMT_EditorControl', 'waitForDocumentReady'],
+    ['DMT_EditorControl', 'activateDocument'],
+  ],
+  save: [
+    ['SCH_Document', 'save'],
+    ['PCB_Document', 'save'],
+  ],
+  barriers: [
+    ['SCH_SourceDocument', 'waitForPersistReady'],
+    ['SCH_Document', 'waitForAllDocsConsistent'],
+  ],
+  drc: [
+    ['SCH_Drc', 'check'],
+    ['PCB_Drc', 'checkDetailed'],
+  ],
+  netlist: [
+    ['SCH_Netlist', 'getNetlist'],
+    ['PCB_Net', 'getNetlist'],
+    ['SYS_Tool', 'netlistComparison'],
+  ],
+  copper: [
+    ['PCB_PrimitiveLine', 'getAll'],
+    ['PCB_PrimitiveVia', 'getAll'],
+    ['PCB_PrimitivePad', 'getAll'],
+    ['PCB_PrimitiveComponent', 'getAll'],
+    ['PCB_PrimitivePour', 'getAll'],
+    ['PCB_PrimitivePoured', 'getAll'],
+  ],
+  layout: [
+    ['PCB_Document', 'importChanges'],
+    ['PCB_Document', 'importAutoLayoutJsonFile'],
+  ],
+  pour: [
+    ['PCB_PrimitivePour', 'rebuildAllCopperRegions'],
+  ],
+  route: [
+    ['PCB_Document', 'startAutoRouting'],
+    ['PCB_Document', 'getAutoJobStatus'],
+    ['PCB_Document', 'getAutoJobLog'],
+    ['PCB_Document', 'cancelAutoJob'],
+  ],
+};
+
+const OPTIONAL = [
+  ['PCB_PrimitiveArc', 'getAll'],
+  ['PCB_Document', 'getRatlines'],
+];
+
+function classesToQuery() {
+  const set = new Set();
+  for (const list of Object.values(REQUIRED)) for (const [cls] of list) set.add(cls);
+  for (const [cls] of OPTIONAL) set.add(cls);
+  return [...set].sort();
+}
+
+function collect(bridge) {
+  const classes = {};
+  const missing = [];
+  const optionalMissing = [];
+
+  for (const className of classesToQuery()) {
+    let value = null;
+    let error = null;
+    try {
+      value = bridge.docApi({ className });
+    } catch (e) {
+      error = { code: e.code || 'X001', message: e.message };
+    }
+    const methods = new Set(((value && Array.isArray(value.methods) ? value.methods : [])).map((m) => m && m.name));
+    classes[className] = {
+      callPath: value && value.callPath ? value.callPath : null,
+      methods: [...methods].sort(),
+      raw: value || null,
+      error,
+    };
+  }
+
+  const has = (cls, method) => classes[cls] && classes[cls].methods.includes(method);
+
+  for (const [group, list] of Object.entries(REQUIRED)) {
+    for (const [cls, method] of list) {
+      if (!has(cls, method)) missing.push({ group, class: cls, method });
+    }
+  }
+  for (const [cls, method] of OPTIONAL) {
+    if (!has(cls, method)) optionalMissing.push({ class: cls, method });
+  }
+
+  return {
+    schema: 'pcb-exec/capabilities/1',
+    clientVersion: bridge.installation && bridge.installation.version,
+    collectedAt: new Date().toISOString(),
+    classes,
+    required: REQUIRED,
+    optionalMissing,
+    missing,
+    ok: missing.length === 0,
+  };
+}
+
+function findingsFrom(caps) {
+  if (!caps) return [{ code: 'X001', level: 'error', msg: '能力清单缺失', fix: '重新运行 pcb-exec detect/run' }];
+  return caps.missing.map((m) => ({
+    code: 'X001',
+    level: 'error',
+    msg: `当前客户端缺少必需 API：${m.class}.${m.method}（${m.group}）`,
+    fix: '升级客户端，或改用不依赖该 API 的 legacy 流程；不得把缺失能力当通过',
+    evidence: [`exec/capabilities.json#missing.${m.class}.${m.method}`],
+  }));
+}
+
+module.exports = { REQUIRED, OPTIONAL, collect, findingsFrom, classesToQuery };

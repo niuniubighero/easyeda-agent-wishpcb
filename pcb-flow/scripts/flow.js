@@ -21,6 +21,7 @@
 const fs = require('fs');
 const path = require('path');
 const cp = require('child_process');
+const crypto = require('crypto');
 
 // ---------------------------------------------------------------- 阶段定义
 const STAGES = [
@@ -44,20 +45,20 @@ const STAGES = [
   },
   {
     id: 'S3',
-    name: '原理图与布局',
-    owner: 'easyeda-eprj3',
+    name: '原理图生成与盲审',
+    owner: 'pcb-exec + 生成后端',
     entry: 'S2 通过（锁已冻结）',
-    exit: 'design.json 与 pcb/*.epcb2 存在',
-    handoff: ['design.json', 'pcb/*.epcb2'],
-    confirm: '本层不判电气与几何质量，交给 easyeda-eprj3 自己的门禁',
+    exit: 'legacy：design.json 存在；native-v2：design.json + exec/sch-drc.json + fresh sch-review 通过',
+    handoff: ['design.json', '原理图源文件', 'exec/sch-drc.json', 'review/sch-review.json'],
+    confirm: '原理图盲审必须由无继承上下文的 fresh reviewer 执行；本层只读机器可验证状态',
   },
   {
     id: 'S3.5',
-    name: '布局候选与评分',
-    owner: 'pcb-placement',
-    entry: 'S3 产物齐 + constraints.json 通过',
-    exit: 'placement.js score exit 0 且 ranking 非空（至少一个 L0 全过的候选）',
-    handoff: ['constraints.json', 'pcb-dump.json', 'layout/score.json'],
+    name: 'PCB 布局候选与评分',
+    owner: 'pcb-placement + pcb-exec',
+    entry: 'S3 通过',
+    exit: 'PCB 几何存在；placement.js score exit 0 且 ranking 非空；native-v2 还要求 pcb-dump 来自当前 run',
+    handoff: ['pcb/*.epcb2', 'pcb-dump.json', 'constraints.json', 'layout/score.json'],
     confirm: '无人工确认点。L0 违反的候选由 placement.js 直接作废并报告，不许为过门禁放宽 L0',
   },
   {
@@ -70,12 +71,21 @@ const STAGES = [
     confirm: '无人工确认点。放宽 L0 约束不再问人 —— 违反就判候选作废并报告；确实要改产品定义才回 S1',
   },
   {
-    id: 'S5',
-    name: '交付评审',
-    owner: 'pcb-design-review',
+    id: 'S4.5',
+    name: '布线、铺铜与电气/美观门禁',
+    owner: 'pcb-exec + pcb-layout-rules',
     entry: 'S4 通过',
-    exit: 'review.js verify exit 0，且 report.md / pkg.json 已产出',
-    handoff: ['review.md', 'pkg.json'],
+    exit: 'native-v2：布线策略完成；electrical.js 与 aesthetics.js 均 exit 0；legacy：本阶段不适用，只给明确警告',
+    handoff: ['exec/route-result.json', 'exec/pcb-drc.json', 'exec/netlist-diff.json', 'exec/copper.json', 'exec/pour.json', 'electrical findings=0', 'aesthetics error=0'],
+    confirm: '默认 manual-assisted；自动布线必须显式 --route auto。任何未知/超时都不算通过',
+  },
+  {
+    id: 'S5',
+    name: '交付评审与三文档同步',
+    owner: 'pcb-design-review',
+    entry: 'S4.5 通过（native-v2）或 S4 通过（legacy）',
+    exit: 'review.js verify exit 0；native-v2 还要求 final verdict fresh、P0 ledger verified、三文档同步、最终导出存在',
+    handoff: ['review.md', 'pkg.json', 'review/final-review.json', 'review/ledger.json', 'docs-sync.json'],
     confirm: '评审者必须无继承上下文（fresh sub-agent 读 pkg.json）。自己评自己 = 假绿',
   },
   {
@@ -111,6 +121,16 @@ const RULES = {
   F018: { level: 'error', stage: 'S3.5', text: '缺布局候选评分产物（pcb-dump.json / layout/score.json）或 score 未通过' },
   F019: { level: 'warn', stage: 'S3.5', text: '有布线失败记录但没有 proposals.json —— 布线反馈没有回流到布局' },
   F020: { level: 'error', stage: 'S3.5', text: 'constraints.json 比 layout/score.json 新 —— 约束改了没重算候选' },
+  F021: { level: 'error', stage: '-', text: 'native-v2 缺 .wishpcb/current.json 或 manifest' },
+  F022: { level: 'error', stage: '-', text: 'manifest/证据过期或哈希不匹配' },
+  F023: { level: 'error', stage: '-', text: '原生执行身份或备份证据无效' },
+  F024: { level: 'error', stage: 'S3', text: 'SCH DRC 未通过或原理图证据缺失' },
+  F025: { level: 'error', stage: 'S4.5', text: 'PCB DRC / 电气验收未通过' },
+  F026: { level: 'error', stage: 'S4.5', text: '美观门禁 error 未清零' },
+  F027: { level: 'error', stage: 'S5', text: '评审状态机或 P0 ledger 未通过' },
+  F028: { level: 'error', stage: 'S5', text: 'DESIGN.md / BOM.csv / CHECKLIST.md 未同步' },
+  F029: { level: 'error', stage: 'S4.5', text: '布线策略非法、未完成或返修闭环未完成' },
+  F030: { level: 'error', stage: 'S5', text: '最终导出或必需 fresh verdict 缺失' },
 };
 
 const EXPLAIN = {
@@ -134,6 +154,16 @@ const EXPLAIN = {
   F018: '布局只有一份坐标集时，没有候选也没有择优，布线失败就只能死磕布线器参数。12-10 那块板七轮全量重布、布局零次调整就是这么来的。需要 pcb-dump.json（客户端读出的权威铜皮）与 layout/score.json（候选评分排名）。',
   F019: '布线失败后必须先跑 pcb-placement 的 propose，把失败翻译成布局修改提案，再考虑调布线器参数。没有 proposals.json 说明这一步被跳过了 —— 但也要注意 propose 可能给出"失败归因不在布局"（P000/P002/P003），那也是结论。',
   F020: '约束比候选新 = 改过 L0 却没重新生成与评分候选。回 pcb-placement 重跑 candidates + score。',
+  F021: 'native-v2 必须读 .wishpcb/current.json 指向的 run。没有指针或 manifest 时不得把文件存在当原生通过。',
+  F022: 'current 指向的 manifest 缺失、哈希不匹配或状态过期，说明证据被中断/篡改；重新执行 pcb-exec。',
+  F023: 'exec/session.json 或 exec/backup.json 缺失/无效时，写入没有身份与回滚保障，必须阻断。',
+  F024: '原理图 DRC 是 S3 出口。SCH DRC 错误未清零或证据缺失时不得进入 PCB 布局。',
+  F025: '电气验收只认 pcb-exec 读回的 DRC、网表、真实铜拓扑、过孔与覆铜证据。',
+  F026: '美观硬错误（文本重叠、丝印压焊盘、越界、实测板边不足）必须清零；风格警告不阻断。',
+  F027: '评审必须由 fresh reviewer 产出文件化 verdict；P0 只有 verified 才算关闭，fixed 不算通过。',
+  F028: '三文档同步是交付口径的一部分。任一文档缺失、版本漂移或 CHECKLIST 无证据都不得放行。',
+  F029: '默认 manual-assisted。auto 必须显式指定；manual-required、失败、取消、超时或返修未闭环都不得进入评审。',
+  F030: '最终交付前必须有 project.export 证据和 S3/S5 必需 verdict；缺任一项都不能进入 S6。',
 };
 
 // ---------------------------------------------------------------- 工具
@@ -159,7 +189,7 @@ function fmtTime(ms) {
  * 12-08 实测：本工程有 27 份 .epcb2，同深度时字母序把 _archive_2layer 排在 deliver_v3 前面，
  * 于是 F008 拿归档件跟 design.json 比时间，报出"设计改了没重建 PCB"的假阳性。
  */
-const SKIP_DIR = /^(\.git|\.claude|\.codex|\.cursor|\.agents|\.gemini|\.trae|\.windsurf|\.roo|\.cline|\.continue|\.kiro|\.goose|\.openclaw|node_modules|\.workbuddy|_?archive.*|_?trash|backup.*|old.*|tmp|temp)$/i;
+const SKIP_DIR = /^(\.git|\.claude|\.codex|\.cursor|\.agents|\.gemini|\.trae|\.windsurf|\.roo|\.cline|\.continue|\.kiro|\.goose|\.openclaw|node_modules|\.workbuddy|\.wishpcb|_?archive.*|_?trash|backup.*|old.*|tmp|temp)$/i;
 
 /** 各家 Agent 的用户级配置目录名（HOME 下）。探测顺序即优先级。 */
 const AGENT_DIRS = [
@@ -255,12 +285,53 @@ function runGate(script, args) {
   };
 }
 
+// ---------------------------------------------------------------- native-v2 证据
+function sha256File(p) { return crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex'); }
+
+function loadNative(root) {
+  const currentPath = path.join(root, '.wishpcb', 'current.json');
+  if (!fs.existsSync(currentPath)) return { exists: false };
+  let current = null;
+  try { current = readJson(currentPath); } catch (e) { return { exists: true, currentPath, error: 'current.json 不可读' }; }
+  const runDir = current.runDir ? path.resolve(path.dirname(currentPath), current.runDir) : null;
+  const manifestPath = current.manifestPath ? path.resolve(path.dirname(currentPath), current.manifestPath) : null;
+  let manifest = null;
+  let manifestSha256 = null;
+  if (manifestPath && fs.existsSync(manifestPath)) {
+    try { manifest = readJson(manifestPath); manifestSha256 = sha256File(manifestPath); } catch (e) { manifest = null; }
+  }
+  return { exists: true, currentPath, current, runDir, manifestPath, manifest, manifestSha256 };
+}
+
+function gateFindings(gate, code, stageMsg, fix) {
+  if (!gate || !gate.available) return [{ code: 'F013', level: 'error', stage: '-', msg: `${stageMsg}脚本不可用`, script: code }];
+  if (gate.code === 0) return [];
+  const list = (gate.json && (gate.json.findings || gate.json.errors)) || [];
+  const codes = [...new Set(list.filter((f) => f.level === 'error' || !f.level).map((f) => f.code))];
+  return [{ code, level: 'error', stage: RULES[code].stage, msg: `${stageMsg}${codes.length ? `：${codes.join(',')}` : ''}`, codes, details: list, fix }];
+}
+
+function mapGateFindings(gate, mapper, stageMsg, fix) {
+  if (!gate || !gate.available) return [{ code: 'F013', level: 'error', stage: '-', msg: `${stageMsg}脚本不可用`, script: 'gate' }];
+  if (gate.code === 0) return [];
+  const list = ((gate.json && (gate.json.findings || gate.json.errors)) || []).filter((f) => f.level === 'error' || !f.level);
+  if (!list.length) return [{ code: mapper('__EMPTY__'), level: 'error', stage: RULES[mapper('__EMPTY__')].stage, msg: `${stageMsg}未通过（无明细）`, fix }];
+  return list.map((f) => {
+    const code = mapper(f.code);
+    return { code, level: 'error', stage: RULES[code].stage, msg: `${stageMsg}：${f.code} ${f.msg || ''}`.trim(), domainCode: f.code, detail: f, fix: f.fix || fix };
+  });
+}
+
 // ---------------------------------------------------------------- 状态评估
 function status(opts) {
   const root = path.resolve(opts.project || '.');
   const deliver = opts.deliver ? path.resolve(opts.deliver) : null;
   const strict = !!opts.strict;
   const rel = (p) => (p ? path.relative(root, p).replace(/\\/g, '/') : '<无>');
+  const nativeInfo = fs.existsSync(root) ? loadNative(root) : { exists: false };
+  const profile = opts.profile || (opts.native ? 'native-v2' : (nativeInfo.exists ? 'native-v2' : 'legacy'));
+  const native = profile === 'native-v2';
+  const routeStrategy = opts.route || 'manual-assisted';
 
   const findings = [];
   const add = (code, msg, extra = {}) => {
@@ -280,6 +351,11 @@ function status(opts) {
     review: scriptPath('PCB_DESIGN_REVIEW_SCRIPTS', 'pcb-design-review', 'review.js'),
     // 布局候选层。可用性只在启用时检查，避免给老工程添噪音。
     placement: scriptPath('PCB_PLACEMENT_SCRIPTS', 'pcb-placement', 'placement.js'),
+    exec: scriptPath('PCB_EXEC_SCRIPTS', 'pcb-exec', 'exec.js'),
+    electrical: scriptPath('PCB_LAYOUT_RULES_SCRIPTS', 'pcb-layout-rules', 'electrical.js'),
+    aesthetics: scriptPath('PCB_LAYOUT_RULES_SCRIPTS', 'pcb-layout-rules', 'aesthetics.js'),
+    reviewState: scriptPath('PCB_DESIGN_REVIEW_SCRIPTS', 'pcb-design-review', 'review-state.js'),
+    docsSync: scriptPath('PCB_DESIGN_REVIEW_SCRIPTS', 'pcb-design-review', 'docs-sync.js'),
   };
 
   // ---- 产物探测
@@ -311,6 +387,14 @@ function status(opts) {
     const chosen = path.relative(root, art[k]).replace(/\\/g, '/');
     const shown = list.length > 6 ? `${list.slice(0, 6).join(' / ')} / …等共 ${list.length} 份` : list.join(' / ');
     add('F016', `${k} 有 ${list.length} 份副本，本层取 ${chosen}：${shown}`, { files: list, chosen });
+  }
+
+  // native-v2 的权威 pcb-dump 来自 current run，不参与普通扫描；必须在 placement score 之前替换。
+  if (native && nativeInfo.manifest && nativeInfo.runDir
+    && nativeInfo.manifestSha256 === nativeInfo.current.manifestSha256
+    && nativeInfo.manifest.status === 'passed') {
+    const runDump = path.join(nativeInfo.runDir, 'exec', 'pcb-dump.json');
+    if (fs.existsSync(runDump)) art.dump = runDump;
   }
 
   // ---- 门禁（只在入口条件满足时才跑，避免下游噪音）
@@ -352,19 +436,99 @@ function status(opts) {
   }
   const placementOk = !placementOn || (constraintsOk && scoreOk);
 
-  if (pcb && art.lock && upstreamOk && placementOk) {
-    gates.mech = runGate(scripts.mech, ['check', '--pcb', pcb, '--lock', art.lock, '--json']);
+  // ---- native-v2 证据有效性（F021–F023）
+  const WRITE_OPS = new Set(['pcb.importChanges', 'layout.apply', 'route.apply', 'pcb.rebuildPour']);
+  let nativeValid = false;
+  let schOk = !native;
+  let routeOk = !native;
+  let electricalOk = !native;
+  let aestheticsOk = !native;
+  let reviewStateOk = !native;
+  let docsOk = !native;
+  let finalOk = !native;
+  let runDir = null;
+
+  if (native) {
+    if (!['manual-assisted', 'auto'].includes(routeStrategy)) add('F029', `非法布线策略 ${routeStrategy}`, { fix: '只允许 manual-assisted（默认）或 auto；auto 必须显式指定' });
+    if (!nativeInfo.exists) {
+      add('F021', '工程没有 .wishpcb/current.json，无法进入 native-v2', { fix: '运行 pcb-exec run 生成当前 run；旧工程可显式 --profile legacy' });
+    } else if (!nativeInfo.manifest) {
+      add('F021', 'current.json 指向的 manifest 缺失或不可读', { fix: '重新运行 pcb-exec run；不要手工编辑 .wishpcb' });
+    } else {
+      runDir = nativeInfo.runDir;
+      if (nativeInfo.current.manifestSha256 && nativeInfo.manifestSha256 !== nativeInfo.current.manifestSha256) add('F022', 'manifest 哈希与 current.json 不一致', { fix: '证据被篡改或写入中断；重新生成 run' });
+      if (nativeInfo.manifest.status !== 'passed') add('F022', `manifest 状态为 ${nativeInfo.manifest.status || 'unknown'}`, { fix: '先解决 pcb-exec run 的失败/UNKNOWN，再推进流程' });
+      const sessionFile = path.join(runDir, 'exec', 'session.json');
+      const backupFile = path.join(runDir, 'exec', 'backup.json');
+      const session = fs.existsSync(sessionFile) ? (() => { try { return readJson(sessionFile); } catch (e) { return null; } })() : null;
+      const backupObj = fs.existsSync(backupFile) ? (() => { try { return readJson(backupFile); } catch (e) { return null; } })() : null;
+      if (!session || !session.sessionId || !session.identity || !session.identity.projectUuid) add('F023', 'exec/session.json 缺失或身份不完整', { fix: '重新运行 pcb-exec，确保 session/工程/文档 UUID 均落盘' });
+      const ops = (nativeInfo.manifest.plan && nativeInfo.manifest.plan.operations) || [];
+      const hadWrite = ops.some((o) => WRITE_OPS.has(o.op));
+      if (hadWrite && (!backupObj || !backupObj.sourceSha256 || backupObj.sourceSha256 !== backupObj.backupSha256)) {
+        add('F023', '写操作缺少可验证备份', { fix: '重新运行 pcb-exec；备份哈希不一致时不得继续' });
+      }
+      nativeValid = !findings.some((f) => ['F021', 'F022', 'F023', 'F029'].includes(f.code));
+      if (nativeValid && runDir) {
+        const runDump = path.join(runDir, 'exec', 'pcb-dump.json');
+        if (fs.existsSync(runDump)) art.dump = runDump;
+      }
+    }
+  }
+
+  if (native && nativeValid && upstreamOk && art.design) {
+    gates.electricalS3 = runGate(scripts.electrical, ['check', '--project', root, '--stage', 'S3', '--json']);
+    gates.schReview = runGate(scripts.reviewState, ['verify', '--project', root, '--stage', 'S3', '--json']);
+    schOk = !!(gates.electricalS3.available && gates.electricalS3.code === 0 && gates.schReview.available && gates.schReview.code === 0);
+  }
+
+  if (pcb && art.lock && upstreamOk && placementOk && (!native || (nativeValid && schOk))) {
+    const mechArgs = ['check', '--pcb', pcb, '--lock', art.lock, '--json'];
+    if (native) mechArgs.push('--native');
+    gates.mech = runGate(scripts.mech, mechArgs);
   }
   const mechOk = !!(gates.mech && gates.mech.available && gates.mech.code === 0);
-  if (mechOk) {
+
+  if (native && nativeValid && mechOk) {
+    const routeFile = runDir ? path.join(runDir, 'exec', 'route-result.json') : null;
+    const routeResult = routeFile && fs.existsSync(routeFile) ? (() => { try { return readJson(routeFile); } catch (e) { return null; } })() : null;
+    if (!routeResult) add('F029', '缺 exec/route-result.json，布线状态未获取', { fix: '运行 pcb-exec route.apply；manual-assisted 也必须产出明确状态' });
+    else if (routeResult.strategy && routeResult.strategy !== routeStrategy) add('F029', `route-result 策略 ${routeResult.strategy} 与当前 --route ${routeStrategy} 不一致`, { fix: '使用同一布线策略重新执行/评估' });
+    else if (routeResult.status !== 'completed') add('F029', `布线状态为 ${routeResult.status || 'unknown'}`, { fix: '完成人工/辅助布线或自动布线后重新导出证据' });
+    else routeOk = true;
+
+    gates.electrical = runGate(scripts.electrical, ['check', '--project', root, '--json']);
+    gates.aesthetics = runGate(scripts.aesthetics, ['check', '--project', root, ...(art.design ? ['--design', art.design] : []), ...(art.constraints ? ['--constraints', art.constraints] : []), '--json']);
+    electricalOk = !!(gates.electrical.available && gates.electrical.code === 0);
+    aestheticsOk = !!(gates.aesthetics.available && gates.aesthetics.code === 0);
+
+    gates.reviewState = runGate(scripts.reviewState, ['verify', '--project', root, '--stage', 'S5', '--json']);
+    const designObj = art.design ? (() => { try { return readJson(art.design); } catch (e) { return null; } })() : null;
+    const docsArgs = ['verify', '--project', root, '--json'];
+    if (deliver) docsArgs.push('--deliver', deliver);
+    if (designObj && designObj.version) docsArgs.push('--version', designObj.version);
+    gates.docsSync = runGate(scripts.docsSync, docsArgs);
+    reviewStateOk = !!(gates.reviewState.available && gates.reviewState.code === 0);
+    docsOk = !!(gates.docsSync.available && gates.docsSync.code === 0);
+
+    const exportFile = runDir ? path.join(runDir, 'exec', 'project-export.json') : null;
+    const finalVerdict = runDir ? path.join(runDir, 'review', 'final-review.json') : null;
+    finalOk = !!(exportFile && fs.existsSync(exportFile) && finalVerdict && fs.existsSync(finalVerdict));
+  }
+
+  const s45Ok = !native || (nativeValid && routeOk && electricalOk && aestheticsOk);
+  const nativeReviewOk = !native || (reviewStateOk && docsOk && finalOk);
+  if (mechOk && s45Ok && nativeReviewOk && scripts.review) {
     const args = ['verify', '--project', root, '--json'];
-    if (deliver) args.splice(3, 0, '--deliver', deliver);
+    if (deliver) args.push('--deliver', deliver);
+    if (native) args.push('--native');
     gates.review = runGate(scripts.review, args);
   }
 
   // ---- 脚本可用性（布局层只在启用时才查，避免给老工程添噪音）
+  const nativeScripts = new Set(['placement', 'exec', 'electrical', 'aesthetics', 'reviewState', 'docsSync']);
   for (const [k, s] of Object.entries(scripts)) {
-    if (k === 'placement') continue;
+    if (nativeScripts.has(k) && !(native && k !== 'placement')) continue;
     if (!s) add('F013', `上游脚本 ${k}.js 不可用，相关阶段无法判定（按未通过处理）`, { script: k });
   }
 
@@ -422,8 +586,20 @@ function status(opts) {
   }
 
   // ---- S3
-  if (!art.design) add('F006', '工程里没有 design.json', { fix: '回 easyeda-eprj3 产出 design.json' });
-  if (!pcb) add('F007', '找不到 pcb/*.epcb2 —— 没有任何几何证据', { fix: '回 easyeda-eprj3 产出 PCB 文档；.eprj3 只是清单' });
+  if (!art.design) add('F006', '工程里没有 design.json', { fix: '回生成后端产出 design.json；native-v2 还必须经 pcb-exec 导出原理图证据' });
+  if (!pcb && !native) add('F007', '找不到 pcb/*.epcb2 —— 没有任何几何证据', { fix: '回生成后端产出 PCB 文档；.eprj3 只是清单' });
+  if (native && nativeValid && art.design && !schOk) {
+    if (gates.electricalS3 && gates.electricalS3.available && gates.electricalS3.code !== 0) {
+      findings.push(...mapGateFindings(gates.electricalS3, () => 'F024', '原理图电气证据未通过', '运行 pcb-exec sch.exportEvidence 并修复 SCH DRC'));
+    } else if (!gates.electricalS3 || !gates.electricalS3.available) {
+      add('F013', 'electrical.js 不可用，S3 原理图电气门禁无法判定', { script: 'electrical' });
+    }
+    if (gates.schReview && gates.schReview.available && gates.schReview.code !== 0) {
+      findings.push(...gateFindings(gates.schReview, 'F027', '原理图盲审状态未通过', '由 fresh reviewer 产出 review/sch-review.json 并关闭 P0'));
+    } else if (!gates.schReview || !gates.schReview.available) {
+      add('F013', 'review-state.js 不可用，S3 盲审状态无法判定', { script: 'reviewState' });
+    }
+  }
   if (art.design && pcb && mtime(art.design) > mtime(pcb) + 1000) {
     add('F008', `design(${rel(art.design)} ${fmtTime(mtime(art.design))}) 比 PCB(${rel(pcb)} ${fmtTime(mtime(pcb))}) 新`, {
       design: rel(art.design), pcb: rel(pcb),
@@ -438,6 +614,7 @@ function status(opts) {
   }
 
   // ---- S3.5 布局候选与评分
+  if (native && !pcb) add('F007', '找不到 pcb/*.epcb2 —— S3.5 没有 PCB 几何证据', { stage: 'S3.5', fix: '先经 pcb-exec 将原理图变更导入 PCB，再运行 pcb.dump' });
   if (placementOn) {
     const miss = [];
     if (!art.dump) miss.push('pcb-dump.json（客户端读出的权威铜皮）');
@@ -484,8 +661,38 @@ function status(opts) {
     }
   }
 
+  // ---- S4.5
+  if (native && nativeValid && mechOk) {
+    if (gates.electrical && gates.electrical.available && gates.electrical.code !== 0) {
+      findings.push(...mapGateFindings(gates.electrical, (code) => (code === 'E001' ? 'F024' : 'F025'), '电气验收未通过', '按 E 系列 findings 修复后重新运行 pcb-exec 与 electrical.js'));
+    } else if (!gates.electrical || !gates.electrical.available) {
+      add('F013', 'electrical.js 不可用，电气验收无法判定', { script: 'electrical' });
+    }
+    if (gates.aesthetics && gates.aesthetics.available && gates.aesthetics.code !== 0) {
+      findings.push(...mapGateFindings(gates.aesthetics, () => 'F026', '美观门禁未通过', '按 A 系列 findings 修复；硬错误不得用主观美观分掩盖'));
+    } else if (!gates.aesthetics || !gates.aesthetics.available) {
+      add('F013', 'aesthetics.js 不可用，美观门禁无法判定', { script: 'aesthetics' });
+    }
+  }
+
   // ---- S5
-  if (mechOk && scripts.review) {
+  if (native && nativeValid && mechOk && s45Ok) {
+    if (gates.reviewState && gates.reviewState.available && gates.reviewState.code !== 0) {
+      findings.push(...mapGateFindings(gates.reviewState, () => 'F027', '最终评审状态机未通过', '由 fresh reviewer 产出 final-review.json，P0 必须 verified'));
+      const esc = (gates.reviewState.json && gates.reviewState.json.escalations) || [];
+      if (esc.length) add('F029', `同一根因返修两轮未闭环：${esc.map((i) => i.id || i.rootCause || '未知').join(',')}`, { fix: '停止自动返修，升级人工决策' });
+    } else if (!gates.reviewState || !gates.reviewState.available) {
+      add('F013', 'review-state.js 不可用，评审状态无法判定', { script: 'reviewState' });
+    }
+    if (gates.docsSync && gates.docsSync.available && gates.docsSync.code !== 0) {
+      findings.push(...mapGateFindings(gates.docsSync, () => 'F028', '三文档同步未通过', '同步 DESIGN.md / BOM.csv / CHECKLIST.md，并让每个勾选都有证据或签字'));
+    } else if (!gates.docsSync || !gates.docsSync.available) {
+      add('F013', 'docs-sync.js 不可用，三文档同步无法判定', { script: 'docsSync' });
+    }
+    if (!finalOk) add('F030', '缺最终工程导出或 final-review.json', { fix: '运行 pcb-exec project.export，并完成 S5 fresh 盲审' });
+  }
+
+  if (mechOk && s45Ok && nativeReviewOk && scripts.review) {
     if (!gates.review || !gates.review.available) {
       add('F013', 'review.js 运行失败，交付评审无法判定（按未通过处理）', { script: 'review', stderr: gates.review ? gates.review.stderr : null });
     } else if (gates.review.code !== 0) {
@@ -530,7 +737,14 @@ function status(opts) {
   if (!art.req || !reqOk) stage = 'S1';
   else if (!art.lock || !selectOk || !frozen) stage = 'S2';
   else if (placementOn && !constraintsOk) stage = 'S1';
-  else if (!art.design || !pcb) stage = 'S3';
+  else if (native) {
+    if (!nativeValid) stage = 'S3';
+    else if (!art.design || !schOk) stage = 'S3';
+    else if (!pcb || (placementOn && !scoreOk)) stage = 'S3.5';
+    else if (!mechOk) stage = 'S4';
+    else if (!routeOk || !electricalOk || !aestheticsOk) stage = 'S4.5';
+    else if (!reviewStateOk || !docsOk || !finalOk || !gates.review || !gates.review.available || gates.review.code !== 0) stage = 'S5';
+  } else if (!art.design || !pcb) stage = 'S3';
   else if (placementOn && !scoreOk) stage = 'S3.5';
   else if (!mechOk) stage = 'S4';
   else if (!gates.review || !gates.review.available || gates.review.code !== 0) stage = 'S5';
@@ -542,6 +756,26 @@ function status(opts) {
     root,
     deliver,
     strict,
+    profile,
+    profileWarning: profile === 'legacy'
+      ? (nativeInfo.exists
+        ? '当前工程存在 .wishpcb/current.json，但已显式选择 legacy：本次只执行旧交接物检查，不把 S4.5/S5 当原生通过。'
+        : '当前为 legacy 模式：只检查旧交接物，不能证明 SCH DRC、PCB DRC、网表、真实铜拓扑、覆铜、美观或 fresh 评审已通过。')
+      : null,
+    routeStrategy,
+    native: {
+      enabled: native,
+      valid: nativeValid,
+      runDir: runDir ? path.relative(root, runDir).replace(/\\/g, '/') : null,
+      manifestStatus: nativeInfo.manifest ? nativeInfo.manifest.status : null,
+      schOk,
+      routeOk,
+      electricalOk,
+      aestheticsOk,
+      reviewStateOk,
+      docsOk,
+      finalOk,
+    },
     ok: !errors.length,
     stage,
     upstreamOk,
@@ -555,11 +789,68 @@ function status(opts) {
   };
 }
 
+function commandsForFinding(code, st) {
+  const S = st.scripts || {};
+  const A = st.artifacts || {};
+  const root = st.root;
+  const exec = `node ${S.exec || 'exec.js'}`;
+  const placement = `node ${S.placement || 'placement.js'}`;
+  const mech = `node ${S.mech || 'mech.js'}`;
+  const review = `node ${S.review || 'review.js'}`;
+  const reviewState = `node ${S.reviewState || 'review-state.js'}`;
+  const docsSync = `node ${S.docsSync || 'docs-sync.js'}`;
+  const electrical = `node ${S.electrical || 'electrical.js'}`;
+  const aesthetics = `node ${S.aesthetics || 'aesthetics.js'}`;
+  const map = {
+    F001: [`node ${S.req || 'req.js'} template --out req.json`, `node ${S.req || 'req.js'} check --req req.json`],
+    F002: [`node ${S.req || 'req.js'} check --req ${A.req || 'req.json'}`],
+    F003: [`node ${S.req || 'select.js'} init --req ${A.req || 'req.json'} --out selection.lock.json`],
+    F004: [`node ${S.req || 'select.js'} check --lock ${A.lock || 'selection.lock.json'}`, `node ${S.req || 'select.js'} freeze --lock ${A.lock || 'selection.lock.json'}`],
+    F005: [`node ${S.req || 'select.js'} check --lock ${A.lock || 'selection.lock.json'}`],
+    F006: ['回生成后端产出 design.json；native-v2 再通过 pcb-exec 导出原理图证据'],
+    F007: [`${exec} run --plan operation-plan.json --project ${root} --allow-write  # pcb.importChanges + pcb.dump`],
+    F008: ['回生成后端重建 PCB，然后重新运行 pcb-exec pcb.dump'],
+    F009: [`${mech} check --pcb ${A.pcb || '<pcb.epcb2>'} --lock ${A.lock || 'selection.lock.json'}`],
+    F010: [`${mech} check --pcb ${A.pcb || '<pcb.epcb2>'} --lock ${A.lock || 'selection.lock.json'}${st.profile === 'native-v2' ? ' --native' : ''}`],
+    F011: [`${review} verify --project ${root}${st.deliver ? ` --deliver ${st.deliver}` : ''}${st.profile === 'native-v2' ? ' --native' : ''}`],
+    F012: [`node ${S.req || 'req.js'} check --req ${A.req || 'req.json'}`, `node ${S.req || 'select.js'} check --lock ${A.lock || 'selection.lock.json'}`],
+    F013: ['检查对应 skill 是否安装，或设置 PCB_*_SCRIPTS 环境变量指向正确 scripts 目录'],
+    F014: [`${review} report --project ${root} --out review.md`, `${review} collect --project ${root} --out pkg.json`],
+    F015: [`node flow.js status --project ${root} --deliver <交付包目录>`],
+    F016: [`${review} verify --project ${root}${st.deliver ? ` --deliver ${st.deliver}` : ''}`],
+    F017: [`${placement} constraints derive --req ${A.req || 'req.json'} --out constraints.json`, `${placement} constraints check --constraints constraints.json`],
+    F018: [`${placement} candidates --place pcb-place.json --dump ${A.dump || 'pcb-dump.json'} --constraints ${A.constraints || 'constraints.json'} --n 8 --out layout`, `${placement} score --dir layout --dump ${A.dump || 'pcb-dump.json'} --constraints ${A.constraints || 'constraints.json'} --lock ${A.lock || 'selection.lock.json'}`],
+    F019: [`${placement} propose --dump ${A.dump || 'pcb-dump.json'} --constraints ${A.constraints || 'constraints.json'} --fails <fails.txt> --out proposals.json`],
+    F020: [`${placement} candidates ...`, `${placement} score ...`],
+    F021: [`${exec} run --plan operation-plan.json --project ${root} --allow-write`],
+    F022: [`${exec} run --plan operation-plan.json --project ${root} --allow-write`],
+    F023: [`${exec} run --plan operation-plan.json --project ${root} --allow-write`],
+    F024: [`${exec} run --plan operation-plan.json --project ${root} --allow-write  # sch.exportEvidence`, `${electrical} check --project ${root} --stage S3 --json`],
+    F025: [`${exec} run --plan operation-plan.json --project ${root} --allow-write  # pcb.exportEvidence`, `${electrical} check --project ${root} --json`],
+    F026: [`${aesthetics} check --project ${root} --design ${A.design || 'design.json'} --constraints ${A.constraints || 'constraints.json'} --json`],
+    F027: [`${reviewState} verify --project ${root} --stage S5 --json`, '由 fresh reviewer 重新产出 verdict/ledger'],
+    F028: [`${docsSync} verify --project ${root}${st.deliver ? ` --deliver ${st.deliver}` : ''} --json`],
+    F029: [`${exec} run --plan operation-plan.json --project ${root} --allow-write  # route.apply`, `${placement} propose --dump ${A.dump || 'pcb-dump.json'} --constraints ${A.constraints || 'constraints.json'} --fails <fails.txt> --out proposals.json`],
+    F030: [`${exec} run --plan operation-plan.json --project ${root} --allow-write  # project.export`, `${reviewState} verify --project ${root} --stage S5 --json`],
+  };
+  return map[code] || [];
+}
+
 // ---------------------------------------------------------------- 下一步
 function nextCommands(st) {
   const S = st.scripts || {};
   const A = st.artifacts || {};
   const rel = (p) => (p ? p : '<path>');
+  const failing = [...new Set((st.findings || []).filter((f) => f.level === 'error').map((f) => f.code))];
+  const specific = [];
+  for (const code of failing) {
+    for (const cmd of commandsForFinding(code, st)) if (!specific.includes(cmd)) specific.push(cmd);
+  }
+  const stageCommands = stageNextCommands(st, S, A, rel);
+  return [...specific, ...stageCommands.filter((c) => !specific.includes(c))];
+}
+
+function stageNextCommands(st, S, A, rel) {
   switch (st.stage) {
     case 'S1':
       return [
@@ -578,28 +869,43 @@ function nextCommands(st) {
         '无人工确认点：库存/价格/尺寸来源由门禁自动判；关键件尺寸从供应商图纸或 3D STEP 取，API 给不了 3D 几何',
       ];
     case 'S3':
-      return [
-        '交给 easyeda-eprj3：产出 design.json 与 pcb/*.epcb2',
-        '本层不判电气与几何质量 —— 那是 easyeda-eprj3 自己的门禁',
+      return st.profile === 'native-v2' ? [
+        `node ${S.exec || 'exec.js'} run --plan operation-plan.json --project ${st.root} --allow-write`,
+        `node ${S.electrical || 'electrical.js'} check --project ${st.root} --stage S3 --json`,
+        `node ${S.reviewState || 'review-state.js'} verify --project ${st.root} --stage S3 --json`,
+        '原理图盲审必须由 fresh reviewer 读取自包含评审包后写 review/sch-review.json',
+      ] : [
+        '交给生成后端：产出 design.json 与原理图源文件',
+        'legacy 模式不把文件存在当电气通过；启用 native-v2 才能获得 SCH DRC 与盲审状态',
       ];
     case 'S3.5':
       return [
+        `node ${S.exec || 'exec.js'} run --plan operation-plan.json --project ${st.root} --allow-write  # pcb.importChanges + pcb.dump`,
         `node ${S.placement || 'placement.js'} candidates --place pcb-place.json --dump ${rel(A.dump)} --constraints ${rel(A.constraints)} --n 8 --out layout`,
         `node ${S.placement || 'placement.js'} score --dir layout --dump ${rel(A.dump)} --constraints ${rel(A.constraints)} --lock ${rel(A.lock)}`,
-        '取排名最前的候选落板（easyeda-eprj3 的 pcb.place），再重新 dump 跑 verify',
+        '取排名最前的候选，经 pcb-exec layout.apply 落板，再重新 dump 跑 verify',
         '布线失败时先跑 propose 出布局提案，再考虑调布线器参数',
       ];
     case 'S4':
       return [
-        `node ${S.mech || 'mech.js'} check --pcb ${rel(A.pcb)} --lock ${rel(A.lock)}`,
-        '逐条按 finding 的 fix 修：改布局回 easyeda-eprj3；改约束回 pcb-requirements（改的是产品定义，不是为过门禁放宽）',
+        `node ${S.mech || 'mech.js'} check --pcb ${rel(A.pcb)} --lock ${rel(A.lock)}${st.profile === 'native-v2' ? ' --native' : ''}`,
+        '逐条按 finding 的 fix 修：改布局回生成后端/pcb-exec；改约束回 pcb-requirements（改的是产品定义，不是为过门禁放宽）',
+      ];
+    case 'S4.5':
+      return [
+        `node ${S.exec || 'exec.js'} run --plan operation-plan.json --project ${st.root} --allow-write  # route.apply / pcb.rebuildPour / pcb.exportEvidence`,
+        `node ${S.electrical || 'electrical.js'} check --project ${st.root} --json`,
+        `node ${S.aesthetics || 'aesthetics.js'} check --project ${st.root} --design ${rel(A.design)} --constraints ${rel(A.constraints)} --json`,
+        `默认 manual-assisted；自动布线要显式：node ${S.exec || 'exec.js'} run --plan <plan> --project ${st.root} --allow-write  # strategy=auto`,
       ];
     case 'S5':
       return [
-        `node ${S.review || 'review.js'} verify --project ${st.root}${st.deliver ? ` --deliver ${st.deliver}` : ''}`,
+        `node ${S.reviewState || 'review-state.js'} verify --project ${st.root} --stage S5 --json`,
+        `node ${S.docsSync || 'docs-sync.js'} verify --project ${st.root}${st.deliver ? ` --deliver ${st.deliver}` : ''} --json`,
+        `node ${S.review || 'review.js'} verify --project ${st.root}${st.deliver ? ` --deliver ${st.deliver}` : ''}${st.profile === 'native-v2' ? ' --native' : ''}`,
         `node ${S.review || 'review.js'} report --project ${st.root}${st.deliver ? ` --deliver ${st.deliver}` : ''} --out review.md`,
         `node ${S.review || 'review.js'} collect --project ${st.root}${st.deliver ? ` --deliver ${st.deliver}` : ''} --out pkg.json`,
-        '把 pkg.json 交给无继承上下文的评审者（fresh sub-agent），按 review-rubric 逐条判',
+        '把 pkg.json 交给无继承上下文的评审者（fresh sub-agent），按 review-rubric 逐条判并写 review/final-review.json',
       ];
     case 'S6':
       return [
@@ -638,6 +944,8 @@ function render(st) {
   L.push('='.repeat(72));
   L.push(`工程：${st.root}`);
   if (st.deliver) L.push(`交付包：${st.deliver}`);
+  L.push(`模式：${st.profile}${st.routeStrategy ? ` / route=${st.routeStrategy}` : ''}`);
+  if (st.profileWarning) L.push(`! ${st.profileWarning}`);
   L.push('');
 
   L.push('产物：');
@@ -710,8 +1018,8 @@ function main() {
 
   if (cmd === 'status' || cmd === 'next') {
     const project = arg('project');
-    if (!project) { console.error('用法: node flow.js status --project <工程目录> [--deliver <交付包目录>] [--strict] [--placement] [--json]'); return 2; }
-    const st = status({ project, deliver: arg('deliver'), strict: has('strict'), placement: has('placement') });
+    if (!project) { console.error('用法: node flow.js status --project <工程目录> [--deliver <交付包目录>] [--strict] [--placement] [--native] [--profile legacy|native-v2] [--route manual-assisted|auto] [--json]'); return 2; }
+    const st = status({ project, deliver: arg('deliver'), strict: has('strict'), placement: has('placement'), native: has('native'), profile: arg('profile'), route: arg('route') });
     if (has('json')) { process.stdout.write(JSON.stringify(st, null, 2) + '\n'); return st.ok ? 0 : 1; }
     if (cmd === 'next') {
       console.log(`当前阶段：${st.stage}`);
@@ -726,9 +1034,12 @@ function main() {
   console.error('  node flow.js stages');
   console.error('  node flow.js rules');
   console.error('  node flow.js explain F012');
-  console.error('  node flow.js status --project <dir> [--deliver <dir>] [--strict] [--placement] [--json]');
-  console.error('  node flow.js next   --project <dir> [--deliver <dir>] [--strict] [--placement]');
+  console.error('  node flow.js status --project <dir> [--deliver <dir>] [--strict] [--placement] [--native] [--profile legacy|native-v2] [--route manual-assisted|auto] [--json]');
+  console.error('  node flow.js next   --project <dir> [--deliver <dir>] [--strict] [--placement] [--native] [--profile legacy|native-v2] [--route manual-assisted|auto]');
   console.error('');
+  console.error('  --native / --profile native-v2  启用原生执行证据门禁；工程存在 .wishpcb/current.json 时也会自动启用。');
+  console.error('  --profile legacy               强制旧路径；只报告旧交接物检查，不把 S4.5/S5 当原生通过。');
+  console.error('  --route manual-assisted|auto   布线策略，默认 manual-assisted；auto 必须显式指定。');
   console.error('  --placement  强制启用布局候选层（constraints.json + 候选评分必须是阻断项）。');
   console.error('               不给这个开关时：工程里有 constraints.json 就自动启用，没有就只给一条 warn。');
   return 2;

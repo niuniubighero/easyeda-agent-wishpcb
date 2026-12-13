@@ -22,7 +22,7 @@ const path = require('path');
 const crypto = require('crypto');
 
 const MIL = 0.0254;
-const SCHEMA = 'pcb-design-review/package/1';
+const SCHEMA = 'pcb-design-review/package/2';
 
 /** 各家 Agent 的用户级配置目录名（HOME 下）。探测顺序即优先级。 */
 const AGENT_DIRS = [
@@ -47,6 +47,13 @@ const RULES = {
   R014: { level: 'error', text: '关键件高度无来源（source 缺失或为 estimated）' },
   R015: { level: 'warn', text: '机械门禁 findings 未清零即进入评审' },
   R016: { level: 'error', text: '交付包缺少上游交接工件' },
+  R017: { level: 'error', text: 'DESIGN.md / BOM.csv / CHECKLIST.md 三文档不齐' },
+  R018: { level: 'error', text: '三文档版本与 design.json / 交付包不一致' },
+  R019: { level: 'error', text: 'CHECKLIST 必检项缺证据或人工签字' },
+  R020: { level: 'error', text: 'P0 ledger 未关闭、verdict 过期或状态非法' },
+  R021: { level: 'error', text: '原始执行证据缺失、不完整或哈希不匹配' },
+  R022: { level: 'error', text: '必跑 fresh 评审缺失，或评审者与执行者相同' },
+  R023: { level: 'error', text: '最终导出陈旧/损坏，或 P1 未修复且无用户书面接受' },
 };
 
 const EXPLAIN = {
@@ -66,6 +73,13 @@ const EXPLAIN = {
   R014: '关键件 height_mm 必须有来源（datasheet / 3d-step / measured）。EDA API 和 lcsc-mcp 都拿不到 3D 几何，猜的高度等于没有 Z 向检查。',
   R015: 'pcb-layout-rules 的 mech.js findings 未清零就进入评审 —— 评审是在给已知错误背书。',
   R016: '交付包必须包含 req.json、selection.lock.json、design.json。缺任何一份，评审没有基准。',
+  R017: '原生模式下 DESIGN.md、BOM.csv、CHECKLIST.md 是三份同步交付物，缺一份就不能证明交付口径一致。',
+  R018: '文档版本必须跟当前 design.json / 交付包一致；版本漂移意味着纠错后没有重新同步文档。',
+  R019: 'CHECKLIST 的每个已勾选必检项都必须引用 .wishpcb/runs 证据、pkg 哈希或人工签字。',
+  R020: 'P0 必须 verified；fixed 不等于通过。设计/证据变化后旧 verdict 自动失效。',
+  R021: '评审必须能追溯到 pcb-exec 原始证据；manifest/current 哈希不匹配按证据损坏处理。',
+  R022: 'S3 原理图盲审和 S5 最终盲审必须由无继承上下文的 fresh reviewer 执行，且不得与执行者相同。',
+  R023: '最终导出必须对应当前工程状态；P1 可以不修复，但必须有影响说明和用户书面接受。',
 };
 
 // 已知的被推翻方案关键词。命中即报 R007。
@@ -100,6 +114,9 @@ function round(v, n = 1) { const f = 10 ** n; return Math.round(v * f) / f; }
 function mm(v) { return round(v * MIL, 3); }
 function sha(p) {
   return crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex').slice(0, 16);
+}
+function shaFull(p) {
+  return crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex');
 }
 function mtime(p) { return fs.statSync(p).mtimeMs; }
 function fmtTime(ms) {
@@ -318,6 +335,24 @@ function collect(opts) {
   const readme = inventory.readme[0] ? readText(inventory.readme[0].path) : null;
   const svgs = inventory.svg.map((f) => ({ ...f, parsed: parseSvgLabels(f.path) }));
 
+  const currentPath = path.join(root, '.wishpcb', 'current.json');
+  const hasNative = opts.native === true || fs.existsSync(currentPath);
+  let native = null;
+  if (hasNative) {
+    let current = null;
+    try { current = fs.existsSync(currentPath) ? readJson(currentPath) : null; } catch (e) { current = null; }
+    const runDir = current && current.runDir ? path.resolve(path.dirname(currentPath), current.runDir) : null;
+    const manifestPath = current && current.manifestPath ? path.resolve(path.dirname(currentPath), current.manifestPath) : null;
+    let manifest = null;
+    try { manifest = manifestPath && fs.existsSync(manifestPath) ? readJson(manifestPath) : null; } catch (e) { manifest = null; }
+    const ledgerPath = runDir ? path.join(runDir, 'review', 'ledger.json') : null;
+    let ledger = null;
+    try { ledger = ledgerPath && fs.existsSync(ledgerPath) ? readJson(ledgerPath) : null; } catch (e) { ledger = null; }
+    const p1Issues = ((ledger && ledger.issues) || []).filter((i) => i.priority === 'P1' && i.status !== 'verified');
+    const docsSync = require('./docs-sync').verify({ project: root, deliver: deliverDir, version: design ? design.version : null, p1Issues });
+    native = { current, runDir, manifestPath, manifest, ledgerPath, ledger, docsSync };
+  }
+
   return {
     schema: SCHEMA,
     generatedAt: fmtTime(Date.now()),
@@ -334,6 +369,7 @@ function collect(opts) {
     bom,
     readme,
     svgs,
+    native,
   };
 }
 
@@ -663,6 +699,40 @@ function verify(pkg) {
     }
   }
 
+  // ---- R017–R023 原生证据、评审状态机与三文档同步
+  if (pkg.native) {
+    const n = pkg.native;
+    if (!n.current || !n.runDir || !n.manifest) {
+      add('R021', '原生执行证据缺失：current.json / runDir / manifest 不完整', { fix: '重新运行 pcb-exec run，并确认 .wishpcb/current.json 指向有效 run' });
+    } else {
+      const inputHashes = {
+        design: pkg.inventory.design[0] ? shaFull(pkg.inventory.design[0].path) : null,
+        lock: pkg.inventory.lock[0] ? shaFull(pkg.inventory.lock[0].path) : null,
+        bom: pkg.inventory.bom[0] ? shaFull(pkg.inventory.bom[0].path) : null,
+        pcbFile: pkg.pcbFile ? shaFull(pkg.pcbFile) : null,
+        manifest: n.manifest.evidence ? n.manifest.evidence.sha256 : null,
+      };
+      const reviewState = require('./review-state');
+      for (const stage of ['S3', 'S5']) {
+        const rs = reviewState.verify({ project: pkg.root, stage, inputHashes });
+        for (const f of rs.findings) findings.push({ ...f, stage });
+      }
+      for (const f of (n.docsSync && n.docsSync.findings) || []) findings.push(f);
+
+      const exportFile = path.join(n.runDir, 'exec', 'project-export.json');
+      if (!fs.existsSync(exportFile)) {
+        add('R023', '缺最终工程导出证据 exec/project-export.json', { fix: '运行 pcb-exec 的 project.export 后再交付评审' });
+      } else {
+        const ex = readJson(exportFile);
+        let currentHash = null;
+        try { currentHash = require('../../pcb-exec/scripts/lib/evidence').hashTree(pkg.root).sha256; } catch (e) { currentHash = null; }
+        if (currentHash && ex.sourceSha256 && ex.sourceSha256 !== currentHash) {
+          add('R023', '最终导出哈希与当前工程不一致，交付包已陈旧', { fix: '重新导出工程并同步交付包' });
+        }
+      }
+    }
+  }
+
   return findings;
 }
 
@@ -837,7 +907,7 @@ function main() {
     const deliver = arg('deliver');
     const out = arg('out');
 
-    const pkg = collect({ project, deliver });
+    const pkg = collect({ project, deliver, native: has('native') });
 
     // 机械门禁结果（可选）。字段恒定存在，缺证据时为 null —— 评审者要能看出"没跑过"
     const mech = loadMech();
@@ -878,6 +948,13 @@ function main() {
         readme: pkg.readme,
         svgLabels: pkg.svgs.map((f) => ({ rel: f.rel, viewBox: f.parsed.viewBox, labels: f.parsed.labels })),
         mechFindings: pkg.mechFindings,
+        native: pkg.native ? {
+          current: pkg.native.current,
+          runDir: pkg.native.runDir,
+          manifestPath: pkg.native.manifestPath,
+          manifestStatus: pkg.native.manifest ? pkg.native.manifest.status : null,
+          docsSync: pkg.native.docsSync,
+        } : null,
         deterministicFindings: findings,
         noLocalEvidence: noEv,
       };

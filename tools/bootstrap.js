@@ -21,7 +21,7 @@
  * - 官方 skill 与本套件都默认不覆盖已有安装，避免替用户做决定。
  * - 缺依赖时按未通过处理并如实报告，不以"大致可用"蒙过去。
  * - 目标 Agent 靠实证探测（tools/targets.js），不写死 WorkBuddy。
- * - 官方 skill 必须与四个 pcb-* skill 落在**同一个 skills 根**：四个 skill 是按
+ * - 官方 skill 必须与六个 pcb-* skill 落在**同一个 skills 根**：这些 skill 是按
  *   同级目录找 easyeda-eprj3 的。所以每个目标都要有一份，先 clone 一次再复制。
  * - 立创商城 skill 走官方 zip 分发（tools/lcsc.js），与 GitHub 那条路无关；
  *   凭据按官方规范落 <skill>/.credentials/lcsc_apikey，不进环境变量、不进对话。
@@ -92,7 +92,7 @@ const OFFICIAL = [
   },
 ];
 
-const OUR_SKILLS = ['pcb-requirements', 'pcb-layout-rules', 'pcb-placement', 'pcb-design-review', 'pcb-flow'];
+const OUR_SKILLS = ['pcb-requirements', 'pcb-exec', 'pcb-layout-rules', 'pcb-placement', 'pcb-design-review', 'pcb-flow'];
 
 function log(s) { console.log(s); }
 function warn(s) { console.log('  ! ' + s); }
@@ -343,8 +343,8 @@ for (const t of targets) {
 for (const t of targets) {
   const mine = ourState.filter((s) => s.target === t.id);
   const n = mine.filter((s) => s.installed).length;
-  if (n === mine.length) log(`  ✓ ${t.name}：4 个都已安装`);
-  else warn(`${t.name}：已装 ${n}/4`);
+  if (n === mine.length) log(`  ✓ ${t.name}：${OUR_SKILLS.length} 个都已安装`);
+  else warn(`${t.name}：已装 ${n}/${OUR_SKILLS.length}`);
 }
 
 // 立创商城 skill 的现状。它不属于本套件，但 S2 选型离不开它，所以一起装。
@@ -415,7 +415,7 @@ if (NO_OFFICIAL) {
   log('\n5. 安装官方 skill');
 
   // 项目级安装不往用户仓库里塞官方 skill（几 MB，且会让工程 git 变脏）。
-  // 四个 pcb-* skill 在项目级找不到同级 easyeda-eprj3 时，会回落到用户级目录探测。
+  // 六个 pcb-* skill 在项目级找不到同级 easyeda-eprj3 时，会回落到用户级目录探测。
   const projScope = res.scope === 'project';
 
   // 主目标：把缺的 clone 进去
@@ -451,7 +451,7 @@ if (NO_OFFICIAL) {
           continue;
         }
 
-        // 目录名以 SKILL.md 的 name 为准，保证和四个 pcb-* skill 的同级引用一致
+        // 目录名以 SKILL.md 的 name 为准，保证和六个 pcb-* skill 的同级引用一致
         const nm = skillName(tmp) || s.dir;
         const dst = path.join(primaryRoot, nm);
         if (exists(dst)) {
@@ -469,7 +469,7 @@ if (NO_OFFICIAL) {
     try { fs.rmSync(tmpRoot, { recursive: true, force: true }); } catch (e) { /* 忽略 */ }
   }
 
-  // 其余目标：从主目标复制。四个 pcb-* skill 只在同根里找 easyeda-eprj3，
+  // 其余目标：从主目标复制。六个 pcb-* skill 只在同根里找 easyeda-eprj3，
   // 官方 skill 缺一份，那边跑 mech.js 就直接报几何解析不可用。
   if (projScope) {
     // 见上：项目范围不复制
@@ -644,7 +644,7 @@ if (NO_TESTS) {
 } else {
   log('\n8. 回归测试');
 
-  // 8a 五个 skill 的领域用例
+  // 8a 六个 skill 的领域用例
   const testFile = path.join(primaryRoot, 'pcb-flow', 'tests', 'all.js');
   if (!exists(testFile)) {
     bad('找不到测试入口：' + testFile);

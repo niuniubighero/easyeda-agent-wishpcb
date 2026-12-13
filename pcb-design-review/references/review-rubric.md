@@ -27,7 +27,8 @@
 | `readme` | README 全文 |
 | `svgLabels` | 每张评审图的 viewBox 与全部文字标签 |
 | `mechFindings` | `pcb-layout-rules` 的 findings（可能为 null） |
-| `deterministicFindings` | 本 skill 的 16 条确定性检查结果 |
+| `native` | native-v2 下的 current 指针、runDir、manifest 状态、三文档同步结果（legacy 为 null） |
+| `deterministicFindings` | 本 skill 的 R001–R023 确定性检查结果 |
 | `noLocalEvidence` | 本地判不了的项 |
 
 **包里没有结论。** `deterministicFindings` 是"文件之间对不上"的证据，
@@ -72,12 +73,34 @@
 
 ```json
 {
+  "schema": "pcb-design-review/verdict/2",
+  "stage": "S3 | layout | aesthetics | S5",
+  "status": "passed | rejected",
+  "reviewer": "fresh-reviewer-id",
+  "executor": "implementer-id",
+  "reviewPackageSha256": "<pkg.json 的 SHA-256>",
+  "inputHashes": {
+    "design": "...",
+    "lock": "...",
+    "bom": "...",
+    "pcbFile": "...",
+    "manifest": "..."
+  },
+  "startedAt": "ISO-8601",
+  "finishedAt": "ISO-8601",
+  "statusHistory": [
+    { "status": "pending", "at": "ISO-8601", "by": "..." },
+    { "status": "reviewing", "at": "ISO-8601", "by": "..." },
+    { "status": "passed | rejected", "at": "ISO-8601", "by": "..." }
+  ],
   "ok": false,
   "summary": "一句话：查了什么、发现了什么",
   "findings": [
     {
       "severity": "error | warn",
-      "code": "R001..R016 | TAMPERED_OR_BROKEN_PACKAGE | <自定义大写码>",
+      "priority": "P0 | P1",
+      "issueId": "I1",
+      "code": "R001..R023 | TAMPERED_OR_BROKEN_PACKAGE | <自定义大写码>",
       "confidence": "high | medium | low",
       "evidence": ["bom.rows[ref=J1].lcsc", "design.parts[id=J1].lcsc"],
       "msg": "错在哪，带上具体数值",
@@ -94,7 +117,7 @@
 }
 ```
 
-**判定规则**：`ok = 没有任何 finding 的 severity 是 "error"`。warn 不影响 ok。
+**判定规则**：`ok = 没有任何 finding 的 severity 是 "error"`；`status` 必须与 `ok` 一致。warn 不影响 ok，但 P1 必须进入 `ledger.json` 与 `CHECKLIST.md`。`reviewer` 不得与 `executor` 相同。任何输入哈希或评审包哈希变化后，旧 verdict 自动失效。
 
 ## 交给评审者的 prompt 模板
 
@@ -115,9 +138,12 @@
 
 ## 评审之后
 
-1. verdict 的 `error` 项逐条修 —— 改布局回 `easyeda-eprj3`，改约束回 `pcb-requirements`
-2. `mustVerifyManually` 逐项找人确认并记录
-3. 重新 `verify` 直到 exit 0
+1. verdict 的 `error` 项逐条写入 `ledger.json`，状态从 `open` 开始；改布局/证据回对应 skill，改约束回 `pcb-requirements`
+2. 修复后只能标 `fixed`，不得直接标 `verified`
+3. `mustVerifyManually` 逐项找人确认并记录到 `CHECKLIST.md`
+4. 由 fresh reviewer 基于同一评审包哈希复核，才能把 issue 标 `verified` 并把 verdict 置为 `passed`
+5. 同一根因返工两轮仍未关闭时停止自动返工，升级人工决策
+6. 重新 `review.js verify --native` 与 `review-state.js verify`，直到 exit 0
 4. **1:1 纸样真打印出来比划**
 
 评审通过 + 纸样比对完成，才谈得上"可以打样"。**这个判断由用户做，不由本 skill 做。**

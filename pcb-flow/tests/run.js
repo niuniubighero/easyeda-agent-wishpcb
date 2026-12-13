@@ -10,9 +10,12 @@
  *
  * 上游领域结论用假脚本固定（fixtures.fakeScripts），本套件只测编排。
  */
+const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 const H = require('./lib/harness');
 const F = require('./lib/fixtures');
+const execEvidence = require('../../pcb-exec/scripts/lib/evidence');
 
 const FLOW = H.skillScript('pcb-flow', 'flow.js');
 const s = new H.Suite('pcb-flow');
@@ -37,6 +40,9 @@ function status(project, opts = {}) {
   if (opts.deliver) args.push('--deliver', opts.deliver);
   if (opts.strict) args.push('--strict');
   if (opts.placement) args.push('--placement');
+  if (opts.native) args.push('--native');
+  if (opts.profile) args.push('--profile', opts.profile);
+  if (opts.route) args.push('--route', opts.route);
   return H.run(FLOW, args, { env: opts.env });
 }
 
@@ -442,6 +448,204 @@ s.test('有布线失败记录但没有 proposals.json → F019 warn', () => {
     const r = status(d, { env: upstream(fake) });
     H.hasCode(r.json.findings, 'F019', '应报 F019', 'warn');
   } finally { H.rmrf(d); H.rmrf(fake); }
+});
+
+// ---------------------------------------------------------------- native-v2
+function goodCopper() {
+  return {
+    counts: { lines: 1, arcs: 0, vias: 0, pads: 2, components: 1, pours: 0, poured: 0 },
+    lines: [{ id: 'L1', net: 'N1', layer: 1, startX: 50, startY: 50, endX: 60, endY: 50, width: 10 }],
+    arcs: [],
+    vias: [],
+    pads: [{ id: 'P1', net: 'N1', x: 50, y: 50 }, { id: 'P2', net: 'N1', x: 60, y: 50 }],
+    components: [{ id: 'C1', designator: 'R1', x: 50, y: 50, rotation: 0 }],
+    pours: [],
+    poured: [],
+  };
+}
+
+function nativeVerdict(stage, inputHashes = {}) {
+  return {
+    schema: 'pcb-design-review/verdict/2',
+    stage,
+    status: 'passed',
+    reviewer: 'fresh-reviewer',
+    executor: 'implementer',
+    reviewPackageSha256: 'pkg-hash',
+    inputHashes,
+    startedAt: '2026-12-13T00:00:00Z',
+    finishedAt: '2026-12-13T00:01:00Z',
+    statusHistory: [{ status: 'pending', at: '2026-12-13T00:00:00Z' }, { status: 'reviewing', at: '2026-12-13T00:00:30Z' }, { status: 'passed', at: '2026-12-13T00:01:00Z' }],
+    findings: [],
+    ok: true,
+  };
+}
+
+function makeNativeProject(mutate) {
+  const d = proj({
+    'req.json': F.goodReq(),
+    'selection.lock.json': F.goodLock({ items: [] }),
+    'design.json': { version: '1.0.0', name: 'native-board', board: { width: F.mm2mil(45), height: F.mm2mil(30), layers: 2 }, parts: [{ id: 'R1', lcsc: 'C123456', value: '10k', ic: null }], schematic: { zones: [{ name: 'power', refs: ['R1'] }], parts: [{ id: 'R1', orientation: 'right', signalDirection: 'left' }] }, pcb: { mode: 'placed', tracks: [], nets: [] } },
+    'pcb/board.epcb2': F.epcb2({ outline: F.board(45, 30), comps: [F.comp('R1', { x: 800, y: 600, w: 40, h: 40 })] }),
+    'DESIGN.md': '# DESIGN\nversion: 1.0.0\n',
+    'BOM.csv': '位号,LCSC,名称,值,封装,贴装面,X(mm),Y(mm),旋转\nR1,C123456,Res,10k,0603,Top,20.32,15.24,0\n',
+    'CHECKLIST.md': '# CHECKLIST\nversion: 1.0.0\n- [x] 电气门禁 evidence: .wishpcb/runs/r1/exec/pcb-drc.json\n',
+    '纸样_1to1.svg': '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"></svg>',
+  });
+  const fake = F.fakeScripts(H.mkTmp('fake-native'));
+  const runDir = path.join(d, '.wishpcb', 'runs', 'r1');
+  const evidence = {
+    'exec/session.json': { sessionId: 'cli-1', identity: { projectUuid: 'p1' } },
+    'exec/capabilities.json': { ok: true, missing: [], classes: {} },
+    'exec/operations.jsonl': '{"opId":"dump","op":"pcb.dump","status":"passed"}\n',
+    'exec/backup.json': { sourceSha256: 'a', backupSha256: 'a' },
+    'exec/sch-drc.json': { result: [] },
+    'exec/pcb-drc.json': { result: { violations: [], complete: true } },
+    'exec/route-result.json': { strategy: 'manual-assisted', status: 'completed', unroutedCount: 0 },
+    'exec/netlist-diff.json': { diff: [] },
+    'exec/design-rules.json': { viaAnnularMinMil: 5 },
+    'exec/copper.json': goodCopper(),
+    'exec/pcb-dump.json': { outline: { x1: 0, y1: 0, x2: 100, y2: 100 }, components: [{ designator: 'R1', x: 50, y: 50, rotation: 0 }] },
+    'exec/pour.json': { borders: [], poured: [] },
+    'exec/sch-texts.json': { page: { x1: 0, y1: 0, x2: 100, y2: 100 }, items: [{ text: 'VCC', bbox: { x1: 1, y1: 1, x2: 9, y2: 9 } }] },
+    'exec/silkscreen.json': { items: [] },
+    'review/ledger.json': { schema: 'pcb-design-review/ledger/1', issues: [] },
+    'manifest.json': { schema: 'pcb-exec/manifest/1', status: 'passed', plan: { operations: [{ opId: 'dump', op: 'pcb.dump' }] }, evidence: { sha256: 'e' } },
+  };
+  for (const [rel, content] of Object.entries(evidence)) H.write(path.join(runDir, rel), content);
+  const inputHashes = {
+    design: execEvidence.sha256File(path.join(d, 'design.json')),
+    lock: execEvidence.sha256File(path.join(d, 'selection.lock.json')),
+    bom: execEvidence.sha256File(path.join(d, 'BOM.csv')),
+    pcbFile: execEvidence.sha256File(path.join(d, 'pcb', 'board.epcb2')),
+    manifest: 'e',
+  };
+  H.write(path.join(runDir, 'review', 'sch-review.json'), nativeVerdict('S3', inputHashes));
+  H.write(path.join(runDir, 'review', 'final-review.json'), nativeVerdict('S5', inputHashes));
+  H.write(path.join(runDir, 'exec', 'project-export.json'), { sourceSha256: execEvidence.hashTree(d).sha256, exportSha256: execEvidence.hashTree(d).sha256 });
+  const manifestPath = path.join(runDir, 'manifest.json');
+  H.write(path.join(d, '.wishpcb', 'current.json'), { schema: 'pcb-exec/current/1', runId: 'r1', runDir: 'runs/r1', manifestPath: 'runs/r1/manifest.json', manifestSha256: execEvidence.sha256File(manifestPath), profile: 'native-v2', status: 'passed' });
+  if (mutate) mutate(d, runDir);
+  return { d, fake, runDir };
+}
+
+function nativeStatus(mutate, opts = {}) {
+  const { d, fake } = makeNativeProject(mutate);
+  try {
+    return status(d, Object.assign({ env: { PCB_REQUIREMENTS_SCRIPTS: fake } }, opts));
+  } finally { H.rmrf(d); }
+}
+
+s.test('native：完整证据链 → S6，且永不说可以打样', () => {
+  const r = nativeStatus();
+  H.code(r, 0, `native 全链应通过：${JSON.stringify(r.json.findings)}`);
+  H.eq(r.json.stage, 'S6', '应推进到人工 S6');
+  H.eq(r.json.profile, 'native-v2', 'current.json 应自动启用 native-v2');
+  H.ok(!/可以打样/.test(r.stdout), '输出永不说可以打样');
+});
+
+s.test('native：--native 但缺 current → F021', () => {
+  const d = proj({ 'req.json': F.goodReq(), 'selection.lock.json': F.goodLock({ items: [] }), 'design.json': { version: '1.0.0' } });
+  const fake = F.fakeScripts(H.mkTmp('fake-native-missing'));
+  try {
+    const r = status(d, { native: true, env: { PCB_REQUIREMENTS_SCRIPTS: fake } });
+    H.code(r, 1, '缺 current 必须阻断');
+    H.hasCode(r.json.findings, 'F021', '应报 F021', 'error');
+  } finally { H.rmrf(d); }
+});
+
+s.test('native：manifest 哈希不匹配 → F022，下游不放行', () => {
+  const r = nativeStatus((d) => {
+    const cur = path.join(d, '.wishpcb', 'current.json');
+    const j = JSON.parse(fs.readFileSync(cur, 'utf8'));
+    j.manifestSha256 = crypto.createHash('sha256').update('tampered').digest('hex');
+    H.write(cur, j);
+  });
+  H.code(r, 1, '哈希不匹配必须阻断');
+  H.hasCode(r.json.findings, 'F022', '应报 F022', 'error');
+  H.eq(r.json.gates.mech, undefined, '上游证据无效时不得运行机械门禁');
+});
+
+s.test('native：缺 session/backup 身份证据 → F023', () => {
+  const r = nativeStatus((d, runDir) => {
+    fs.rmSync(path.join(runDir, 'exec', 'session.json'));
+    H.write(path.join(runDir, 'manifest.json'), { schema: 'pcb-exec/manifest/1', status: 'passed', plan: { operations: [{ opId: 'x', op: 'layout.apply' }] } });
+    const cur = path.join(d, '.wishpcb', 'current.json');
+    const j = JSON.parse(fs.readFileSync(cur, 'utf8'));
+    j.manifestSha256 = execEvidence.sha256File(path.join(runDir, 'manifest.json'));
+    H.write(cur, j);
+  });
+  H.hasCode(r.json.findings, 'F023', '身份/备份无效必须拦', 'error');
+});
+
+s.test('native：SCH DRC 失败 → F024，停在 S3', () => {
+  const r = nativeStatus((d, runDir) => H.write(path.join(runDir, 'exec', 'sch-drc.json'), { result: [{ code: 'X' }] }));
+  H.eq(r.json.stage, 'S3', '应停在 S3');
+  H.hasCode(r.json.findings, 'F024', '应映射为 F024', 'error');
+});
+
+s.test('native：电气证据失败 → F025，停在 S4.5', () => {
+  const r = nativeStatus((d, runDir) => H.write(path.join(runDir, 'exec', 'pcb-drc.json'), { result: { code: 'INCOMPLETE_RESULT' } }));
+  H.eq(r.json.stage, 'S4.5', '应停在 S4.5');
+  H.hasCode(r.json.findings, 'F025', '应映射为 F025', 'error');
+});
+
+s.test('native：美观硬错误 → F026', () => {
+  const r = nativeStatus((d, runDir) => H.write(path.join(runDir, 'exec', 'sch-texts.json'), { page: { x1: 0, y1: 0, x2: 100, y2: 100 }, items: [{ text: 'A', bbox: { x1: 0, y1: 0, x2: 10, y2: 10 } }, { text: 'B', bbox: { x1: 5, y1: 5, x2: 15, y2: 15 } }] }));
+  H.hasCode(r.json.findings, 'F026', '美观硬错误必须拦', 'error');
+});
+
+s.test('native：缺 final verdict → F027/F030，停在 S5', () => {
+  const r = nativeStatus((d, runDir) => fs.rmSync(path.join(runDir, 'review', 'final-review.json')));
+  H.eq(r.json.stage, 'S5', '应停在 S5');
+  H.hasCode(r.json.findings, 'F027', '评审状态必须拦', 'error');
+  H.hasCode(r.json.findings, 'F030', '必需 verdict 缺失必须拦', 'error');
+});
+
+s.test('native：三文档缺失 → F028', () => {
+  const r = nativeStatus((d) => fs.rmSync(path.join(d, 'CHECKLIST.md')));
+  H.hasCode(r.json.findings, 'F028', '三文档同步必须拦', 'error');
+});
+
+s.test('native：布线未完成 → F029，停在 S4.5', () => {
+  const r = nativeStatus((d, runDir) => H.write(path.join(runDir, 'exec', 'route-result.json'), { strategy: 'manual-assisted', status: 'manual-required', unroutedCount: 2 }));
+  H.eq(r.json.stage, 'S4.5', '应停在 S4.5');
+  H.hasCode(r.json.findings, 'F029', '布线未完成必须拦', 'error');
+});
+
+s.test('native：显式 auto 与证据策略不一致 → F029', () => {
+  const r = nativeStatus(null, { route: 'auto' });
+  H.hasCode(r.json.findings, 'F029', '策略不一致必须拦', 'error');
+});
+
+s.test('native：非法 route 值 → F029', () => {
+  const r = nativeStatus(null, { route: 'magic' });
+  H.hasCode(r.json.findings, 'F029', '非法策略必须拦', 'error');
+});
+
+s.test('native：.wishpcb 备份目录不参与 PCB 候选扫描', () => {
+  const r = nativeStatus((d, runDir) => {
+    H.write(path.join(runDir, 'backup', 'project', 'pcb', 'aaa-old.epcb2'), F.epcb2({ outline: F.board(10, 10) }));
+  });
+  H.eq(r.json.artifacts.pcb, 'pcb/board.epcb2', '绝不能选中 .wishpcb 里的备份 PCB');
+  H.noCode(r.json.findings, 'F016', '备份目录不应制造多副本警告');
+});
+
+s.test('native：F024 的 next 命令指向原理图证据与电气门禁', () => {
+  const { d, fake } = makeNativeProject((dir, runDir) => H.write(path.join(runDir, 'exec', 'sch-drc.json'), { result: [{ code: 'X' }] }));
+  try {
+    const r = H.run(FLOW, ['next', '--project', d], { env: { PCB_REQUIREMENTS_SCRIPTS: fake } });
+    H.code(r, 1, '失败时 next 也应非零退出');
+    H.ok(/sch\.exportEvidence/.test(r.stdout), '应指向 pcb-exec 原理图证据导出');
+    H.ok(/electrical\.js check --project .* --stage S3/.test(r.stdout), '应指向 S3 电气门禁');
+  } finally { H.rmrf(d); }
+});
+
+s.test('legacy：显式 profile 不读取 native 证据，也不伪装原生通过', () => {
+  const r = nativeStatus(null, { profile: 'legacy' });
+  H.eq(r.json.profile, 'legacy', '显式 profile 应优先');
+  H.eq(r.json.native.enabled, false, 'legacy 不启用原生门禁');
+  H.ok(r.json.profileWarning && /不把 S4\.5\/S5 当原生通过/.test(r.json.profileWarning), 'legacy 必须给出明确警告');
 });
 
 module.exports = s;

@@ -1,16 +1,16 @@
 ---
 name: pcb-design-review
 description: >-
-  PCB 交付前的独立评审。在 pcb-layout-rules 机械门禁跑完之后、打样之前，做前两层结构上
-  抓不到的那一类检查：跨交付物一致性（BOM / design.json / 选型锁 / README / 评审图 / 交付包
-  互相之间对不对得上）、交付包版本漂移（纠错后有没有重新同步）、文档残留已被推翻的方案、
-  评审图标注完整性，并强制列出"本地无证据、必须人工验证"的项。输入是工程目录 +
-  可选交付包目录。当用户说"评审一下这块板""交付前检查""能不能打样""BOM 对不对"
-  "交付包是不是最新的""评审报告""PCB review"（英文：review this PCB before fab,
-  pre-fabrication review, delivery check）时使用。本 skill 只读，不改任何设计文件，
-  不布线、不铺铜、不重跑机械门禁 —— 改布局回 easyeda-eprj3，改约束回 pcb-requirements。
+  PCB 交付前的独立评审与状态机。在机械/电气/美观门禁跑完之后、打样之前，做跨交付物一致性
+  （BOM / design.json / 选型锁 / README / 评审图 / 交付包）、交付包版本漂移、文档残留、
+  评审图标注、原生执行证据完整性、fresh verdict、P0/P1 ledger、DESIGN.md / BOM.csv / CHECKLIST.md
+  三文档同步，并强制列出"本地无证据、必须人工验证"的项。输入是工程目录、可选交付包目录，
+  以及 native-v2 下 .wishpcb/current.json 指向的 pcb-exec 证据。当用户说"评审一下这块板"
+  "交付前检查""BOM 对不对""交付包是不是最新的""评审报告""P0 闭环""三文档同步""PCB review"
+  （英文：review this PCB before fab, pre-fabrication review, delivery check）时使用。
+  本 skill 只读，不改任何设计文件，不布线、不铺铜、不重跑领域门禁，也不说"可以打样"。
 metadata:
-  version: "0.4.2"
+  version: "0.6.0"
 ---
 
 # PCB 交付前独立评审
@@ -32,11 +32,12 @@ metadata:
 
 | 做 | 不做（交给谁） |
 |---|---|
-| 跨交付物一致性、版本漂移、文档残留、评审图标注 | 机械干涉/Z 向/双面/沉板 → `pcb-layout-rules` |
-| 强制列出"本地无证据、必须人工验证"项 | 电气 DRC、铜间距、线宽 → `easyeda-eprj3` |
-| 产出自包含评审包给无继承上下文的评审者 | 改坐标、改板框、改 BOM → `easyeda-eprj3` / 客户端 |
-| 报"文件之间对不上"，**不给最终结论** | 需求采集、选型 → `pcb-requirements` |
-| | 决定能不能打样 → **用户** |
+| 跨交付物一致性、版本漂移、文档残留、评审图标注（R001–R016）；native-v2 证据/状态/三文档（R017–R023） | 机械/电气/美观门禁 → `pcb-layout-rules` |
+| native-v2 原始证据完整性、manifest/current 哈希（R021） | 原生写入、备份、DRC/铜/覆铜读回 → `pcb-exec` |
+| fresh verdict、P0/P1 ledger、返修状态机（R020/R022） | 改坐标、改板框、改 BOM → 生成后端 / `pcb-exec` |
+| DESIGN.md / BOM.csv / CHECKLIST.md 三文档同步（R017–R019） | 需求采集、选型 → `pcb-requirements` |
+| 强制列出"本地无证据、必须人工验证"项 | 决定能不能打样 → **用户** |
+| 产出自包含评审包给无继承上下文的评审者 | |
 
 **只读。** 绝不写工程目录，绝不调用 EDA 的 `create`/`modify`/`delete`/`save`/`place*Order`。
 
@@ -46,20 +47,24 @@ metadata:
 SKILLS=${SKILLS:-~/.workbuddy/skills}    # 换成你的 skills 根：~/.claude/skills / ~/.codex/skills 等
 S=$SKILLS/pcb-design-review/scripts
 
-node $S/review.js rules      # 16 条检查项清单
+node $S/review.js rules      # 23 条检查项清单
 node $S/review.js explain R007
 
-node $S/review.js verify  --project <工程目录> [--deliver <交付包目录>] [--json]
+node $S/review.js verify  --project <工程目录> [--deliver <交付包目录>] [--native] [--json]
 node $S/review.js report  --project <工程目录> [--deliver <交付包目录>] --out <report.md>
-node $S/review.js collect --project <工程目录> [--deliver <交付包目录>] [--out pkg.json]
+node $S/review.js collect --project <工程目录> [--deliver <交付包目录>] [--native] [--out pkg.json]
+
+node $S/review-state.js verify --project <工程目录> --stage S3|layout|aesthetics|S5 [--json]
+node $S/docs-sync.js verify --project <工程目录> [--deliver <交付包目录>] [--version <version>] [--json]
 ```
 
 `--deliver` 指向交付包目录时，会额外查 R002（交付包比工程根目录旧）。
+`--native` 或工程存在 `.wishpcb/current.json` 时启用 R017–R023：原生证据、fresh verdict、P0 ledger、三文档同步与最终导出。
 `--project` 可以是工程目录或 `.eprj3`/`.epcb2` 文件路径。
 
 **exit 1 = 有阻断项，不许交付。**
 
-## 16 条检查项
+## 23 条检查项
 
 | 代码 | 级别 | 检查什么 | 12-04 对应错误 |
 |---|---|---|---|
@@ -79,19 +84,28 @@ node $S/review.js collect --project <工程目录> [--deliver <交付包目录>]
 | **R014** | error | 关键件高度无来源（`source` 缺失或 estimated） | — |
 | **R015** | warn | 机械门禁 findings 未清零就进入评审 | — |
 | **R016** | error | 交付包缺 `req.json` / `selection.lock.json` / `design.json` | — |
+| **R017** | error | native：`DESIGN.md` / `BOM.csv` / `CHECKLIST.md` 三文档不齐 | — |
+| **R018** | error | native：三文档版本与 `design.json` / 交付包不一致 | — |
+| **R019** | error | native：CHECKLIST 已勾选必检项缺证据或人工签字 | — |
+| **R020** | error | native：P0 未 verified、verdict 过期、状态非法或返修升级 | — |
+| **R021** | error | native：原始执行证据缺失、不完整或 manifest/current 哈希不匹配 | — |
+| **R022** | error | native：必跑 fresh 评审缺失，或评审者与执行者相同 | 自评假绿 |
+| **R023** | error | native：最终导出陈旧/损坏，或 P1 未修复且无用户书面接受 | — |
 
 ## 工作流程
 
 ### 第 0 步：前提
 
-上游两层必须已跑完：
+上游门禁必须已跑完：
 
 ```bash
 node $SKILLS/pcb-requirements/scripts/select.js freeze --lock selection.lock.json
-node $SKILLS/pcb-layout-rules/scripts/mech.js check --pcb <pcb> --lock selection.lock.json
+node $SKILLS/pcb-layout-rules/scripts/mech.js check --pcb <pcb> --lock selection.lock.json [--native]
+node $SKILLS/pcb-layout-rules/scripts/electrical.js check --project <工程>
+node $SKILLS/pcb-layout-rules/scripts/aesthetics.js check --project <工程>
 ```
 
-机械门禁 exit 1 时本 skill 会报 R015 —— **带错评审等于给错误背书**。
+机械门禁 exit 1 时本 skill 会报 R015；native-v2 的电气/美观/执行证据未通过时，分别由 `pcb-flow` 映射为 F025/F026/F021–F023。带错评审等于给错误背书。
 
 ### 第 1 步：跑确定性检查
 
@@ -116,7 +130,9 @@ node $S/review.js collect --project . --deliver deliver_v3 --out pkg.json
 ```
 
 把 `pkg.json` 交给一个**无继承上下文的评审者**（fresh sub-agent），它只读这份包，
-按 `references/review-rubric.md` 的 rubric 逐条判，返回 verdict JSON。
+按 `references/review-rubric.md` 的 rubric 逐条判，返回 verdict JSON。native-v2 下，verdict 必须写入
+`.wishpcb/runs/<run-id>/review/final-review.json`，P0/P1 问题必须进入同目录 `ledger.json`；
+`review-state.js` 只认这些文件化状态，不认聊天里的“我看过了”。
 
 评审包只含**事实**（facts），不含结论。判定权在评审者，不在脚本。
 
@@ -177,7 +193,8 @@ R012 阻断的意思不是"生成一个 SVG"，是**打印出来贴实物比划*
 ## 参考文档
 
 - `references/review-rubric.md` — 独立评审者的 rubric、verdict schema、证据要求
-- `references/consistency-rules.md` — 16 条检查项的完整判据、坐标口径、修复方向
+- `references/review-state.md` — native-v2 状态机、ledger、P0/P1 与三文档同步
+- `references/consistency-rules.md` — R001–R023 的完整判据、坐标口径、修复方向
 
 ## 回归测试
 
@@ -186,7 +203,7 @@ node $SKILLS/pcb-design-review/tests/run.js
 node $SKILLS/pcb-flow/tests/all.js review
 ```
 
-覆盖 R001–R016 的触发与不误报：位号/料号/贴装面/坐标漂移、整轴偏移识别、文档残留、尺寸口径、评审图标注（含位号白名单）、布线完成度、纸样、高度来源、机械门禁、交接工件。
+覆盖 R001–R023 的触发与不误报：位号/料号/贴装面/坐标漂移、整轴偏移识别、文档残留、尺寸口径、评审图标注（含位号白名单）、布线完成度、纸样、高度来源、机械门禁、交接工件；native-v2 还覆盖 fresh verdict、输入哈希失效、P0 ledger、非法状态跳转、两轮返工升级、manifest 哈希、三文档同步与最终导出。
 
 ### 2026-12-08 测试抓出并修掉的 bug
 

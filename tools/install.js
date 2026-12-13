@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 'use strict';
 /**
- * 把本仓库的四个 skill 安装到各 Agent 的 skills 目录。
+ * 把本仓库的六个 skill 安装到各 Agent 的 skills 目录。
  *
  *   node tools/install.js                 装到所有探测到的 Agent（用户级）
  *   node tools/install.js --list-targets  只列候选与状态，不写盘
@@ -20,7 +20,7 @@ const fs = require('fs');
 const path = require('path');
 const T = require('./targets');
 
-const SKILLS = ['pcb-requirements', 'pcb-layout-rules', 'pcb-placement', 'pcb-design-review', 'pcb-flow'];
+const SKILLS = ['pcb-requirements', 'pcb-exec', 'pcb-layout-rules', 'pcb-placement', 'pcb-design-review', 'pcb-flow'];
 const DEP_SKILL = 'easyeda-eprj3';
 
 const args = process.argv.slice(2);

@@ -1,4 +1,4 @@
-# 16 条一致性检查项的判据
+# 23 条一致性检查项的判据
 
 ## 坐标与单位口径
 
@@ -143,7 +143,21 @@ EDA API（`ILIB_FootprintGeometry.model3DBBox` 实测返回 `null`）和 lcsc-mc
 ## R016 — 缺交接工件
 
 `design.json` / `selection.lock.json` / `req.json` 缺任一份 → error。
-缺 design.json 回 `easyeda-eprj3`；缺 req / lock 回 `pcb-requirements`。
+缺 design.json 回生成后端；缺 req / lock 回 `pcb-requirements`。
+
+## R017–R023 — native-v2 证据与状态机
+
+这些规则只在 `--native` 或工程存在 `.wishpcb/current.json` 时启用，避免把旧工程误判为原生交付。
+
+| 代码 | 判据 |
+|---|---|
+| R017 | `DESIGN.md`、`BOM.csv`、`CHECKLIST.md` 三文档齐全 |
+| R018 | 三文档声明的版本与 `design.json` / 交付包一致 |
+| R019 | CHECKLIST 每个已勾选必检项引用 `.wishpcb/runs` 证据、pkg 哈希或人工签字；P1 必须入清单 |
+| R020 | verdict 过期、状态非法、P0 未 verified、issue 状态跳转非法或同根因返工两轮未关闭 |
+| R021 | `current.json` / `manifest.json` / 原始 exec 证据缺失或哈希不匹配 |
+| R022 | 必跑 S3/S5 fresh verdict 缺失，或 reviewer 与 executor 相同 |
+| R023 | 最终 `project.export` 证据缺失/陈旧，或 P1 未修复且无用户书面接受 |
 
 ## 误报边界
 

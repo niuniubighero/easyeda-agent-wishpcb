@@ -1,0 +1,178 @@
+'use strict';
+/**
+ * fake-cli.js — 测试用的假嘉立创 CLI。
+ *
+ * 它模拟真实 CLI 的 JSON envelope、stdin invoke、doc api、session list，
+ * 以及“顶层成功但业务失败”“超时状态未知”等必须拦住的异常。
+ * 真实客户端冒烟绝不走这里。
+ */
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+const caps = require('../../scripts/lib/capabilities');
+
+function buildDocs() {
+  const docs = {};
+  const add = (cls, method) => {
+    if (!docs[cls]) docs[cls] = { title: `${cls} fixture`, visibility: 'public', callPath: cls.replace(/^[A-Z]+_/, (m) => m.toLowerCase().replace('_', '_')).replace(/^([A-Z])/, (m) => m.toLowerCase()), methods: [] };
+    if (!docs[cls].methods.some((m) => m.name === method)) docs[cls].methods.push({ name: method, visibility: 'public' });
+  };
+  for (const list of Object.values(caps.REQUIRED)) for (const [cls, method] of list) add(cls, method);
+  for (const [cls, method] of caps.OPTIONAL) add(cls, method);
+  return docs;
+}
+
+const DOCS = buildDocs();
+
+function envJson(name, fallback) {
+  const raw = process.env[name];
+  if (!raw) return fallback;
+  try { return JSON.parse(raw); } catch (e) { return fallback; }
+}
+
+function envList(name) {
+  return String(process.env[name] || '').split(',').map((s) => s.trim()).filter(Boolean);
+}
+
+function out(value) {
+  process.stdout.write(JSON.stringify(value));
+}
+
+function log(entry) {
+  const file = process.env.FAKE_CLI_CALL_LOG;
+  if (!file) return;
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.appendFileSync(file, `${JSON.stringify(entry)}\n`);
+}
+
+function argValue(args, name) {
+  const i = args.indexOf(name);
+  return i > -1 ? args[i + 1] : null;
+}
+
+function applyEffects(op, code) {
+  const effects = envJson('FAKE_CLI_EFFECTS', {});
+  const effect = effects[op];
+  const project = process.env.FAKE_CLI_PROJECT;
+  if (!effect || !project) return;
+  const list = Array.isArray(effect) ? effect : [effect];
+  for (const e of list) {
+    if (!e || !e.file) continue;
+    const file = path.isAbsolute(e.file) ? e.file : path.join(project, e.file);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    if (e.mode === 'delete') { try { fs.rmSync(file, { force: true }); } catch (_) { /* 测试夹具 */ } } else if (e.mode === 'write') fs.writeFileSync(file, e.content === undefined ? `${op}\n` : e.content);
+    else fs.appendFileSync(file, e.content === undefined ? `${op}:${crypto.createHash('sha256').update(code).digest('hex').slice(0, 8)}\n` : e.content);
+  }
+}
+
+function defaultIdentity() {
+  return envJson('FAKE_CLI_IDENTITY', {
+    project: { uuid: 'proj-1', name: 'fixture', path: process.env.FAKE_CLI_PROJECT || null },
+    document: { documentType: 3, uuid: 'pcb-1', tabId: 'tab-1', parentProjectUuid: 'proj-1' },
+    schematics: [{ uuid: 'sch-1', name: 'Sheet1', page: [{ uuid: 'page-1', name: 'p1' }] }],
+    pcbs: [{ uuid: 'pcb-1', name: 'Board' }],
+    editorVersion: process.env.FAKE_CLI_VERSION || '4.1.128.fixture',
+    isClient: true,
+  });
+}
+
+function defaultValue(op, code) {
+  const values = envJson('FAKE_CLI_VALUES', {});
+  if (Object.prototype.hasOwnProperty.call(values, op)) return values[op];
+  switch (op) {
+    case 'identity.snapshot': return defaultIdentity();
+    case 'document.activate': return { tabId: 'tab-1', uuid: (code.match(/"uuid":"([^"]+)"/) || [])[1] || 'doc-1' };
+    case 'document.saveBarrier': return { saved: true, barrier: null };
+    case 'readback': return {
+      groups: (code.match(/"groups":\[([^\]]*)\]/) || [])[1] || '',
+      schDrc: [],
+      pcbDrc: { violations: [], complete: true },
+      netlist: { format: 'Protel2', sch: 'SCH', pcb: 'PCB' },
+      netlistDiff: [],
+      copper: { counts: { lines: 1, arcs: 0, vias: 0, pads: 1, components: 1, pours: 0, poured: 0 }, lines: [], arcs: [], vias: [], pads: [], components: [], pours: [], poured: [] },
+    };
+    case 'pcb.importChanges': return { imported: true };
+    case 'layout.apply': return { imported: true };
+    case 'pcb.rebuildPour': return { rebuiltCount: 1, pouredCount: 1, poured: [{ id: 'poured-1', pourPrimitiveId: 'pour-1', layer: 1, fillCount: 1 }] };
+    case 'route.start': return { jobId: 'job-1' };
+    case 'route.status': return envJson('FAKE_CLI_ROUTE_STATUS', { jobId: 'job-1', state: 'completed', progress: 100 });
+    case 'route.log': return { logs: [], progress: 100, result: null };
+    case 'route.cancel': return { canceled: true };
+    case 'route.manual': return { strategy: 'manual-assisted', status: 'manual-required', ratlines: [{ id: 'rat-1' }] };
+    case 'project.persistBarrier': return { persisted: true };
+    default: return { ok: true };
+  }
+}
+
+function main() {
+  const args = process.argv.slice(2);
+  const cmd = args.find((a) => !a.startsWith('--'));
+
+  if (args.includes('--help')) {
+    process.stdout.write(`JLCEDA Pro ${process.env.FAKE_CLI_VERSION || '4.1.128.fixture'}\nUsage: fake-cli <command>\n`);
+    process.exit(0);
+  }
+
+  if (cmd === 'detect') {
+    out(envJson('FAKE_CLI_DETECT', { ok: true, distribution: 'lceda-pro', edition: 'mainland', executable: process.execPath, command: 'lceda-pro', version: process.env.FAKE_CLI_VERSION || '4.1.128.fixture', buildId: 'fixture', cliCapable: true, ambiguous: false, warnings: [] }));
+    process.exit(0);
+  }
+
+  if (cmd === 'doctor') { log({ cmd }); out(envJson('FAKE_CLI_DOCTOR', { ok: true, value: { connected: true, endpoint: 'fixture', bridgeVersion: process.env.FAKE_CLI_VERSION || '4.1.128.fixture', versionMatch: true }, logs: [], durationMs: 1 })); process.exit(0); }
+  if (cmd === 'mode') { log({ cmd, args }); out(envJson('FAKE_CLI_MODE', { ok: true, value: { mode: 'OFFLINE' }, logs: [], durationMs: 1 })); process.exit(0); }
+  if (cmd === 'session' && args.includes('list')) {
+    log({ cmd: 'session list' });
+    out(envJson('FAKE_CLI_SESSIONS', { ok: true, value: [{ sessionId: 'cli-1', origin: 'cli', projectPath: process.env.FAKE_CLI_PROJECT || null, title: 'fixture' }], logs: [], durationMs: 1 }));
+    process.exit(0);
+  }
+  if (cmd === 'session' && args.includes('close')) {
+    log({ cmd: 'session close', args });
+    out({ ok: true, value: true, logs: [], durationMs: 1 });
+    process.exit(0);
+  }
+  if (cmd === 'open') {
+    log({ cmd: 'open', args });
+    out({ ok: true, value: { sessionId: envJson('FAKE_CLI_OPEN_SESSION', 'cli-open-1') }, logs: [], durationMs: 1 });
+    process.exit(0);
+  }
+  if (cmd === 'doc' && args.includes('api')) {
+    const className = argValue(args, '--class-name');
+    const missing = envList('FAKE_CLI_DOC_MISSING');
+    log({ cmd: 'doc api', className });
+    if (className && missing.includes(className)) {
+      out({ ok: false, error: { code: 'DOC_QUERY_FAILED', message: `fixture missing ${className}` } });
+      process.exit(1);
+    }
+    out({ ok: true, value: className ? (DOCS[className] || { title: className, methods: [], callPath: className }) : { matches: Object.keys(DOCS).map((name) => ({ name })) }, logs: [], durationMs: 1 });
+    process.exit(0);
+  }
+
+  if (cmd === 'invoke') {
+    const code = fs.readFileSync(0, 'utf8');
+    const op = (code.match(/\/\* op:([^ ]+) \*\//) || [])[1] || 'unknown';
+    log({ cmd: 'invoke', op, scriptSha256: crypto.createHash('sha256').update(code).digest('hex'), session: argValue(args, '--session') });
+
+    if (envList('FAKE_CLI_TIMEOUT_OPS').includes(op) || envList('FAKE_CLI_TIMEOUT_OPS').includes('*')) {
+      out({ ok: false, error: { code: 'REQUEST_TIMEOUT', message: 'fixture timeout', cause: { executionState: 'unknown' } } });
+      process.exit(0);
+    }
+    if (envList('FAKE_CLI_TOP_FAIL_OPS').includes(op) || envList('FAKE_CLI_TOP_FAIL_OPS').includes('*')) {
+      out({ ok: false, error: { code: 'CLI_FAILED', message: `fixture top failure for ${op}` } });
+      process.exit(0);
+    }
+    if (envList('FAKE_CLI_BUSINESS_FAIL_OPS').includes(op) || envList('FAKE_CLI_BUSINESS_FAIL_OPS').includes('*')) {
+      out({ ok: true, value: { ok: false, error: { code: 'BUSINESS_FAILED', message: `fixture business failure for ${op}` } }, logs: [], durationMs: 1 });
+      process.exit(0);
+    }
+
+    applyEffects(op, code);
+    out({ ok: true, value: defaultValue(op, code), logs: [], durationMs: 1 });
+    process.exit(0);
+  }
+
+  out({ ok: false, error: { code: 'INVALID_ARGS', message: `fake-cli 不支持命令 ${cmd}` } });
+  process.exit(1);
+}
+
+if (require.main === module) main();
+module.exports = { DOCS, defaultIdentity };

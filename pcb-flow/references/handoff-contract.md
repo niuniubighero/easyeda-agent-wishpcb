@@ -40,17 +40,16 @@
 **人工确认点：** 无。库存/价格/尺寸来源由 `select.js` 门禁自动判，异常才上报。关键件尺寸必须来自
 图纸/STEP，缺了 `select.js` 直接报阻断 —— 不是"问用户"，是脚本判不了就卡住。
 
-## S3 原理图与布局
+## S3 原理图生成与盲审
 
 | 项 | 内容 |
 |---|---|
-| 产出者 | `easyeda-eprj3` |
-| 消费者 | S3.5 布局候选（读 `pcb-dump.json`）、S4 机械门禁（读 `pcb/*.epcb2`）、S5 评审（读 `design.json`） |
-| 交接物 | `design.json` + `pcb/*.epcb2` |
-| 出口判据 | 两个文件都存在 |
+| 产出者 | 生成后端 + `pcb-exec`（native-v2） |
+| 消费者 | S3.5 PCB 导入与布局候选、S5 最终评审 |
+| 交接物 | legacy：`design.json`；native-v2：`design.json`、原理图源文件、`exec/sch-drc.json`、`review/sch-review.json` |
+| 出口判据 | legacy：`design.json` 存在；native-v2：`electrical.js --stage S3` exit 0 且 `review-state.js --stage S3` exit 0 |
 
-**本层只看存在性。** 电气 DRC、铜间距、线宽、未布线、布线质量全部由 `easyeda-eprj3` 自己的门禁判。
-本层越界判了就会和它给出两套结论。
+**legacy 只看存在性，且必须明确报告它不能证明电气正确。** native-v2 不再把文件存在当电气通过：SCH DRC 必须来自 `pcb-exec` 原始证据，原理图盲审必须是 fresh reviewer 的文件化 verdict。
 
 **本层额外查的时序：** `design.json` 是否比 PCB 新（F008）、选型锁是否比 PCB 新（F009）。
 
@@ -58,10 +57,10 @@
 
 | 项 | 内容 |
 |---|---|
-| 产出者 | `pcb-placement` 的 `placement.js candidates` / `score` / `propose` / `verify` |
+| 产出者 | `pcb-placement` 的 `placement.js candidates` / `score` / `propose` / `verify`；native-v2 的 PCB 导入与 `pcb.dump` 由 `pcb-exec` 执行 |
 | 消费者 | S4 机械门禁（只在 S3.5 通过后跑）、布线器（消费选优后的布局）、下一轮 `propose`（消费布线失败） |
-| 交接物 | `constraints.json`（输入）+ `pcb-dump.json` + `layout/score.json` + `layout/layout_vNN/`；布线后另有 `proposals.json` |
-| 出口判据 | `placement.js score` exit 0 **且** ranking 非空（至少一个 L0 全过的候选） |
+| 交接物 | `pcb/*.epcb2`、`constraints.json`（输入）、`pcb-dump.json`、`layout/score.json`、`layout/layout_vNN/`；布线后另有 `proposals.json` |
+| 出口判据 | PCB 几何存在；`placement.js score` exit 0 **且** ranking 非空；native-v2 的 `pcb-dump.json` 必须来自当前 run |
 
 **为什么这一层存在：** 12-10 空气质量检测仪跑了 7 轮全量重布，失败网络 13/8/11/8/10/9/13 震荡，
 CLEAR / VIA_COST / 排序方向全调过，**布局一次没动**。最后靠转角惩罚、逃逸走廊、平面过孔保留区
@@ -85,9 +84,9 @@ CLEAR / VIA_COST / 排序方向全调过，**布局一次没动**。最后靠转
 | 产出者 | `pcb-layout-rules` 的 `mech.js check` |
 | 消费者 | S5 评审（R015 要求 `mechFindings` 清零） |
 | 交接物 | findings（0 条 error） |
-| 出口判据 | `mech.js check --pcb <pcb> --lock <lock>` exit 0 |
+| 出口判据 | `mech.js check --pcb <pcb> --lock <lock>` exit 0；native-v2 追加 `--native`，启用 M013–M016 实测证据规则 |
 
-**入口条件：** PCB 几何存在 **且** 选型锁已冻结 **且** 布局候选层通过（启用时）。不满足时本层**不跑**机械门禁 ——
+**入口条件：** PCB 几何存在 **且** 选型锁已冻结 **且** 布局候选层通过（启用时）；native-v2 还要求 S3 原理图盲审通过。不满足时本层**不跑**机械门禁 ——
 没有尺寸基准、或坐标从未经过 L0 检验与评分选优的机械检查是空转，跑出来的"通过"比不跑更危险。
 
 **修法：** 改布局回 `pcb-placement` 重新生成候选并评分（不是手工拖坐标）。**不许为了过门禁放宽约束** ——
@@ -95,18 +94,29 @@ L0 违反就是候选作废；确实要改产品定义（板框上限/限高/回
 
 **人工确认点：** 无。
 
+## S4.5 布线、铺铜与电气/美观门禁（native-v2）
+
+| 项 | 内容 |
+|---|---|
+| 产出者 | `pcb-exec` 的 `route.apply` / `pcb.rebuildPour` / `pcb.exportEvidence`；`pcb-layout-rules` 的 `electrical.js` 与 `aesthetics.js` |
+| 消费者 | S5 交付评审 |
+| 交接物 | `exec/route-result.json`、`exec/pcb-drc.json`、`exec/netlist-diff.json`、`exec/copper.json`、`exec/pour.json`、电气/美观 findings |
+| 出口判据 | 布线终态 `completed` 且 `unroutedCount=0`；`electrical.js check` exit 0；`aesthetics.js check` 无 error |
+
+legacy 模式没有 S4.5 原生证据，不得把 S4 通过伪装成电气/美观通过。默认布线策略是 `manual-assisted`；`auto` 必须显式指定，且自动布线的终态、失败网络和日志都要落盘。
+
 ## S5 交付评审
 
 | 项 | 内容 |
 |---|---|
-| 产出者 | `pcb-design-review` 的 `review.js verify` / `report` / `collect` |
+| 产出者 | `pcb-design-review` 的 `review.js verify` / `report` / `collect`；native-v2 另有 `review-state.js` 与 `docs-sync.js` |
 | 消费者 | 无继承上下文的独立评审者（读 `pkg.json`）、用户 |
-| 交接物 | `review.md`（报告）+ `pkg.json`（自包含事实包） |
-| 出口判据 | `review.js verify` exit 0 |
+| 交接物 | `review.md`、`pkg.json`；native-v2 另有 `review/final-review.json`、`review/ledger.json`、三文档同步结果、`exec/project-export.json` |
+| 出口判据 | `review.js verify` exit 0；native-v2 还要求 final verdict fresh、P0 ledger verified、DESIGN/BOM/CHECKLIST 同步、最终导出存在 |
 
-**入口条件：** S4 通过。带错评审等于给错误背书。
+**入口条件：** legacy 为 S4 通过；native-v2 为 S4.5 通过。带错评审等于给错误背书。
 
-**本层不判：** 16 条 R 规则任何一条。那是 `review.js` 的事，本层只读 exit code 和 `findings` 的 code 列表。
+**本层不判：** R 规则任何一条。那是 `review.js` / `review-state.js` / `docs-sync.js` 的事，本层只读 exit code 和 findings 的 code 列表。
 
 ## S6 纸样与打样决定
 
@@ -149,7 +159,10 @@ L0 违反就是候选作废；确实要改产品定义（板框上限/限高/回
 | 需求必填字段 | `req.js` | 读 exit code |
 | 选型阻断项（尺寸/板厚/回流面/限高） | `select.js` | 读 exit code + `frozen` |
 | L0 冻结约束、布局候选、评分、提案 C 系列 | `placement.js` | 读 exit code + code 列表 |
-| 机械干涉 M001–M012 | `mech.js` | 读 exit code + code 列表 |
-| 跨交付物一致性 R001–R016 | `review.js` | 读 exit code + code 列表 |
-| 电气 DRC / 布线 / 铺铜 | `easyeda-eprj3` / 客户端 | 只看产物存在性 |
+| 机械干涉 M001–M016 | `mech.js` | 读 exit code + code 列表 |
+| 电气验收 E001–E009 | `electrical.js` | 读 exit code + code 列表 |
+| 美观硬错误 A001–A008 | `aesthetics.js` | 读 exit code + code 列表 |
+| 跨交付物一致性 R001–R023 | `review.js` / `review-state.js` / `docs-sync.js` | 读 exit code + code 列表 |
+| 原生执行、备份、读回 X001–X009 | `pcb-exec` | 只读 current/manifest 与证据状态 |
+| 电气 DRC / 布线 / 铺铜（legacy） | 生成后端 / 客户端 | 只看产物存在性，并明确说明不能证明电气通过 |
 | 能不能打样 | **用户** | 什么都不做 |

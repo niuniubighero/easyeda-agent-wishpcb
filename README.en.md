@@ -32,28 +32,29 @@ Official skills make an agent **able to work**. This stack makes the work **revi
 
 | Concern | Official EasyEDA skills | This stack |
 |---|---|---|
-| Driving EDA Pro, reading/writing schematic, PCB, routing | ✅ | ❌ reuses the official detector, no second path guesser |
-| ERC / DRC / netlist diff / fabrication export | ✅ native | ❌ no duplicate verdicts |
-| Whether the schematic is drawn correctly | ✅ `easyeda-schematic-review` | ❌ |
+| Driving EDA Pro, reading/writing schematic, PCB, routing | ✅ | ✅ `pcb-exec` safety bridge: reuses the official detector, whitelisted writes, identity guards, backup, readback evidence |
+| ERC / DRC / netlist diff / real copper and pour readback | ✅ native | ✅ native-v2 turns native results into blocking evidence; it does not reinvent client APIs |
+| Whether the schematic is drawn correctly | ✅ `easyeda-schematic-review` | ✅ S3 enforces a fresh blind-review verdict and P0 closure |
 | **Non-electrical requirement capture and component freeze** | not addressed structurally | ✅ S1 / S2 |
 | **Placement candidates, four-level constraints, routing-failure feedback into placement** | not addressed structurally (autoLayout is a one-shot GA) | ✅ S3.5 · C/P series |
-| **Mechanical gate** (Z-stack, sides, mating envelope, board-edge connector, board thickness) | not addressed structurally | ✅ S4 · M001–M012 |
-| **Cross-deliverable consistency, review without inherited context** | not addressed structurally | ✅ S5 · R001–R016 |
-| **Stage gates and handoff contract** | ❌ | ✅ F001–F020 |
+| **Mechanical gate** (Z-stack, sides, mating envelope, board-edge connector, board thickness, measured clock/antenna/power constraints) | not addressed structurally | ✅ S4 · M001–M016 |
+| **Electrical acceptance and aesthetic lint** | not addressed structurally | ✅ S4.5 · E001–E009 / A001–A008 |
+| **Cross-deliverable consistency, verdict/ledger, three-document sync** | not addressed structurally | ✅ S5 · R001–R023 |
+| **Stage gates and handoff contract** | ❌ | ✅ F001–F030 |
 | A verdict of "ready to fabricate" | never given | never given (S6 is human sign-off) |
 
-Dependencies point one way: the official skills are a hard prerequisite for S3, and this stack is
-**zero-intrusion** on them — it reads their output, never patches, forks, or overwrites.
+Dependencies point one way: `pcb-exec` reuses the official `easyeda-cli` detector and never overwrites official skills. The first phase continues to use `easyeda-eprj3` as a generation/geometry backend, but native writes must go through `pcb-exec`.
 
-## The five skills
+## The six skills
 
 | Skill | Stage | Job | Entry point |
 |---|---|---|---|
 | `pcb-requirements` | S1 / S2 | Capture non-electrical requirements, structured placement constraints, select parts, freeze critical dimensions | `req.js` · `select.js` · `fetch-price.js` |
+| `pcb-exec` | S3 / S3.5 / S4.5 | Native CLI safety bridge: whitelisted writes, identity guards, verified backup, DRC/netlist/copper/pour readback, run evidence | `exec.js` · X001–X009 |
 | `pcb-placement` | S3.5 | Four-level constraint check, candidate generation, lexicographic scoring, routing-failure → placement proposals | `placement.js` · C001–C050 / P000–P005 |
-| `pcb-layout-rules` | S4 | Height limits, sides, mating envelope, board-edge connectors, keep-outs, board thickness, assembly order | `mech.js` · M001–M012 (with constraint_level) |
-| `pcb-design-review` | S5 | Cross-deliverable consistency, version drift, stale docs, review-figure labelling | `review.js` · R001–R016 |
-| `pcb-flow` | orchestration | Stage detection, handoff completeness, time-order inversion, skipped stages, placement gate | `flow.js` · F001–F020 |
+| `pcb-layout-rules` | S4 / S4.5 | Mechanical, electrical, and aesthetic gates | `mech.js` M001–M016 · `electrical.js` E001–E009 · `aesthetics.js` A001–A008 |
+| `pcb-design-review` | S5 | Cross-deliverable consistency, version drift, fresh verdicts, P0/P1 ledger, three-document sync | `review.js` · `review-state.js` · `docs-sync.js` · R001–R023 |
+| `pcb-flow` | orchestration | Stage detection, handoff completeness, time-order inversion, skipped stages, native-v2 evidence gates | `flow.js` · F001–F030 |
 
 `pcb-flow` is a **thin orchestration layer with zero domain rules**: every verdict is a `spawnSync`
 call to an upstream script, read back via exit code. Copying the criteria in guarantees drift, and
@@ -104,7 +105,7 @@ node tools/bootstrap.js --dry-run                # say what it would do
 | Detect | Installed agents and their directories, Node ≥ 18, git, platform | Zero detected → error plus the candidate list; never guesses a path |
 | Client | Runs the official `easyeda-cli` detector, requires EDA Pro ≥ `4.1.70` | Tells you to install the client; **never downloads it for you** |
 | Official skills | `git clone` into the primary target, then copy to the rest | Retries 3× on transient network; switches TLS backend to openssl |
-| This stack | Installs 5 skills, runs 148 domain cases + 35 assembler cases | Red if any test fails; a partial pass is not "installed" |
+| This stack | Installs 6 skills, runs 220 domain cases + 35 assembler cases | Red if any test fails; a partial pass is not "installed" |
 | LCSC skill | Downloads the official zip → unpacks into every target → writes credentials → `tools/list` self-check | Prints manual steps and goes red (S2 then has no real prices) |
 
 Only this stack, leaving official skills alone: `node tools/install.js [--check | --force | --target …]`
@@ -133,8 +134,8 @@ PCB_SKILLS_DIR=/opt/skills node tools/install.js # write exactly here, ignore ev
 Precedence is `PCB_SKILLS_DIR` → `--target` → auto-detect, and **an explicit choice never silently
 falls back** — otherwise "I thought it was installed there" stays invisible forever.
 
-The five skills locate each other by **sibling directory** (`mech.js` looks for `../easyeda-eprj3`),
-so any skills root works. Verified at 148 green cases in both `~/.claude/skills` and `~/.codex/skills`.
+The six skills locate each other by **sibling directory** (`mech.js` looks for `../easyeda-eprj3`),
+so any skills root works. Verified at 220 green cases in both `~/.claude/skills` and `~/.codex/skills`.
 
 ---
 
@@ -312,10 +313,11 @@ language. Field values are not translated: `充足` is LCSC's own stock status s
 ```
 easyeda-agent-wishpcb/
 ├── pcb-requirements/       S1 requirements + S2 selection (scripts/ · references/ · tests/)
+├── pcb-exec/               S3/S3.5/S4.5 native execution layer · exec.js (X001–X009, run evidence)
 ├── pcb-placement/          S3.5 placement candidates & scoring · placement.js (C/P series)
-├── pcb-layout-rules/       S4 mechanical gate · mech.js (M001–M012, with constraint_level)
-├── pcb-design-review/      S5 delivery review · review.js (R001–R016, read-only)
-├── pcb-flow/               orchestration · flow.js (F001–F020) + unified test entry tests/all.js
+├── pcb-layout-rules/       S4/S4.5 gates · mech.js (M001–M016) · electrical.js (E001–E009) · aesthetics.js (A001–A008)
+├── pcb-design-review/      S5 delivery review · review.js / review-state.js / docs-sync.js (R001–R023, read-only)
+├── pcb-flow/               orchestration · flow.js (F001–F030) + unified test entry tests/all.js
 ├── tools/                  targets.js detection · install.js this stack
 │                           bootstrap.js assembler · lcsc.js LCSC install/self-check · zip.js unpacker
 │                           mcp-register.js writes the LCSC MCP into client configs (backup / verify / rollback)
@@ -327,8 +329,8 @@ easyeda-agent-wishpcb/
 Regression:
 
 ```bash
-node pcb-flow/tests/all.js        # all 148 cases, ~36 s
-node pcb-flow/tests/all.js mech   # one suite: req | placement | mech | review | flow
+node pcb-flow/tests/all.js        # all 220 cases, 6 suites
+node pcb-flow/tests/all.js mech   # one suite: req | exec | placement | mech | review | flow
 node tools/tests/run.js            # 35 assembler cases (incl. MCP registration backup / rollback)
 ```
 
@@ -339,4 +341,4 @@ reads or writes a real project**. Non-zero exit on failure.
 
 ## Version
 
-Current `0.4.2`. See [CHANGELOG.md](CHANGELOG.md). License [MIT](LICENSE).
+Current `0.6.0`. See [CHANGELOG.md](CHANGELOG.md). License [MIT](LICENSE).

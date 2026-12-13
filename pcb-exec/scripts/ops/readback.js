@@ -1,0 +1,48 @@
+'use strict';
+/** readback.js — PCB 证据导出与本地工程快照。 */
+const path = require('path');
+const { hashTree } = require('../lib/evidence');
+
+module.exports = {
+  'pcb.exportEvidence': {
+    requireDiskChange: false,
+    async run(ctx, args) {
+      const h = ctx.helpers;
+      const act = await h.activate(ctx, 'pcb', args.pcbUuid);
+      if (!act.ok) return { ok: false, findings: act.findings };
+      const sch = (ctx.identity.schematics || [])[0];
+      const rb = await h.readback(ctx, args.groups || ['pcbDrc', 'netlist', 'copper'], {
+        schUuid: args.schUuid || (sch && sch.uuid),
+        pcbUuid: act.doc.uuid,
+        netlistFormat: args.netlistFormat || 'Protel2',
+      });
+      if (!rb.ok) return { ok: false, findings: rb.findings };
+      const v = rb.value;
+      h.writeEvidence('exec/pcb-drc.json', { schema: 'pcb-exec/pcb-drc/1', result: v.pcbDrc || null });
+      if (v.netlist) h.writeEvidence('exec/pcb-netlist.json', { schema: 'pcb-exec/netlist/1', side: 'pcb', format: v.netlist.format, text: v.netlist.pcb });
+      if (v.netlistDiff) h.writeEvidence('exec/netlist-diff.json', { schema: 'pcb-exec/netlist-diff/1', diff: v.netlistDiff });
+      if (v.copper) {
+        h.writeEvidence('exec/copper.json', { schema: 'pcb-exec/copper/1', ...v.copper });
+        h.writeEvidence('exec/pcb-dump.json', { schema: 'pcb-exec/pcb-dump/1', pcb: act.doc, ...v.copper });
+        h.writeEvidence('exec/pour.json', { schema: 'pcb-exec/pour/1', borders: v.copper.pours, poured: v.copper.poured, pouredCount: v.copper.counts.poured });
+      }
+      return { ok: true, findings: [] };
+    },
+  },
+
+  'project.export': {
+    requireDiskChange: false,
+    async run(ctx, args) {
+      const h = ctx.helpers;
+      const source = hashTree(ctx.projectRoot);
+      const dest = path.join(ctx.runDir, 'export', args.name || 'project');
+      const copied = h.backup.copyDir(ctx.projectRoot, dest);
+      const exported = hashTree(dest, { skip: null });
+      if (exported.sha256 !== source.sha256 || exported.fileCount !== source.fileCount) {
+        return { ok: false, findings: [h.finding('X004', '工程快照哈希复核失败', '删除不可信快照后重跑')] };
+      }
+      h.writeEvidence('exec/project-export.json', { schema: 'pcb-exec/project-export/1', dest, copiedFiles: copied, sourceSha256: source.sha256, exportSha256: exported.sha256 });
+      return { ok: true, findings: [] };
+    },
+  },
+};

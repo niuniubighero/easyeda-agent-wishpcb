@@ -3,13 +3,13 @@ name: pcb-flow
 description: >-
   PCB 流程的薄编排层。只负责两件事：判断项目现在停在哪一阶段、下一步该哪个 skill 上；
   检查进下一阶段所需的交接物在不在、有没有跳阶段、有没有比上游旧。领域规则一律不承载 ——
-  需求必填归 pcb-requirements，布局候选与评分归 pcb-placement，机械干涉归 pcb-layout-rules，
-  跨交付物一致性归 pcb-design-review，本 skill 只读它们的 exit code。当用户说"现在到哪一步了"
-  "接下来做什么""能不能进布局""流程走到哪了""先跑哪个"
+  需求必填归 pcb-requirements，原生执行与证据归 pcb-exec，布局候选与评分归 pcb-placement，
+  机械/电气/美观归 pcb-layout-rules，跨交付物一致性与评审状态归 pcb-design-review，本 skill 只读它们的 exit code。
+  当用户说"现在到哪一步了""接下来做什么""能不能进布局""流程走到哪了""先跑哪个"
   "check the PCB flow status, what stage are we at, what next"
   时使用。本 skill 只读，不改工程文件、不 freeze、不出结论说"可以打样"。
 metadata:
-  version: "0.5.0"
+  version: "0.6.0"
 ---
 
 # PCB 流程编排（薄层）
@@ -25,12 +25,12 @@ metadata:
 
 | 做 | 不做（交给谁） |
 |---|---|
-| 判定当前阶段 | 需求必填判定 → `pcb-requirements` 的 `req.js` |
+| 判定当前阶段（legacy / native-v2） | 需求必填判定 → `pcb-requirements` 的 `req.js` |
 | 检查交接物存在性 / 新鲜度 / 跳阶段 | 选型阻断项 → `pcb-requirements` 的 `select.js` |
-| 调上游门禁，只读 exit code 与 `--json` | L0 冻结约束、布局候选与评分、布线失败回流 → `pcb-placement` |
-| 给出下一步该跑的确切命令 | 机械干涉、Z 向、双面、沉板 → `pcb-layout-rules` |
-| 列出每阶段的人工确认点 | 跨交付物一致性 → `pcb-design-review` |
-| | 电气 DRC、布线、铺铜 → `easyeda-eprj3` / 客户端 |
+| 调上游门禁，只读 exit code 与 `--json` | 原生写入、备份、读回证据 → `pcb-exec` |
+| 读取 `.wishpcb/current.json`，绝不递归选取备份/证据 | L0 冻结约束、布局候选与评分、布线失败回流 → `pcb-placement` |
+| 给出下一步该跑的确切命令 | 机械 M、电气 E、美观 A 门禁 → `pcb-layout-rules` |
+| 列出每阶段的人工确认点 | 跨交付物一致性 R、verdict/ledger、三文档同步 → `pcb-design-review` |
 | | 能不能打样 → **用户** |
 
 **不含任何领域规则。** 复制一行判据进来就会和上游漂移，漂移之后两层给出矛盾结论，
@@ -46,40 +46,43 @@ node $S/flow.js stages
 node $S/flow.js rules
 node $S/flow.js explain F017
 
-node $S/flow.js status --project <工程目录> [--deliver <交付包目录>] [--strict] [--placement] [--json]
-node $S/flow.js next   --project <工程目录> [--deliver <交付包目录>] [--strict] [--placement]
+node $S/flow.js status --project <工程目录> [--deliver <交付包目录>] [--strict] [--placement] [--native] [--profile legacy|native-v2] [--route manual-assisted|auto] [--json]
+node $S/flow.js next   --project <工程目录> [--deliver <交付包目录>] [--strict] [--placement] [--native] [--profile legacy|native-v2] [--route manual-assisted|auto]
 ```
 
 `--strict` 把 F009（选型锁比 PCB 新）从警告升为阻断。
 `--placement` 强制启用布局候选层（S3.5）；工程里已经有 `constraints.json` 或 `score.json` 时自动启用。
-老工程两者都没有 → 只报 F017 warn，不阻断，保持向后兼容。
+`--native` / `--profile native-v2` 启用原生证据门禁；工程存在 `.wishpcb/current.json` 时也会自动启用。
+`--profile legacy` 强制旧路径，只报告旧交接物检查，不把 S4.5/S5 当原生通过。
+`--route` 默认 `manual-assisted`；`auto` 必须显式指定，且必须与 `exec/route-result.json` 的策略一致。
+老工程没有 constraints/score 时只报 F017 warn，不阻断，保持向后兼容。
 
 **exit 1 = 有阻断项，不许进下一阶段。**
 
-上游脚本路径可用环境变量覆盖：`PCB_REQUIREMENTS_SCRIPTS`、`PCB_PLACEMENT_SCRIPTS`、`PCB_LAYOUT_RULES_SCRIPTS`、
+上游脚本路径可用环境变量覆盖：`PCB_REQUIREMENTS_SCRIPTS`、`PCB_EXEC_SCRIPTS`、`PCB_PLACEMENT_SCRIPTS`、`PCB_LAYOUT_RULES_SCRIPTS`、
 `PCB_DESIGN_REVIEW_SCRIPTS`。找不到脚本时按**未通过**处理，绝不当成通过。
 
-## 七个阶段
+## 八个阶段
 
 | 阶段 | 名称 | 负责 | 出口判据 |
 |---|---|---|---|
 | **S1** | 需求采集 | `pcb-requirements` | `req.json` 存在且 `req.js check` exit 0；启用布局层时 `constraints.json` 通过 check |
 | **S2** | 选型冻结 | `pcb-requirements` | `selection.lock.json` 存在、`select.js check` exit 0 且 `frozen=true` |
-| **S3** | 原理图与布局 | `easyeda-eprj3` | `design.json` 与 `pcb/*.epcb2` 存在 |
-| **S3.5** | 布局候选与评分 | `pcb-placement` | `placement.js score` exit 0 且 ranking 非空（至少一个 L0 全过的候选） |
-| **S4** | 机械门禁 | `pcb-layout-rules` | `mech.js check` exit 0 |
-| **S5** | 交付评审 | `pcb-design-review` | `review.js verify` exit 0，且 `review.md` / `pkg.json` 已产出 |
+| **S3** | 原理图生成与盲审 | 生成后端 + `pcb-exec` | legacy：`design.json` 存在；native-v2：SCH DRC 与 fresh `sch-review.json` 通过 |
+| **S3.5** | PCB 布局候选与评分 | `pcb-placement` + `pcb-exec` | PCB 几何存在；`placement.js score` exit 0 且 ranking 非空 |
+| **S4** | 机械门禁 | `pcb-layout-rules` | `mech.js check` exit 0（native-v2 追加 M013–M016） |
+| **S4.5** | 布线、铺铜与电气/美观门禁 | `pcb-exec` + `pcb-layout-rules` | native-v2：`route-result` completed、`electrical.js` exit 0、`aesthetics.js` 无 error |
+| **S5** | 交付评审与三文档同步 | `pcb-design-review` | `review.js verify` exit 0；native-v2 还要求 final verdict、ledger、三文档与最终导出通过 |
 | **S6** | 纸样与打样决定 | **人工** | 1:1 纸样真打印比划；"本地无证据"清单逐项签字 |
 
-**S3 的出口只看产物在不在。** 本层不判电气与几何质量 —— 那是 `easyeda-eprj3` 自己的门禁。
-越界判了就会和它给出两套结论。
+**legacy 的 S3 出口只看产物在不在，并明确不能证明电气正确。** native-v2 通过 `.wishpcb/current.json` 读取当前 run，不再递归选取备份或证据目录里的 PCB。
 
-**S3.5 是 2026-12-11 新增的布局搜索层。** 布局不再是一次性产物：`constraints.json` 定义四级约束
+**S3.5 是布局搜索层。** 布局不再是一次性产物：`constraints.json` 定义四级约束
 （L0 冻结 / L1 功能电气 / L2 可布性 / L3 美观），`pcb-placement` 生成 N 个候选布局并字典序评分选优，
 布线失败必须先经 `propose` 翻译成布局提案，才允许调布线器参数。S4 机械门禁的入口现在是 S3.5 通过，
 不是 S3 —— 布局候选层未通过时 `mech.js` 不跑。
 
-## 20 条检查项（只管交接与顺序）
+## 30 条检查项（只管交接与顺序）
 
 | 代码 | 级别 | 阶段 | 检查什么 |
 |---|---|---|---|
@@ -103,6 +106,16 @@ node $S/flow.js next   --project <工程目录> [--deliver <交付包目录>] [-
 | **F018** | error | S3.5 | 缺布局候选评分产物（`pcb-dump.json` / `score.json`）或 score 未通过 |
 | **F019** | warn | S3.5 | 有布线失败记录（`fails*.txt/log`）但没有 `proposals.json` —— 布线反馈没回流布局 |
 | **F020** | error | S3.5 | `constraints.json` 比 `score.json` 新 —— 约束改了没重算候选 |
+| **F021** | error | — | native-v2 缺 `.wishpcb/current.json` 或 manifest |
+| **F022** | error | — | manifest/证据过期、状态非 passed 或哈希不匹配 |
+| **F023** | error | — | 原生执行身份或备份证据无效 |
+| **F024** | error | S3 | SCH DRC 未通过或原理图证据缺失 |
+| **F025** | error | S4.5 | PCB DRC / 电气验收未通过 |
+| **F026** | error | S4.5 | 美观门禁 error 未清零 |
+| **F027** | error | S5 | 评审状态机或 P0 ledger 未通过 |
+| **F028** | error | S5 | `DESIGN.md` / `BOM.csv` / `CHECKLIST.md` 未同步 |
+| **F029** | error | S4.5 | 布线策略非法、未完成或返修闭环未完成 |
+| **F030** | error | S5 | 最终导出或必需 fresh verdict 缺失 |
 
 ## 四条最容易被低估的
 
@@ -129,9 +142,10 @@ node $S/flow.js next   --project <工程目录> [--deliver <交付包目录>] [-
 |---|---|
 | S1 | 需求摘要 + **L0 冻结约束清单**由用户回"可以"（`confirmed_by` 写入）。不许 Agent 自己确认 |
 | S2 | **无人工确认点。** 库存/价格/尺寸来源由 `select.js` 门禁自动判，异常才上报 |
-| S3 | 电气与几何质量由 `easyeda-eprj3` 门禁判，本层不介入 |
+| S3 | legacy：电气与几何质量由生成后端门禁判；native-v2：原理图盲审必须由 fresh reviewer 产出文件化 verdict |
 | S3.5 | **无人工确认点。** L0 违反的候选直接作废并报告，不许为过门禁放宽 L0 |
 | S4 | **无人工确认点。** 放宽 L0 不再问人 —— 违反就判候选作废；确实要改产品定义才回 S1 |
+| S4.5 | 默认 `manual-assisted` 时人工/辅助布线本身需要人完成；门禁只读终态与证据，不放行 `manual-required` |
 | S5 | 评审者必须无继承上下文（fresh sub-agent 读 `pkg.json`） |
 | S6 | 1:1 纸样真打印贴实物比划（物理验证，不是决策参与）；打样决定权在用户 |
 
@@ -197,7 +211,7 @@ node $S/flow.js next   --project <工程目录> [--deliver <交付包目录>] [-
 ## 回归测试
 
 ```bash
-node $SKILLS/pcb-flow/tests/all.js          # 五个 skill 全跑（约 30s）
+node $SKILLS/pcb-flow/tests/all.js          # 六个 skill 全跑（当前 220 个领域用例）
 node $SKILLS/pcb-flow/tests/all.js flow     # 只跑本层
 node $SKILLS/pcb-flow/tests/run.js          # 同上，直接跑本层套件
 ```
