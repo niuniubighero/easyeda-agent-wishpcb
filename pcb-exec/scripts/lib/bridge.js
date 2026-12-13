@@ -293,16 +293,28 @@ function createBridge(opts = {}) {
       return { ok: true, value, envelope: json, ...base };
     },
 
-    closeOwnSession(session, { destroy = true } = {}) {
+    assertOwnSession(session) {
       const sessions = simple(['session', 'list']) || [];
       const list = Array.isArray(sessions) ? sessions : (sessions.sessions || []);
       const found = list.find((s) => s && (s.sessionId === session || s.id === session));
-      if (!found) throw new ExecError('X002', `找不到 session ${session}`, { sessions: list });
+      if (!found) return null;
       const origin = found.origin || found.source;
-      if (origin !== 'cli') throw new ExecError('X002', '只能关闭 CLI 自有会话，不许关闭用户打开的窗口', { session: found });
+      if (origin !== 'cli') throw new ExecError('X002', '只能处理 CLI 自有会话，不许触碰用户打开的窗口', { session: found });
+      return found;
+    },
+
+    closeOwnSession(session, { destroy = true } = {}) {
+      const found = this.assertOwnSession(session);
+      if (!found) throw new ExecError('X002', `找不到 session ${session}`, {});
       const args = ['session', 'close', '--session', session];
-      if (destroy) args.push('--destroy');
+      if (destroy) args.push('--destroy', 'true');
       return simple(args);
+    },
+
+    abortOwnSession(session) {
+      const found = this.assertOwnSession(session);
+      if (!found) return null;
+      return simple(['session', 'abort', '--session', session]);
     },
   };
 }

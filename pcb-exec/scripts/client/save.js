@@ -24,7 +24,7 @@ try {
   }
   if (barrier && barrier.ok === false) throw Object.assign(new Error('等待屏障失败'), { code: 'BARRIER_FAILED' });
   if (barrier && barrier.timeout === true) throw Object.assign(new Error('等待屏障超时'), { code: 'BARRIER_TIMEOUT' });
-  return { ok: true, value: { saved: true, target: args.target, barrier: barrier || null } };
+  return { saved: true, target: args.target, barrier: barrier || null };
 } catch (e) {
   return { ok: false, error: { code: e.code || e.name || 'CLIENT_ERROR', message: String(e && e.message || e) } };
 }

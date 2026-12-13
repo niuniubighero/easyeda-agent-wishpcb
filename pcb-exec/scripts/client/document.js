@@ -18,7 +18,7 @@ try {
   if (!ready) throw Object.assign(new Error('文档未就绪'), { code: 'DOCUMENT_NOT_READY' });
   const activated = await call(eda.dmt_EditorControl.activateDocument(tabId));
   if (!activated) throw Object.assign(new Error('无法激活目标文档'), { code: 'ACTIVATE_FAILED' });
-  return { ok: true, value: { tabId, uuid: args.uuid } };
+  return { tabId, uuid: args.uuid };
 } catch (e) {
   return { ok: false, error: { code: e.code || e.name || 'CLIENT_ERROR', message: String(e && e.message || e) } };
 }

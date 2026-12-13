@@ -72,7 +72,7 @@ try {
     };
   }
 
-  return { ok: true, value: out };
+  return out;
 } catch (e) {
   return { ok: false, error: { code: e.code || e.name || 'CLIENT_ERROR', message: String(e && e.message || e) } };
 }

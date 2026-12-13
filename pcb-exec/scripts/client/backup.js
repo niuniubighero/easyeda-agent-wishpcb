@@ -15,7 +15,7 @@ try {
     projectId: args.projectId,
     timeoutMs: args.timeoutMs || 60000,
   }));
-  return { ok: true, value: value && typeof value === 'object' ? value : { persisted: true } };
+  return value && typeof value === 'object' ? value : { persisted: true };
 } catch (e) {
   return { ok: false, error: { code: e.code || e.name || 'CLIENT_ERROR', message: String(e && e.message || e) } };
 }

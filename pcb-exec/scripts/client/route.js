@@ -18,7 +18,7 @@ ${preamble}  const args = ${JSON.stringify(args)};
   if (optimization && props.optimization === undefined) props.optimization = optimization;
   const job = await call(eda.pcb_Document.startAutoRouting(props));
   if (!job || !job.jobId) throw Object.assign(new Error('startAutoRouting 未返回 jobId'), { code: 'NO_JOB_ID' });
-  return { ok: true, value: { jobId: job.jobId } };
+  return { jobId: job.jobId };
 } catch (e) {
   return { ok: false, error: { code: e.code || e.name || 'CLIENT_ERROR', message: String(e && e.message || e) } };
 }
@@ -29,7 +29,7 @@ try {
 ${preamble}  const args = ${JSON.stringify(args)};
   const status = await call(eda.pcb_Document.getAutoJobStatus(args.jobId));
   if (!status) throw Object.assign(new Error('作业不存在：' + args.jobId), { code: 'JOB_NOT_FOUND' });
-  return { ok: true, value: status };
+  return status;
 } catch (e) {
   return { ok: false, error: { code: e.code || e.name || 'CLIENT_ERROR', message: String(e && e.message || e) } };
 }
@@ -39,7 +39,7 @@ module.exports.logSource = (args = {}) => `/* op:route.log */
 try {
 ${preamble}  const args = ${JSON.stringify(args)};
   const log = await call(eda.pcb_Document.getAutoJobLog(args.jobId));
-  return { ok: true, value: log || null };
+  return log || null;
 } catch (e) {
   return { ok: false, error: { code: e.code || e.name || 'CLIENT_ERROR', message: String(e && e.message || e) } };
 }
@@ -49,7 +49,7 @@ module.exports.cancelSource = (args = {}) => `/* op:route.cancel */
 try {
 ${preamble}  const args = ${JSON.stringify(args)};
   const canceled = await call(eda.pcb_Document.cancelAutoJob(args.jobId));
-  return { ok: true, value: { canceled: canceled !== false } };
+  return { canceled: canceled !== false };
 } catch (e) {
   return { ok: false, error: { code: e.code || e.name || 'CLIENT_ERROR', message: String(e && e.message || e) } };
 }
@@ -60,7 +60,7 @@ try {
 ${preamble}  const args = ${JSON.stringify(args)};
   let ratlines = null;
   if (eda.pcb_Document && typeof eda.pcb_Document.getRatlines === 'function') ratlines = await call(eda.pcb_Document.getRatlines(args.ratlineOptions || {}));
-  return { ok: true, value: { strategy: 'manual-assisted', status: 'manual-required', ratlines: ratlines || null } };
+  return { strategy: 'manual-assisted', status: 'manual-required', ratlines: ratlines || null };
 } catch (e) {
   return { ok: false, error: { code: e.code || e.name || 'CLIENT_ERROR', message: String(e && e.message || e) } };
 }

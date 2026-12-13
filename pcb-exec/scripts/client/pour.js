@@ -16,20 +16,17 @@ try {
   const rebuilt = arr(await call(eda.pcb_PrimitivePour.rebuildAllCopperRegions()));
   const poured = arr(await call(eda.pcb_PrimitivePoured.getAll()));
   return {
-    ok: true,
-    value: {
-      rebuiltCount: rebuilt.length,
-      pouredCount: poured.length,
-      poured: poured.map((o) => {
-        const fills = st(o, 'getState_PourFills');
-        return {
-          id: st(o, 'getState_PrimitiveId'),
-          pourPrimitiveId: st(o, 'getState_PourPrimitiveId'),
-          layer: st(o, 'getState_Layer'),
-          fillCount: arr(fills).length,
-        };
-      }),
-    },
+    rebuiltCount: rebuilt.length,
+    pouredCount: poured.length,
+    poured: poured.map((o) => {
+      const fills = st(o, 'getState_PourFills');
+      return {
+        id: st(o, 'getState_PrimitiveId'),
+        pourPrimitiveId: st(o, 'getState_PourPrimitiveId'),
+        layer: st(o, 'getState_Layer'),
+        fillCount: arr(fills).length,
+      };
+    }),
   };
 } catch (e) {
   return { ok: false, error: { code: e.code || e.name || 'CLIENT_ERROR', message: String(e && e.message || e) } };

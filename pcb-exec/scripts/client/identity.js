@@ -15,15 +15,12 @@ try {
   const schematics = await call(eda.dmt_Schematic.getAllSchematicsInfo());
   const pcbs = await call(eda.dmt_Pcb.getAllPcbsInfo());
   return {
-    ok: true,
-    value: {
-      project: project || null,
-      document: document || null,
-      schematics: Array.isArray(schematics) ? schematics : [],
-      pcbs: Array.isArray(pcbs) ? pcbs : [],
-      editorVersion: eda.sys_Environment.getEditorCurrentVersion(),
-      isClient: eda.sys_Environment.isClient(),
-    },
+    project: project || null,
+    document: document || null,
+    schematics: Array.isArray(schematics) ? schematics : [],
+    pcbs: Array.isArray(pcbs) ? pcbs : [],
+    editorVersion: eda.sys_Environment.getEditorCurrentVersion(),
+    isClient: eda.sys_Environment.isClient(),
   };
 } catch (e) {
   return { ok: false, error: { code: e.code || e.name || 'CLIENT_ERROR', message: String(e && e.message || e) } };

@@ -13,7 +13,7 @@ try {
   const args = ${JSON.stringify(args)};
   const imported = await call(eda.pcb_Document.importChanges(args.schematicUuid, true));
   if (imported !== true) throw Object.assign(new Error('importChanges 返回 ' + JSON.stringify(imported)), { code: 'IMPORT_FAILED' });
-  return { ok: true, value: { imported: true } };
+  return { imported: true };
 } catch (e) {
   return { ok: false, error: { code: e.code || e.name || 'CLIENT_ERROR', message: String(e && e.message || e) } };
 }
@@ -33,7 +33,7 @@ try {
   const file = new File([JSON.stringify(args.layout)], args.fileName || 'wishpcb-layout.json', { type: 'application/json' });
   const imported = await call(eda.pcb_Document.importAutoLayoutJsonFile(file));
   if (imported !== true) throw Object.assign(new Error('importAutoLayoutJsonFile 返回 ' + JSON.stringify(imported)), { code: 'LAYOUT_IMPORT_FAILED' });
-  return { ok: true, value: { imported: true, fileName: args.fileName || 'wishpcb-layout.json' } };
+  return { imported: true, fileName: args.fileName || 'wishpcb-layout.json' };
 } catch (e) {
   return { ok: false, error: { code: e.code || e.name || 'CLIENT_ERROR', message: String(e && e.message || e) } };
 }

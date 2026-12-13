@@ -16,6 +16,8 @@ const identity = require('./lib/identity');
 const backup = require('./lib/backup');
 const planner = require('./lib/planner');
 const guarded = require('./lib/guarded-invoke');
+const clientSmoke = require('./client/smoke');
+const clientDocument = require('./client/document');
 
 function parseArgv(argv) {
   const opts = { _: [] };
@@ -241,49 +243,242 @@ async function cmdRun(opts) {
   };
 }
 
-function cmdSmoke(opts) {
-  const steps = [
+function findEprj3Index(projectPath) {
+  const st = fs.statSync(projectPath);
+  if (st.isFile()) {
+    if (!/\.eprj3$/i.test(projectPath)) throw new Error('--project 指向的文件不是 .eprj3 索引');
+    return projectPath;
+  }
+  if (!st.isDirectory()) throw new Error('--project 必须是 .eprj3 文件或工程目录');
+  const hits = fs.readdirSync(projectPath).filter((f) => /\.eprj3$/i.test(f));
+  if (hits.length !== 1) throw new Error(`临时工程目录内应恰好有 1 个 .eprj3 索引，实际 ${hits.length} 个`);
+  return path.join(projectPath, hits[0]);
+}
+
+function treeDiff(before, after) {
+  const b = new Map(before.files.map((f) => [f.path, f.sha256]));
+  const a = new Map(after.files.map((f) => [f.path, f.sha256]));
+  const added = [...a.keys()].filter((p) => !b.has(p));
+  const removed = [...b.keys()].filter((p) => !a.has(p));
+  const changed = [...a.keys()].filter((p) => b.has(p) && b.get(p) !== a.get(p));
+  return { added, removed, changed };
+}
+
+async function cmdSmoke(opts) {
+  const plannedSteps = [
     'detect CLI（只读）',
     'doctor 探活（只读）',
     'mode query（只读）',
     'session list（只读）',
   ];
   if (!opts['allow-real-client']) {
-    return { ok: true, dryRun: true, steps, note: '未传 --allow-real-client；不会启动客户端，也不会写任何工程' };
+    return { ok: true, dryRun: true, steps: plannedSteps, note: '未传 --allow-real-client；不会启动客户端，也不会写任何工程' };
   }
   if (opts['allow-write']) {
-    steps.push('open headless 自有会话', '创建并删除临时测试 PCB', '读回身份', 'close --destroy 自有会话');
+    plannedSteps.push('校验临时合成 .eprj3', 'open headless 自有会话', 'snapshot/project-tree poll', 'activate baseline PCB', 'create test PCB', 'activate/save test PCB', 'disk readback save', 'delete test PCB', 'disk readback delete', 'close own session', 'cleanup temp project');
   }
+
+  const stepLog = [];
+  const step = (name, status, details = {}) => {
+    stepLog.push({ name, status, ...details });
+    return status === 'passed';
+  };
+  const fail = (code, msg, fix) => ({ code, level: 'error', msg, fix });
+
   try {
     const bridge = bridgeFromOpts(opts);
     const doctor = bridge.doctor();
     const mode = bridge.mode();
-    const sessions = normalizeSessions(bridge.listSessions());
-    const result = { ok: true, installation: bridge.installation, doctor, mode, sessions, steps };
-    if (!opts['allow-write']) return result;
+    const sessionsBefore = normalizeSessions(bridge.listSessions());
+    const base = { installation: bridge.installation, doctor, mode, sessionsBefore, plannedSteps, steps: stepLog };
+    if (!doctor || doctor.connected !== true) {
+      return { ...base, ok: false, findings: [fail('X001', 'doctor.connected 不为 true，客户端/bridge 未连接', '请让用户打开 JLCEDA Pro / 嘉立创 EDA Pro 后重试；不得自行启动或写入')] };
+    }
+    if (!opts['allow-write']) return { ...base, ok: true, findings: [] };
 
-    const project = opts.project ? path.resolve(opts.project) : null;
     const tmpRoot = fs.realpathSync(os.tmpdir());
-    if (!project || !project.startsWith(tmpRoot)) {
-      return { ok: false, findings: [{ code: 'X002', level: 'error', msg: '真实写冒烟只允许系统临时目录内的合成工程', fix: `--project 必须位于 ${tmpRoot}` }] };
-    }
-    const open = bridgeLib.spawn(bridge.cli, [...bridge.cliArgs, 'open', '--path', project, '--headless'], { timeoutMs: 120000 });
-    const opened = bridgeLib.tryParseJson(open.stdout);
-    if (!opened || opened.ok !== true || !opened.value || !opened.value.sessionId) {
-      return { ok: false, findings: [{ code: 'X001', level: 'error', msg: '无法打开临时合成工程', fix: '检查工程是否有效' }] };
-    }
-    const session = opened.value.sessionId;
+    const requested = opts.project ? path.resolve(opts.project) : null;
+    if (!requested) return { ...base, ok: false, findings: [fail('X002', '真实写冒烟缺少 --project', '传入系统临时目录内的合成 .eprj3 工程')] };
+    let projectDir = requested;
+    let indexFile = null;
     try {
-      const snap = identity.snapshot({ bridge, session, timeoutMs: 60000 });
-      const create = bridge.invoke(session, `/* op:smoke.write */\ntry{const uuid=await eda.dmt_Pcb.createPcb();await eda.dmt_Project.waitForReady();const deleted=await eda.dmt_Pcb.deletePcb(uuid);return {ok:true,value:{created:uuid,deleted}};}catch(e){return {ok:false,error:{code:e.code||e.name,message:String(e&&e.message||e)}};}`, { operation: 'smoke.write', timeoutMs: 120000 });
-      bridge.closeOwnSession(session, { destroy: true });
-      return { ...result, session, snapshot: snap, write: create };
+      projectDir = fs.realpathSync(requested);
+      indexFile = findEprj3Index(projectDir);
     } catch (e) {
-      try { bridge.closeOwnSession(session, { destroy: true }); } catch (_) { /* 自有会话清理失败要如实报告 */ }
-      return { ok: false, findings: [{ code: e.code || 'X006', level: 'error', msg: e.message, fix: '查看客户端状态；不要重放未知副作用' }] };
+      return { ...base, ok: false, findings: [fail('X002', `临时工程校验失败：${e.message}`, '只允许系统临时目录下新建的最小合成 .eprj3 工程')] };
     }
+    if (!projectDir.startsWith(tmpRoot + path.sep)) {
+      return { ...base, ok: false, findings: [fail('X002', '真实写冒烟只允许系统临时目录内的合成工程', `--project 必须位于 ${tmpRoot}`)] };
+    }
+    step('validate-temp-project', 'passed', { projectDir, indexFile });
+
+    let session = null;
+    let testPcbUuid = null;
+    let failure = null;
+    let unknown = false;
+    const beforeTree = evidence.hashTree(projectDir);
+    let afterSaveTree = null;
+    let afterDeleteTree = null;
+    let saveDiff = null;
+    let deleteDiff = null;
+
+    try {
+      const open = bridgeLib.spawn(bridge.cli, [...bridge.cliArgs, 'open', '--path', indexFile, '--headless', 'true'], { timeoutMs: 120000 });
+      const opened = bridgeLib.tryParseJson(open.stdout);
+      const sessionId = opened && opened.ok && opened.value ? (opened.value.sessionId || opened.value.id || opened.value) : null;
+      if (!opened || opened.ok !== true || !sessionId) {
+        failure = fail('X001', `无法 headless 打开临时合成工程：${(opened && opened.error && opened.error.message) || open.stderr || '未知错误'}`, '检查 .eprj3 是否有效');
+        step('open-headless', 'failed', { stdout: opened, stderr: open.stderr });
+      } else {
+        session = sessionId;
+        step('open-headless', 'passed', { session, value: opened.value });
+        await new Promise((resolve) => setTimeout(resolve, 1200));
+
+        const snapRes = bridge.invoke(session, clientSmoke.snapshotSource({ projectPath: indexFile, timeoutMs: 60000, attempts: 40, intervalMs: 750 }), { operation: 'smoke.snapshot', timeoutMs: 120000 });
+        if (!snapRes.ok) {
+          unknown = snapRes.timeout === true;
+          failure = fail(snapRes.code || 'X006', `smoke snapshot 失败：${snapRes.message}`, unknown ? '超时状态未知；snapshot 为只读操作，修复后可重新执行，不得重放写副作用' : '检查 headless 工程是否就绪');
+          step('snapshot', unknown ? 'unknown' : 'failed', { result: snapRes });
+        } else {
+          step('snapshot', 'passed', snapRes.value);
+          const pcbs = snapRes.value && Array.isArray(snapRes.value.pcbs) ? snapRes.value.pcbs : [];
+          const baselinePcbUuid = pcbs.length ? pcbs[0].uuid : null;
+          if (baselinePcbUuid) {
+            const act = bridge.invoke(session, clientDocument.source({ uuid: baselinePcbUuid }), { operation: 'smoke.activateBaseline', timeoutMs: 90000 });
+            if (!act.ok) {
+              unknown = act.timeout === true;
+              failure = fail(act.code || 'X006', `激活基准 PCB 失败：${act.message}`, 'headless 工程可能尚未建立焦点；不要继续写操作');
+              step('activate-baseline', unknown ? 'unknown' : 'failed', { baselinePcbUuid, result: act });
+            } else {
+              step('activate-baseline', 'passed', { baselinePcbUuid, value: act.value });
+            }
+          } else {
+            failure = fail('X006', '合成工程加载后未发现基准 PCB', '检查 init.js 是否生成了 PCB 文档');
+            step('activate-baseline', 'failed', { reason: 'no PCB in snapshot' });
+          }
+        }
+
+        if (!failure) {
+        const create = bridge.invoke(session, clientSmoke.createSource({ projectPath: indexFile, timeoutMs: 60000 }), { operation: 'smoke.createPcb', timeoutMs: 120000 });
+        if (!create.ok) {
+          unknown = create.timeout === true;
+          failure = fail(create.code || 'X006', `创建测试 PCB 失败：${create.message}`, unknown ? '超时状态未知，不得自动重试副作用' : '检查客户端 API 返回');
+          step('create-test-pcb', unknown ? 'unknown' : 'failed', { result: create });
+        } else {
+          testPcbUuid = create.value && create.value.uuid;
+          step('create-test-pcb', 'passed', create.value);
+
+          const save = bridge.invoke(session, clientSmoke.saveSource({ uuid: testPcbUuid }), { operation: 'smoke.savePcb', timeoutMs: 120000 });
+          if (!save.ok) {
+            unknown = save.timeout === true;
+            failure = fail(save.code || 'X006', `保存测试 PCB 失败：${save.message}`, unknown ? '超时状态未知，不得自动重试副作用' : '检查激活/保存 API 返回');
+            step('save-test-pcb', unknown ? 'unknown' : 'failed', { result: save });
+          } else {
+            step('save-test-pcb', 'passed', save.value);
+            const stableSave = await backup.waitForStableDiskAsync(projectDir, { intervalMs: 100, timeoutMs: 5000 });
+            afterSaveTree = stableSave.hash;
+            saveDiff = treeDiff(beforeTree, afterSaveTree);
+            if (!stableSave.ok) {
+              failure = fail('X004', '保存后工程目录未在限定时间内稳定', '保留当前状态并人工确认客户端落盘');
+              step('disk-readback-save', 'failed', { stable: false, saveDiff });
+            } else if (!saveDiff.added.length && !saveDiff.changed.length) {
+              failure = fail('X006', '客户端 save 返回成功但磁盘哈希未变化', 'save=true 不等于落盘；检查 .eprj3 同步与文件权限');
+              step('disk-readback-save', 'failed', { saveDiff });
+            } else {
+              step('disk-readback-save', 'passed', { stable: true, saveDiff, beforeSha256: beforeTree.sha256, afterSha256: afterSaveTree.sha256 });
+            }
+          }
+        }
+
+        if (testPcbUuid && !failure) {
+          const del = bridge.invoke(session, clientSmoke.deleteSource({ uuid: testPcbUuid, projectPath: indexFile, timeoutMs: 60000 }), { operation: 'smoke.deletePcb', timeoutMs: 120000 });
+          if (!del.ok) {
+            unknown = del.timeout === true;
+            failure = fail(del.code || 'X006', `删除测试 PCB 失败：${del.message}`, unknown ? '超时状态未知，不得自动重试副作用' : '检查 deletePcb/getPcbInfo 返回');
+            step('delete-test-pcb', unknown ? 'unknown' : 'failed', { result: del });
+          } else {
+            step('delete-test-pcb', 'passed', del.value);
+            const stableDelete = await backup.waitForStableDiskAsync(projectDir, { intervalMs: 100, timeoutMs: 5000 });
+            afterDeleteTree = stableDelete.hash;
+            deleteDiff = treeDiff(beforeTree, afterDeleteTree);
+            const residualNewFiles = (saveDiff ? saveDiff.added : []).filter((p) => fs.existsSync(path.join(projectDir, p)));
+            if (!stableDelete.ok) {
+              failure = fail('X004', '删除后工程目录未在限定时间内稳定', '保留当前状态并人工确认');
+              step('disk-readback-delete', 'failed', { stable: false, deleteDiff });
+            } else if (residualNewFiles.length) {
+              failure = fail('X006', `删除测试 PCB 后仍残留新增文件：${residualNewFiles.join(', ')}`, '检查工程索引与磁盘同步');
+              step('disk-readback-delete', 'failed', { residualNewFiles, deleteDiff });
+            } else {
+              step('disk-readback-delete', 'passed', { stable: true, deleteDiff, residualNewFiles });
+            }
+          }
+        }
+        }
+      }
+    } catch (e) {
+      failure = fail(e.code || 'X006', `写冒烟异常：${e.message}`, '查看步骤日志；不得自动重放未知副作用');
+      if (e.code === 'X005') unknown = true;
+    } finally {
+      if (session) {
+        try {
+          bridge.closeOwnSession(session, { destroy: true });
+          let sessionsAfter = normalizeSessions(bridge.listSessions());
+          let entry = sessionsAfter.find((s) => s.sessionId === session);
+          if (entry && entry.raw && entry.raw.status === 'closed' && entry.origin === 'cli') {
+            bridge.abortOwnSession(session);
+            sessionsAfter = normalizeSessions(bridge.listSessions());
+            entry = sessionsAfter.find((s) => s.sessionId === session);
+          }
+          if (entry && !(entry.raw && entry.raw.status === 'closed')) {
+            const closeFailure = fail('X002', `自有 session ${session} 关闭后仍处于 ${entry.raw && entry.raw.status || 'listed'} 状态`, '人工确认客户端会话状态');
+            failure = failure || closeFailure;
+            step('close-own-session', 'failed', { session, sessionsAfter });
+          } else {
+            step('close-own-session', 'passed', { session, sessionsAfter, residualClosedEntry: !!entry });
+          }
+        } catch (e) {
+          const closeFailure = fail(e.code || 'X002', `关闭自有 session 失败：${e.message}`, '人工确认并关闭 CLI 自有会话；不要关闭用户会话');
+          failure = failure || closeFailure;
+          step('close-own-session', 'failed', { session, error: e.message });
+        }
+      } else {
+        step('close-own-session', 'skipped', { reason: '未建立自有 session' });
+      }
+
+      try {
+        fs.rmSync(projectDir, { recursive: true, force: true });
+        if (fs.existsSync(projectDir)) {
+          const cleanupFailure = fail('X004', `临时工程目录仍存在：${projectDir}`, '手动清理临时目录');
+          failure = failure || cleanupFailure;
+          step('cleanup-temp-project', 'failed', { projectDir });
+        } else {
+          step('cleanup-temp-project', 'passed', { projectDir });
+        }
+      } catch (e) {
+        const cleanupFailure = fail('X004', `清理临时工程失败：${e.message}`, `手动删除 ${projectDir}`);
+        failure = failure || cleanupFailure;
+        step('cleanup-temp-project', 'failed', { projectDir, error: e.message });
+      }
+    }
+
+    return {
+      ...base,
+      ok: !failure,
+      status: failure ? (unknown ? 'unknown' : 'failed') : 'passed',
+      projectDir,
+      indexFile,
+      session,
+      testPcbUuid,
+      hashes: {
+        before: beforeTree.sha256,
+        afterSave: afterSaveTree ? afterSaveTree.sha256 : null,
+        afterDelete: afterDeleteTree ? afterDeleteTree.sha256 : null,
+      },
+      diffs: { save: saveDiff, delete: deleteDiff },
+      findings: failure ? [failure] : [],
+    };
   } catch (e) {
-    return { ok: false, findings: [{ code: e.code || 'X001', level: 'error', msg: e.message, fix: '先用 detect/doctor 排查 CLI' }] };
+    return { ok: false, steps: stepLog, findings: [fail(e.code || 'X001', e.message, '先用 detect/doctor 排查 CLI')] };
   }
 }
 
@@ -313,7 +508,7 @@ async function main() {
   if (cmd === 'detect') result = cmdDetect(opts);
   else if (cmd === 'snapshot') result = cmdSnapshot(opts);
   else if (cmd === 'run') result = await cmdRun(opts);
-  else if (cmd === 'smoke') result = cmdSmoke(opts);
+  else if (cmd === 'smoke') result = await cmdSmoke(opts);
   else result = help();
 
   if (cmd === 'help' || !cmd) console.log(result.text || JSON.stringify(result, null, 2));
