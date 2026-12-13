@@ -79,7 +79,7 @@ const OFFICIAL = [
     why: 'S3 原理图与布局；mech.js / req.js 直接 require 它的 scripts/lib',
   },
   {
-    repo: 'easyeda-api-skill', dir: 'easyeda-api-skill', role: 'recommended',
+    repo: 'easyeda-api-skill', dir: 'easyeda-api', role: 'recommended',
     why: 'WebSocket 桥接，easyeda-schematic-review 的 live 模式需要',
   },
   {
