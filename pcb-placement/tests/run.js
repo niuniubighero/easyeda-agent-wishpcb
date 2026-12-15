@@ -117,6 +117,138 @@ s.test('derive：文本 keepout 进 unparsed，L0 全部待人确认', () => {
   } finally { H.rmrf(d); }
 });
 
+// ---------------------------------------------------------------- electrical（P3.3：显式 viaAnnularMin 链路）
+const GOOD_ER = {
+  via_annular_min_mil: 5,
+  via_annular_source: 'frozen',
+  via_annular_evidence: '用户 2026-12-15 冻结：制造厂规格最小环距 5mil',
+  confirmed_by: 'user@2026-12-15',
+};
+
+s.test('derive：req.electrical_rules 完整 → constraints.electrical.viaAnnularMin 原样传播', () => {
+  const req = F.req();
+  req.electrical_rules = { ...GOOD_ER };
+  const d = proj({ 'req.json': req });
+  try {
+    const out = path.join(d, 'constraints.json');
+    const r = run(['constraints', 'derive', '--req', path.join(d, 'req.json'), '--out', out, '--json']);
+    H.code(r, 0, 'derive 不该失败');
+    const c = JSON.parse(fs.readFileSync(out, 'utf8'));
+    H.ok(c.electrical && c.electrical.viaAnnularMin, '必须生成 electrical.viaAnnularMin');
+    H.eq(c.electrical.viaAnnularMin.value, 5, 'value 必须是数值 5');
+    H.eq(c.electrical.viaAnnularMin.unit, 'mil', 'unit 固定 mil');
+    H.eq(c.electrical.viaAnnularMin.source, 'frozen', 'source 必须原样带过来');
+    H.ok(!!c.electrical.viaAnnularMin.evidence, 'evidence 必须带过来');
+    H.eq(c.electrical.viaAnnularMin.confirmed_by, 'user@2026-12-15', 'confirmed_by 必须带过来');
+  } finally { H.rmrf(d); }
+});
+
+s.test('derive：electrical_rules 全 null → 不生成 electrical 字段（null ≠ 0）', () => {
+  const req = F.req();
+  req.electrical_rules = { via_annular_min_mil: null, via_annular_source: null, via_annular_evidence: null, confirmed_by: null };
+  const d = proj({ 'req.json': req });
+  try {
+    const out = path.join(d, 'constraints.json');
+    H.code(run(['constraints', 'derive', '--req', path.join(d, 'req.json'), '--out', out, '--json']), 0, 'derive 不该失败');
+    const c = JSON.parse(fs.readFileSync(out, 'utf8'));
+    H.eq(c.electrical, undefined, '未提供阈值就不该凭空造 electrical 字段');
+  } finally { H.rmrf(d); }
+});
+
+s.test('check：electrical.viaAnnularMin 三件套齐 → 不新增 error', () => {
+  const c = F.constraints();
+  c.electrical = { viaAnnularMin: { value: 5, unit: 'mil', source: 'frozen', evidence: '制造厂规格', confirmed_by: 'user@2026-12-15' } };
+  const d = proj({ 'constraints.json': c });
+  try {
+    const r = run(['constraints', 'check', '--constraints', path.join(d, 'constraints.json'), '--json']);
+    H.code(r, 0, `合规阈值不该阻断：${JSON.stringify(r.json.findings)}`);
+    H.ok(!r.json.findings.some((f) => ['C033', 'C034'].includes(f.code)), '不该报 C033/C034');
+  } finally { H.rmrf(d); }
+});
+
+s.test('check：electrical 缺省 → 不影响通过（可选项）', () => {
+  const c = F.constraints();
+  H.eq(c.electrical, undefined, 'fixture 本身不该带 electrical');
+  const d = proj({ 'constraints.json': c });
+  try {
+    const r = run(['constraints', 'check', '--constraints', path.join(d, 'constraints.json'), '--json']);
+    H.code(r, 0, '没有 electrical 也必须通过');
+  } finally { H.rmrf(d); }
+});
+
+s.test('check：viaAnnularMin.value = null → C034（null ≠ 0，要表达未提供请删字段）', () => {
+  const c = F.constraints();
+  c.electrical = { viaAnnularMin: { value: null, unit: 'mil', source: 'frozen', evidence: 'x', confirmed_by: 'u' } };
+  const d = proj({ 'constraints.json': c });
+  try {
+    const r = run(['constraints', 'check', '--constraints', path.join(d, 'constraints.json'), '--json']);
+    H.code(r, 1, '非法阈值必须阻断');
+    H.hasCode(r.json.findings, 'C034', '应报 C034', 'error');
+  } finally { H.rmrf(d); }
+});
+
+s.test('check：viaAnnularMin.value = 0 → C034', () => {
+  const c = F.constraints();
+  c.electrical = { viaAnnularMin: { value: 0, unit: 'mil', source: 'user', evidence: 'x', confirmed_by: 'u' } };
+  const d = proj({ 'constraints.json': c });
+  try {
+    const r = run(['constraints', 'check', '--constraints', path.join(d, 'constraints.json'), '--json']);
+    H.hasCode(r.json.findings, 'C034', '0mil 环距非法', 'error');
+  } finally { H.rmrf(d); }
+});
+
+s.test('check：viaAnnularMin.source 非法 → C034（只允许 user|frozen）', () => {
+  const c = F.constraints();
+  c.electrical = { viaAnnularMin: { value: 5, unit: 'mil', source: 'agent-guess', evidence: 'x', confirmed_by: 'u' } };
+  const d = proj({ 'constraints.json': c });
+  try {
+    const r = run(['constraints', 'check', '--constraints', path.join(d, 'constraints.json'), '--json']);
+    H.code(r, 1, 'Agent 推测来源必须阻断');
+    H.hasCode(r.json.findings, 'C034', '应报 C034', 'error');
+  } finally { H.rmrf(d); }
+});
+
+s.test('check：viaAnnularMin 缺 evidence → C034', () => {
+  const c = F.constraints();
+  c.electrical = { viaAnnularMin: { value: 5, unit: 'mil', source: 'user', evidence: '', confirmed_by: 'u' } };
+  const d = proj({ 'constraints.json': c });
+  try {
+    const r = run(['constraints', 'check', '--constraints', path.join(d, 'constraints.json'), '--json']);
+    H.hasCode(r.json.findings, 'C034', '缺出处必须阻断', 'error');
+  } finally { H.rmrf(d); }
+});
+
+s.test('check：viaAnnularMin 缺 confirmed_by → C033（人确认不可省）', () => {
+  const c = F.constraints();
+  c.electrical = { viaAnnularMin: { value: 5, unit: 'mil', source: 'user', evidence: 'x', confirmed_by: null } };
+  const d = proj({ 'constraints.json': c });
+  try {
+    const r = run(['constraints', 'check', '--constraints', path.join(d, 'constraints.json'), '--json']);
+    H.code(r, 1, '缺人确认必须阻断');
+    H.hasCode(r.json.findings, 'C033', '应报 C033', 'error');
+  } finally { H.rmrf(d); }
+});
+
+s.test('check：unit 不是 mil → C034', () => {
+  const c = F.constraints();
+  c.electrical = { viaAnnularMin: { value: 0.127, unit: 'mm', source: 'user', evidence: 'x', confirmed_by: 'u' } };
+  const d = proj({ 'constraints.json': c });
+  try {
+    const r = run(['constraints', 'check', '--constraints', path.join(d, 'constraints.json'), '--json']);
+    H.hasCode(r.json.findings, 'C034', '单位必须锁死 mil', 'error');
+  } finally { H.rmrf(d); }
+});
+
+s.test('check：旧平铺格式缺 viaAnnularMinSource → C034', () => {
+  const c = F.constraints();
+  c.electrical = { viaAnnularMinMil: 5 };
+  const d = proj({ 'constraints.json': c });
+  try {
+    const r = run(['constraints', 'check', '--constraints', path.join(d, 'constraints.json'), '--json']);
+    H.hasCode(r.json.findings, 'C034', '平铺格式也必须给来源', 'error');
+  } finally { H.rmrf(d); }
+});
+
 // ---------------------------------------------------------------- candidates
 function candEnv(over = {}) {
   const d = proj({

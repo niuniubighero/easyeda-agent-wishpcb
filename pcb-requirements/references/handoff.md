@@ -82,6 +82,23 @@ pcb-requirements  →  pcb-layout-rules  →  pcb-design-review
 | `edge` | 建议问 | 所在板边 |
 | `cable_exit` | 建议问 | 线缆出线方向 |
 
+#### `electrical_rules` — 显式电气规则（可选）
+
+**四个字段默认全 `null`，不是必填。** 存在的意义是把制造厂/用户明确给出的电气阈值
+从需求层带到电气门禁，而不是让下游去猜。
+
+| 子字段 | 档 | 说明 |
+|---|---|---|
+| `via_annular_min_mil` | 可选 | 过孔最小环距（mil）。必须是正有限数值；**`null` ≠ `0`** |
+| `via_annular_source` | 填了阈值就必填 | 只允许 `user` / `frozen` |
+| `via_annular_evidence` | 填了阈值就必填 | 出处：用户原话 / 制造厂规格 / 冻结记录 |
+| `confirmed_by` | 填了阈值就必填 | 人确认（名字+日期）。Agent 不许自己确认 |
+
+消费链：`req.js check`（三件套齐全才放行）→ `placement.js constraints derive`
+（传播成 `constraints.electrical.viaAnnularMin`）→ `constraints check`（C033/C034）
+→ `electrical.js` E006（几何判定，note 里写明 source）。阈值缺失时 E006 保持
+fail-closed，除非有完整 PCB DRC 环距覆盖证明。
+
 ## 产出物二：`selection.lock.json`
 
 **交给 `pcb-layout-rules`。** 这是"选型先于布局"的落地载体。

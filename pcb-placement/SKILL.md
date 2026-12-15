@@ -49,6 +49,13 @@ metadata:
 派生出来的草案一律 `confirmed_by: null`，`constraints check` 会报 C003 拦下。
 人只在初定义参与，但初定义必须真的被确认过 —— Agent 不许自己确认 L0。
 
+**`electrical` 不是布局约束。** `constraints derive` 会把 `req.json` 的
+`electrical_rules.via_annular_min_mil`（非空时）原样传播成
+`electrical.viaAnnularMin = { value, unit:"mil", source, evidence, confirmed_by }`，
+本层只校验它的结构（C033 缺人确认 / C034 值或来源非法），不参与候选生成与评分 ——
+消费方是 `pcb-layout-rules` 的 `electrical.js`（E006 过孔环距）。字段含义见
+`references/constraints-schema.md`。
+
 ## 用法
 
 ```bash
@@ -101,6 +108,8 @@ node $S/placement.js explain C003
 | **C025/C026** | error | 偏离 L0 冻结位置 / 朝向 |
 | **C027/C028** | error | 必须在板边的器件离板边太远 / 开口方向不在允许集合内 |
 | **C030–C032** | warn/penalty | L1 贴近与隔离要求 |
+| **C033** | error | `electrical.viaAnnularMin` 缺 `confirmed_by` —— 显式阈值必须由人确认 |
+| **C034** | error | `electrical.viaAnnularMin` 的 value/unit/source/evidence 非法（含 `null`、`0`、`agent-guess`） |
 | **C040/C041** | error | 一个候选都没生成 / 所有候选都违反 L0 |
 | **C050** | error | 候选落板后预测与实际铜皮不一致 |
 | **P000** | warn | 没有任何可执行布局提案 —— 失败归因不在布局 |

@@ -544,6 +544,94 @@ s.test('native：完整证据链 → S6，且永不说可以打样', () => {
   H.ok(!/可以打样/.test(r.stdout), '输出永不说可以打样');
 });
 
+/**
+ * P3.3：native 工程带上 constraints.electrical.viaAnnularMin（frozen），
+ * 且客户端规则未提供独立环距阈值 —— 电气门禁必须改用 constraints 阈值做几何判定。
+ */
+function nativeElectricalConstraints() {
+  return {
+    schema: 'pcb-placement/constraints/1',
+    unit: 'mm',
+    board: { outline: { type: 'rect', x1: 0, y1: 0, x2: 100, y2: 100 }, thickness_mm: 1.6, edge_clear_mm: 0.3 },
+    expected_categories: [],
+    levels: {
+      L0: [],
+      L1: [],
+      L2: [
+        { id: 'clear', kind: 'clear', mm: 0.16 },
+        { id: 'probe', kind: 'probe', mm: 1.0 },
+        { id: 'long-net', kind: 'long_net', mm: 40 },
+        { id: 'density-cell', kind: 'density_cell', mm: 5 },
+      ],
+      L3: [
+        { id: 'grid', kind: 'grid', mm: 0.5 },
+        { id: 'align-tol', kind: 'align_tol', mm: 0.1 },
+      ],
+    },
+    unparsed: [],
+    electrical: {
+      viaAnnularMin: {
+        value: 5,
+        unit: 'mil',
+        source: 'frozen',
+        evidence: '用户 2026-12-15 冻结：制造厂规格最小环距 5mil',
+        confirmed_by: 'user@2026-12-15',
+      },
+    },
+  };
+}
+
+function nativeWithConstraintsThreshold(vias) {
+  return nativeStatus((d, runDir) => {
+    H.write(path.join(d, 'constraints.json'), nativeElectricalConstraints());
+    H.write(path.join(d, 'layout', 'layout_v01', 'meta.json'), { schema: 'pcb-placement/candidate/1', id: 'layout_v01', seed: 1, deltas: [] });
+    // 启用布局层后，权威 dump 必须同时满足 placement 的模型格式（ref/pads 映射）
+    // 与 aesthetics 的 outline 读取。
+    H.write(path.join(runDir, 'exec', 'pcb-dump.json'), {
+      units: 'mil',
+      outline: { x1: 0, y1: 0, x2: 100, y2: 100 },
+      components: [{ ref: 'R1', layer: 1, x: 50, y: 50, rot: 0, footprint: { name: '0603' }, pads: ['P1'] }],
+      pads: { P1: { id: 'P1', net: 'N1', layer: 1, number: '1', x: 50, y: 50, rot: 0, pad: ['RECT', 20, 20, 0] } },
+    });
+    H.write(path.join(d, 'layout', 'score.json'), { schema: 'pcb-placement/score/1', ok: true, ranking: [{ rank: 1, id: 'layout_v01' }] });
+    // 客户端规则不再提供独立环距阈值 —— 只能靠 constraints
+    H.write(path.join(runDir, 'exec', 'design-rules.json'), {
+      schema: 'pcb-exec/design-rules/1',
+      available: true,
+      configurationName: 'JLCPCB Capability(Two Layers Board)',
+      viaAnnularMinMil: null,
+      viaAnnularMin: { available: false, notAvailable: 'viaAnnularMinMil', reason: '当前规则配置未暴露独立过孔环距字段' },
+    });
+    if (vias) {
+      const copper = JSON.parse(fs.readFileSync(path.join(runDir, 'exec', 'copper.json'), 'utf8'));
+      copper.vias = vias;
+      copper.counts.vias = vias.length;
+      H.write(path.join(runDir, 'exec', 'copper.json'), copper);
+    }
+    // constraints 必须比 score 旧，否则触发 F020
+    H.touch(path.join(d, 'constraints.json'), '2026-12-14T10:00:00');
+    H.touch(path.join(d, 'layout', 'score.json'), '2026-12-15T10:00:00');
+    // 工程树被本次 mutate 改过，导出证据的哈希必须重算，否则 R023 会拦
+    const h = execEvidence.hashTree(d).sha256;
+    H.write(path.join(runDir, 'exec', 'project-export.json'), { sourceSha256: h, exportSha256: h });
+  }, { placement: true });
+}
+
+s.test('native + constraints 阈值：环距足够 → 电气门禁放行，推进到 S6', () => {
+  const r = nativeWithConstraintsThreshold([{ id: 'V1', net: 'N1', x: 55, y: 55, holeDiameter: 12, diameter: 24 }]);
+  H.code(r, 0, `constraints 阈值应让电气门禁通过：${JSON.stringify(r.json.findings)}`);
+  H.eq(r.json.placement.ok, true, '布局层必须通过（constraints 带 electrical 也要过 check）');
+  H.ok(r.json.gates.electrical, '电气门禁应被调用');
+  H.eq(r.json.gates.electrical.exit, 0, `电气门禁应通过，实际 ${r.json.gates.electrical.exit}`);
+  H.eq(r.json.stage, 'S6', '应推进到人工 S6');
+});
+
+s.test('native + constraints 阈值：环距不足 → F025 阻断，不放行 S4.5', () => {
+  const r = nativeWithConstraintsThreshold([{ id: 'V1', net: 'N1', x: 55, y: 55, holeDiameter: 12, diameter: 18 }]);
+  H.code(r, 1, '环距 3mil < constraints 的 5mil 必须阻断');
+  H.hasCode(r.json.findings, 'F025', '应报 F025', 'error');
+});
+
 s.test('native：--native 但缺 current → F021', () => {
   const d = proj({ 'req.json': F.goodReq(), 'selection.lock.json': F.goodLock({ items: [] }), 'design.json': { version: '1.0.0' } });
   const fake = F.fakeScripts(H.mkTmp('fake-native-missing'));

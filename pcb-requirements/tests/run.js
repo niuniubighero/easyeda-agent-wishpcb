@@ -150,6 +150,119 @@ s.test('req：缺 usage.scenario（使用场景）→ exit 1', () => {
   } finally { H.rmrf(d); }
 });
 
+s.test('req：模板 electrical_rules 全 null → 不产生任何缺失项（P3.3）', () => {
+  const d = tmp();
+  try {
+    const tpl = path.join(d, 'req.json');
+    H.code(H.run(S('req.js'), ['template', '--out', tpl]), 0, 'template 应成功');
+    const obj = JSON.parse(require('fs').readFileSync(tpl, 'utf8'));
+    H.ok(obj.electrical_rules, '模板必须带 electrical_rules');
+    H.eq(obj.electrical_rules.via_annular_min_mil, null, '阈值默认 null');
+    H.eq(obj.electrical_rules.via_annular_source, null, 'source 默认 null');
+    H.eq(obj.electrical_rules.via_annular_evidence, null, 'evidence 默认 null');
+    H.eq(obj.electrical_rules.confirmed_by, null, 'confirmed_by 默认 null');
+    const r = H.run(S('req.js'), ['check', '--req', tpl, '--json']);
+    H.ok(!r.json.missing.some((m) => /electrical_rules/.test(m.key)),
+      `全 null 不该新增缺失项，实际: ${r.json.missing.map((m) => m.key).join(',')}`);
+  } finally { H.rmrf(d); }
+});
+
+s.test('req：electrical_rules 全 null（显式写在 goodReq 上）→ exit 0，不阻断（P3.3）', () => {
+  const d = tmp();
+  try {
+    const f = path.join(d, 'req.json');
+    H.write(f, F.goodReq({
+      electrical_rules: { via_annular_min_mil: null, via_annular_source: null, via_annular_evidence: null, confirmed_by: null },
+    }));
+    const r = H.run(S('req.js'), ['check', '--req', f, '--json']);
+    H.code(r, 0, `null 阈值是可选项，不该阻断：${JSON.stringify(r.json.missing)}`);
+    H.ok(!r.json.missing.some((m) => /electrical_rules/.test(m.key)), '不该报 electrical_rules 缺失');
+  } finally { H.rmrf(d); }
+});
+
+s.test('req：填了 via_annular_min_mil 但缺三件套 → exit 1，逐项点名（P3.3）', () => {
+  const d = tmp();
+  try {
+    const f = path.join(d, 'req.json');
+    H.write(f, F.goodReq({
+      electrical_rules: { via_annular_min_mil: 5, via_annular_source: null, via_annular_evidence: null, confirmed_by: null },
+    }));
+    const r = H.run(S('req.js'), ['check', '--req', f, '--json']);
+    H.code(r, 1, '只给阈值不给来源/证据/确认必须拦');
+    const keys = r.json.missing.map((m) => m.key);
+    for (const k of ['electrical_rules.via_annular_source', 'electrical_rules.via_annular_evidence', 'electrical_rules.confirmed_by']) {
+      H.ok(keys.includes(k), `应点名 ${k}，实际: ${keys.join(',')}`);
+    }
+    H.ok(!keys.includes('electrical_rules.via_annular_min_mil'), '阈值本身合法，不该误报');
+  } finally { H.rmrf(d); }
+});
+
+s.test('req：electrical_rules 三件套齐 → exit 0（P3.3）', () => {
+  const d = tmp();
+  try {
+    const f = path.join(d, 'req.json');
+    H.write(f, F.goodReq({
+      electrical_rules: {
+        via_annular_min_mil: 5,
+        via_annular_source: 'frozen',
+        via_annular_evidence: '用户 2026-12-15 冻结：制造厂规格最小环距 5mil',
+        confirmed_by: 'user@2026-12-15',
+      },
+    }));
+    const r = H.run(S('req.js'), ['check', '--req', f, '--json']);
+    H.code(r, 0, `三件套齐就该通过：${JSON.stringify(r.json.missing)}`);
+  } finally { H.rmrf(d); }
+});
+
+s.test('req：via_annular_min_mil=0 → exit 1（null ≠ 0，不许用 0 冒充"未提供"）（P3.3）', () => {
+  const d = tmp();
+  try {
+    const f = path.join(d, 'req.json');
+    H.write(f, F.goodReq({
+      electrical_rules: {
+        via_annular_min_mil: 0,
+        via_annular_source: 'user',
+        via_annular_evidence: '用户口述',
+        confirmed_by: 'user@2026-12-15',
+      },
+    }));
+    const r = H.run(S('req.js'), ['check', '--req', f, '--json']);
+    H.code(r, 1, '0mil 环距没有物理意义，必须拦');
+    H.ok(r.json.missing.some((m) => m.key === 'electrical_rules.via_annular_min_mil'), '应点名阈值本身');
+  } finally { H.rmrf(d); }
+});
+
+s.test('req：via_annular_source 非法值 → exit 1（只允许 user|frozen）（P3.3）', () => {
+  const d = tmp();
+  try {
+    const f = path.join(d, 'req.json');
+    H.write(f, F.goodReq({
+      electrical_rules: {
+        via_annular_min_mil: 5,
+        via_annular_source: 'agent-guess',
+        via_annular_evidence: '模型推测',
+        confirmed_by: 'user@2026-12-15',
+      },
+    }));
+    const r = H.run(S('req.js'), ['check', '--req', f, '--json']);
+    H.code(r, 1, 'Agent 推测的来源必须拦');
+    H.ok(r.json.missing.some((m) => m.key === 'electrical_rules.via_annular_source'), '应点名 source');
+  } finally { H.rmrf(d); }
+});
+
+s.test('req：只填 source/evidence 不填阈值 → 不阻断，但 notes 提示清理（P3.3）', () => {
+  const d = tmp();
+  try {
+    const f = path.join(d, 'req.json');
+    H.write(f, F.goodReq({
+      electrical_rules: { via_annular_min_mil: null, via_annular_source: 'user', via_annular_evidence: null, confirmed_by: null },
+    }));
+    const r = H.run(S('req.js'), ['check', '--req', f, '--json']);
+    H.code(r, 0, '没有阈值就不该阻断');
+    H.ok(r.json.notes.some((n) => /electrical_rules/.test(n)), 'notes 应提示字段不一致');
+  } finally { H.rmrf(d); }
+});
+
 s.test('req：查不到文件 → exit 2（用法错，不是"未通过"）', () => {
   const d = tmp();
   try {

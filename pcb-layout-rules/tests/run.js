@@ -749,6 +749,105 @@ s.test('electrical：copper.json 缺 vias 数组 → E006 阻断，不得假设�
   H.hasCode(r.json.findings, 'E006', '不得把字段缺失误判为无过孔', 'error');
 });
 
+// ---- P3.3：显式阈值走 constraints.electrical（上游 req → constraints 链路）
+function runElectricalWithConstraints(files, constraints, extraArgs = []) {
+  const d = makeRun(Object.assign({ 'constraints.json': constraints }, files));
+  try {
+    return H.run(ELECTRICAL, ['check', '--evidence', d, '--constraints', path.join(d, 'constraints.json'), '--json', ...extraArgs]);
+  } finally { H.rmrf(d); }
+}
+
+function constraintsWithViaAnnular(over = {}) {
+  return Object.assign({
+    schema: 'pcb-placement/constraints/1',
+    unit: 'mm',
+    electrical: {
+      viaAnnularMin: {
+        value: 5,
+        unit: 'mil',
+        source: 'frozen',
+        evidence: '用户 2026-12-15 冻结：制造厂规格最小环距 5mil',
+        confirmed_by: 'user@2026-12-15',
+      },
+    },
+  }, over);
+}
+
+const NO_CLIENT_THRESHOLD = {
+  'exec/design-rules.json': {
+    schema: 'pcb-exec/design-rules/1',
+    available: true,
+    viaAnnularMinMil: null,
+    viaAnnularMin: { available: false, notAvailable: 'viaAnnularMinMil', reason: '客户端未暴露独立环距字段' },
+  },
+};
+
+s.test('electrical：constraints 提供 frozen 阈值且环距足够 → E006 通过并记录 source=frozen', () => {
+  const files = goodElectricalFiles(Object.assign({}, NO_CLIENT_THRESHOLD, {
+    'exec/pcb-drc.json': { result: { state: 'passed', totalCount: 0, failedItems: 0, violations: [], groups: [] } },
+    'exec/copper.json': {
+      counts: { lines: 1, arcs: 0, vias: 1, pads: 2, components: 0, pours: 0, poured: 0 },
+      lines: [{ id: 'L1', net: 'N1', layer: 1, startX: 0, startY: 0, endX: 10, endY: 0, width: 10 }],
+      arcs: [], vias: [{ id: 'V1', net: 'N1', x: 0, y: 0, holeDiameter: 12, diameter: 24 }],
+      pads: [{ id: 'P1', net: 'N1', x: 0, y: 0 }, { id: 'P2', net: 'N1', x: 10, y: 0 }],
+      components: [], pours: [], poured: [],
+    },
+  }));
+  const r = runElectricalWithConstraints(files, constraintsWithViaAnnular());
+  H.code(r, 0, `constraints 阈值应可用于几何判定：${JSON.stringify(r.json.findings)}`);
+  H.noCode(r.json.findings, 'E006', '环距 6mil ≥ 5mil 不该报 E006');
+  const note = (r.json.notes || []).find((n) => n.code === 'E006');
+  H.ok(!!note, '应记录 E006 判定依据');
+  H.eq(note.source, 'frozen', 'note 必须写明阈值来自 constraints 的 frozen 来源');
+});
+
+s.test('electrical：constraints 阈值下环距不足 → E006 阻断', () => {
+  const files = goodElectricalFiles(Object.assign({}, NO_CLIENT_THRESHOLD, {
+    'exec/pcb-drc.json': { result: { state: 'passed', totalCount: 0, failedItems: 0, violations: [], groups: [] } },
+    'exec/copper.json': {
+      counts: { lines: 1, arcs: 0, vias: 1, pads: 2, components: 0, pours: 0, poured: 0 },
+      lines: [{ id: 'L1', net: 'N1', layer: 1, startX: 0, startY: 0, endX: 10, endY: 0, width: 10 }],
+      arcs: [], vias: [{ id: 'V1', net: 'N1', x: 0, y: 0, holeDiameter: 12, diameter: 18 }],
+      pads: [{ id: 'P1', net: 'N1', x: 0, y: 0 }, { id: 'P2', net: 'N1', x: 10, y: 0 }],
+      components: [], pours: [], poured: [],
+    },
+  }));
+  const r = runElectricalWithConstraints(files, constraintsWithViaAnnular());
+  H.code(r, 1, '环距 3mil < constraints 的 5mil 必须阻断');
+  H.hasCode(r.json.findings, 'E006', '应报 E006', 'error');
+});
+
+s.test('electrical：constraints 阈值 + copper.vias=[] → not-applicable，不阻断', () => {
+  const files = goodElectricalFiles(Object.assign({}, NO_CLIENT_THRESHOLD, {
+    'exec/pcb-drc.json': { result: { state: 'passed', totalCount: 0, failedItems: 0, violations: [], groups: [] } },
+  }));
+  const r = runElectricalWithConstraints(files, constraintsWithViaAnnular());
+  H.code(r, 0, `无过孔板不该被误伤：${JSON.stringify(r.json.findings)}`);
+  H.noCode(r.json.findings, 'E006', 'vias=[] 时 E006 不该是 error');
+  const note = (r.json.notes || []).find((n) => n.code === 'E006');
+  H.ok(!!note, '应产生 E006 note');
+  H.eq(note.status, 'not-applicable', '应标 not-applicable');
+  H.eq(note.source, 'frozen', 'note 应保留 constraints 的 frozen 来源');
+});
+
+s.test('electrical：constraints 阈值非法（source 不是 user|frozen）→ 不采信，保持 fail-closed', () => {
+  const files = goodElectricalFiles(Object.assign({}, NO_CLIENT_THRESHOLD, {
+    'exec/pcb-drc.json': { result: { state: 'passed', totalCount: 0, failedItems: 0, violations: [], groups: [] } },
+    'exec/copper.json': {
+      counts: { lines: 1, arcs: 0, vias: 1, pads: 2, components: 0, pours: 0, poured: 0 },
+      lines: [{ id: 'L1', net: 'N1', layer: 1, startX: 0, startY: 0, endX: 10, endY: 0, width: 10 }],
+      arcs: [], vias: [{ id: 'V1', net: 'N1', x: 0, y: 0, holeDiameter: 12, diameter: 24 }],
+      pads: [{ id: 'P1', net: 'N1', x: 0, y: 0 }, { id: 'P2', net: 'N1', x: 10, y: 0 }],
+      components: [], pours: [], poured: [],
+    },
+  }));
+  const bad = constraintsWithViaAnnular();
+  bad.electrical.viaAnnularMin.source = 'agent-guess';
+  const r = runElectricalWithConstraints(files, bad);
+  H.code(r, 1, '非法来源的阈值不得被采信');
+  H.hasCode(r.json.findings, 'E006', '应回到 fail-closed 报 E006', 'error');
+});
+
 s.test('electrical：覆铜只有边框没有填充 → E007', () => {
   const files = goodElectricalFiles({
     'exec/pour.json': { borders: [{ id: 'POUR1', net: 'GND' }], poured: [] },

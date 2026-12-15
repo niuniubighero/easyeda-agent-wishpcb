@@ -43,6 +43,14 @@ E006 的显式阈值只能来自：
 
 可放在 `constraints.json` / `selection.lock.json`，也可通过 CLI `--via-annular-min-mil 5 --via-annular-source frozen` 显式传入。Agent 不得自行推断或填写该阈值。
 
+**上游来源（2026-12-15 起接通）：** 阈值应当从需求层长出来，而不是在电气门禁现场临时塞。
+`req.json` 的 `electrical_rules`（`via_annular_min_mil` / `via_annular_source` / `via_annular_evidence` / `confirmed_by`）
+由 `pcb-requirements` 的 `req.js check` 把守三件套完整性，再由 `pcb-placement` 的
+`constraints derive` 传播成 `constraints.electrical.viaAnnularMin = { value, unit:"mil", source, evidence, confirmed_by }`，
+`constraints check` 以 C033/C034 复核，最后由 `pcb-flow` 在 S4.5 用 `--constraints` 传进本脚本。
+优先级仍是 CLI > constraints > lock > design-rules；四条来源都拿不到 `user`/`frozen` 阈值时，
+E006 按第 ⑥/⑦ 条走 DRC 覆盖证明或 fail-closed，绝不因为"链路接上了"就放宽。
+
 ### 2026-12-15 真实只读 DRC group 采样
 
 在系统临时目录的最小合成 `.eprj3` 工程中，使用当前安装版 `lceda-pro 4.1.128.eafc08c8` 只读执行 `PCB_Drc.checkDetailed({ includeGroups: true })`，默认规则配置为 `JLCPCB Capability(Two Layers Board)`，实际返回：

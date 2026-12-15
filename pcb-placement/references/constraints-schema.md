@@ -65,6 +65,38 @@
 | `grid` | `mm` | 器件坐标吸附栅格 |
 | `align_tol` | `mm` | 成行成列判定容差 |
 
+## electrical（显式电气规则，可选，不属于四级布局约束）
+
+这一块不参与候选生成与评分，只是**把上游冻结的制造厂阈值原样带给下游电气门禁**
+（`pcb-layout-rules` 的 `electrical.js`，E006 过孔环距）。来源是 `req.json` 的
+`electrical_rules`，由 `constraints derive` 传播，只在阈值非空时才生成。
+
+```json
+"electrical": {
+  "viaAnnularMin": {
+    "value": 5,
+    "unit": "mil",
+    "source": "frozen",
+    "evidence": "用户 2026-12-15 冻结：制造厂规格最小环距 5mil",
+    "confirmed_by": "user@2026-12-15"
+  }
+}
+```
+
+| 字段 | 要求 | 违规码 |
+|---|---|---|
+| `value` | 正有限数值。**`null` ≠ `0`** —— 要表达"未提供"就把整个 `viaAnnularMin` 删掉 | C034 |
+| `unit` | 必须是 `"mil"`（下游按 mil 判环距，不在此层换算） | C034 |
+| `source` | 必须是 `"user"` 或 `"frozen"`。模型推测、默认过孔尺寸反推一律不采信 | C034 |
+| `evidence` | 非空出处：用户原话 / 制造厂规格 / 冻结记录 | C034 |
+| `confirmed_by` | 非空人工确认（名字+日期）。Agent 不许自己确认 | C033 |
+
+整个 `electrical` 字段可以缺省 —— 缺省时 E006 保持 fail-closed（除非有完整 PCB DRC
+环距覆盖证明），这是设计意图，不是遗漏。
+
+兼容旧平铺写法 `electrical.viaAnnularMinMil` + `electrical.viaAnnularMinSource`
+（`electrical.js` 同样消费）；平铺写法缺 source 也报 C034。新工程请用上面的对象写法。
+
 ## 裁决规则
 
 1. **L0 绝对优先。** L0 与 L1/L2/L3 冲突时，L0 赢；候选作废，不许放宽 L0。

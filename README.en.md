@@ -105,7 +105,7 @@ node tools/bootstrap.js --dry-run                # say what it would do
 | Detect | Installed agents and their directories, Node ≥ 18, git, platform | Zero detected → error plus the candidate list; never guesses a path |
 | Client | Runs the official `easyeda-cli` detector, requires EDA Pro ≥ `4.1.70` | Tells you to install the client; **never downloads it for you** |
 | Official skills | `git clone` into the primary target, then copy to the rest | Retries 3× on transient network; switches TLS backend to openssl |
-| This stack | Installs 6 skills; source regression currently has 237 domain cases + 35 assembler cases, installed roots must be re-verified after bootstrap | Red if any test fails; a partial pass is not "installed" |
+| This stack | Installs 6 skills; source regression currently has 261 domain cases + 35 assembler cases, installed roots must be re-verified after bootstrap | Red if any test fails; a partial pass is not "installed" |
 | LCSC skill | Downloads the official zip → unpacks into every target → writes credentials → `tools/list` self-check | Prints manual steps and goes red (S2 then has no real prices) |
 
 Only this stack, leaving official skills alone: `node tools/install.js [--check | --force | --target …]`
@@ -135,7 +135,7 @@ Precedence is `PCB_SKILLS_DIR` → `--target` → auto-detect, and **an explicit
 falls back** — otherwise "I thought it was installed there" stays invisible forever.
 
 The six skills locate each other by **sibling directory** (`mech.js` looks for `../easyeda-eprj3`),
-so any skills root works. Source regression currently has 237 green cases; installed roots such as `~/.claude/skills` and `~/.codex/skills` must be re-verified after running `tools/bootstrap.js --force`.
+so any skills root works. Source regression currently has 261 green cases; installed roots such as `~/.claude/skills` and `~/.codex/skills` must be re-verified after running `tools/bootstrap.js --force`.
 
 ---
 
@@ -329,7 +329,7 @@ easyeda-agent-wishpcb/
 Regression:
 
 ```bash
-node pcb-flow/tests/all.js        # all 237 cases, 6 suites
+node pcb-flow/tests/all.js        # all 261 cases, 6 suites
 node pcb-flow/tests/all.js mech   # one suite: req | exec | placement | mech | review | flow
 node tools/tests/run.js            # 35 assembler cases (incl. MCP registration backup / rollback)
 ```

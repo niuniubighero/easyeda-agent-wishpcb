@@ -14,6 +14,7 @@
 - 审查后补强：操作计划缺 `projectRoot` 不再崩溃；连续写操作分别记录各自 before/after 磁盘哈希；native-v2 的 `pcb-dump.json` 在布局评分前替换为当前 run 证据；`review.js` 对损坏的 `current.json/manifest.json` 做防护；E005 铜拓扑检查改用空间网格，避免大板上 O(n²) 接触判断。
 - P3 样本：`pcb.exportEvidence` 增加 `designRules` 分组，真实导出 `exec/design-rules.json`；`pcb.exportEvidence` 的 capability 检查改为按 `args.groups` 动态判定。`electrical.js` 的 E006 新判定链支持客户端显式阈值、user/frozen 显式阈值、完整 PCB DRC 覆盖证明三类证据；三者都不可用时仍按“未获取”阻断，不从默认过孔尺寸推算，也不猜制造厂阈值。
 - P3.2 真实只读 DRC group 采样：默认 `JLCPCB Capability(Two Layers Board)` 的 `checkDetailed({includeGroups:true})` 返回 8 个 group，但不含 annular / Pad Hole Ring / Hole Ring / Via Ring / 环距 / 孔环相关名称；因此当前配置下 E006 不能依赖 DRC group 覆盖证明。E006 增加无过孔板语义：`copper.vias=[]` 时仅记 not-applicable note，不误阻断；缺 `copper.json` 或缺 `vias` 数组仍阻断；DRC 明确报环距违规时即使 `vias=[]` 也阻断。E006 当前仅覆盖 via 环距，不覆盖 through-hole pad annular。
+- P3.3 显式 `viaAnnularMinMil` 接入上游链路：`req.json` 新增可选 `electrical_rules`（`via_annular_min_mil` / `via_annular_source` / `via_annular_evidence` / `confirmed_by`，默认全 `null`，Agent 不得自动填）；填了阈值就要求三件套齐全且 source 只允许 `user`/`frozen`、阈值必须为正有限数值（`null` ≠ `0`），否则 `req.js check` 阻断。`placement.js constraints derive` 只在阈值非空时传播为 `constraints.electrical.viaAnnularMin = { value, unit:"mil", source, evidence, confirmed_by }`，`constraints check` 新增 C033（缺人确认）/ C034（值、单位、来源、出处非法，含旧平铺格式缺 source）。`electrical.js` 与 `flow.js` 的消费路径不变（CLI > constraints > lock > design-rules），阈值缺失时 E006 仍 fail-closed。回归新增 24 例（源码 261 领域用例全绿），并对三处新判据做变异测试验证：逐一退回旧行为后 req 3 例、constraints derive 1 例、constraints check 7 例、electrical/flow 各 2 例与 1 例变红。
 
 ## 0.5.1 — 2026-12-12
 

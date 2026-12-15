@@ -139,6 +139,7 @@ node $S/req.js check --req req.json
 - 单面回流 → 自动提示"背面禁件"约束，会写进 lock 交给布局层
 - 板厚 ≠ 1.6mm → 提示沉板连接器型号要重新核对
 - `placement[]` 结构化约束体检：条目缺 `id`/`level`/`kind` 或 level 非法 → 阻断；L0 缺 `confirmed_by` → 提示待人确认
+- `electrical_rules` 显式电气规则体检：填了 `via_annular_min_mil` 却缺 `via_annular_source`/`via_annular_evidence`/`confirmed_by`，或 source 不是 `user`/`frozen`，或阈值 ≤ 0 → 阻断（见第 1.6 步）
 
 ### 第 1.5 步：把布局硬约束写进 `placement[]`（S1 → constraints.json 的通道）
 
@@ -168,6 +169,35 @@ node $S/req.js check --req req.json
 
 下游 `pcb-placement` 的 `constraints derive --req req.json` 会消费 `placement[]`（连同
 `max_size_mm`/限高/安装孔/屏 mate），生成 `constraints.json`。
+
+### 第 1.6 步：显式电气规则写进 `electrical_rules`（可选，S1 → constraints → E006 的通道）
+
+过孔环距（annular ring）这类**制造厂阈值**，客户端的 DRC 规则配置里查不到独立字段
+（实测 JLCPCB Capability(Two Layers Board) 只给过孔内外径范围，没有 ring 最小值）。
+查不到就不许猜 —— `pcb-layout-rules` 的 E006 在没有阈值、也没有完整 PCB DRC 环距覆盖证明时
+一律 fail-closed 阻断。
+
+如果用户/制造厂规格**明确给出**了阈值，就写进 `req.json`：
+
+```json
+"electrical_rules": {
+  "via_annular_min_mil": 5,
+  "via_annular_source": "frozen",
+  "via_annular_evidence": "用户 2026-12-15 冻结：制造厂规格最小环距 5mil",
+  "confirmed_by": "user@2026-12-15"
+}
+```
+
+- 四个字段默认全 `null`，**不是必填**；不填不影响 S1 通过。
+- 一旦填了 `via_annular_min_mil`，`via_annular_source`（只允许 `user`/`frozen`）、
+  `via_annular_evidence`、`confirmed_by` 三件套必须齐，否则 `req.js check` 阻断。
+- 阈值必须是正有限数值。**`null` ≠ `0`**：要表达"没有阈值"就留 `null`，写 `0` 会被拦。
+- Agent 不许自动填、不许从默认过孔尺寸反推、不许拿模型推测当 `evidence`。
+
+`constraints derive` 只在阈值非空时传播成
+`constraints.electrical.viaAnnularMin = { value, unit: "mil", source, evidence, confirmed_by }`，
+`constraints check` 用 C033（缺人确认）/ C034（值、单位、来源、出处非法）把守，
+`electrical.js` 再拿它做几何判定，并在 note 里写明阈值来源。
 
 ### 第 2 步：确认需求（全流程唯一的前置人机确认点）
 

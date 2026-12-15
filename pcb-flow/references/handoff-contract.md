@@ -19,6 +19,12 @@
 这类约束只活在需求自然语言里，布局阶段判不了 —— 候选生成器不知道该冻谁、该让谁动。
 12-10 空气质量检测仪的布局死磕，一半根因在这。
 
+`req.json` 的 `electrical_rules`（可选，默认全 `null`）是显式电气阈值的唯一合法入口：
+填了 `via_annular_min_mil` 就必须同时给 `via_annular_source`（`user`/`frozen`）、
+`via_annular_evidence`、`confirmed_by`，`constraints derive` 才会把它传播成
+`constraints.electrical.viaAnnularMin`，S4.5 的 E006 才有几何判据。
+不填时 E006 保持 fail-closed —— 这是设计意图，本层不代为放宽。
+
 **人工确认点：** 需求摘要 + L0 冻结约束清单必须由用户回"可以"。**这是全流程唯一的前置人工参与。**
 
 **本层不判：** 必填到底缺哪几项 —— 那是 `req.js` 的 `missing` 清单；约束合不合理 —— 那是 `constraints.js` 的 C 系列。本层只读 exit code。
