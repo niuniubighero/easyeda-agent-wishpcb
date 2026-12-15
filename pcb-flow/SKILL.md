@@ -211,7 +211,7 @@ node $S/flow.js next   --project <工程目录> [--deliver <交付包目录>] [-
 ## 回归测试
 
 ```bash
-node $SKILLS/pcb-flow/tests/all.js          # 六个 skill 全跑（源码当前 232 个领域用例；安装目录以重装后实际输出为准）
+node $SKILLS/pcb-flow/tests/all.js          # 六个 skill 全跑（源码当前 237 个领域用例；安装目录以重装后实际输出为准）
 node $SKILLS/pcb-flow/tests/all.js flow     # 只跑本层
 node $SKILLS/pcb-flow/tests/run.js          # 同上，直接跑本层套件
 ```

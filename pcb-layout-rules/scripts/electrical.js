@@ -309,32 +309,44 @@ function check(opts) {
   if (!copper) add('E005', '缺 exec/copper.json，真实铜拓扑未获取', '运行 pcb.dump / pcb.exportEvidence');
   else findings.push(...topologyFindings(copper, opts.toleranceMil || 10));
 
-  // E006
+  // E006：当前仅覆盖 via 环距，不覆盖 through-hole pad annular。
   if (designRulesStatus.exists && designRulesStatus.error) {
     add('E006', `exec/design-rules.json 损坏：${designRulesStatus.error}`, '重新运行 pcb-exec 导出设计规则；损坏证据不得按通过处理', ['exec/design-rules.json']);
   } else {
     const ringCoverage = pcbDrcRingCoverage(pcbDrcFile);
     const threshold = resolveViaAnnularMin(opts, designRules, lock, constraints);
+    const hasVias = !!(copper && Array.isArray(copper.vias));
+    const viaCount = hasVias ? copper.vias.length : null;
 
     if (ringCoverage.covered && !ringCoverage.clean) {
-      add('E006', ringCoverage.reason, '按 PCB DRC 环距违规明细修复；不得因独立阈值缺失而忽略 DRC 已抓到的问题', ['exec/pcb-drc.json']);
+      add('E006', ringCoverage.reason, '按 PCB DRC 环距违规明细修复；即使 copper.vias 为空或缺少几何字段，也不得忽略 DRC 已抓到的环距问题', ['exec/pcb-drc.json']);
+    } else if (!copper) {
+      add('E006', '缺 exec/copper.json，无法确认是否存在过孔；不得把证据缺失误判为无过孔', '运行 pcb.dump / pcb.exportEvidence 导出真实铜对象', ['exec/copper.json']);
+    } else if (!hasVias) {
+      add('E006', 'exec/copper.json 缺少 copper.vias 数组，无法确认是否存在过孔', '重新完整读回铜对象；不得把字段缺失误判为无过孔', ['exec/copper.json']);
+    } else if (viaCount === 0) {
+      notes.push({
+        code: 'E006',
+        status: 'not-applicable',
+        source: threshold ? threshold.source : 'none',
+        thresholdMil: threshold ? threshold.value : null,
+        msg: '当前 E006 仅检查 via 环距；真实铜证据中 copper.vias 长度为 0，因此本项不适用。该判定不覆盖 through-hole pad annular。',
+        evidence: ['exec/copper.json'],
+      });
     } else if (threshold) {
       notes.push({
         code: 'E006',
         status: 'geometric-check',
         source: threshold.source,
         thresholdMil: threshold.value,
+        viaCount,
         evidence: ['exec/copper.json', 'exec/design-rules.json'],
       });
-      if (!copper) {
-        add('E006', '已有显式过孔环距阈值，但缺 exec/copper.json，无法做几何核验', '运行 pcb.dump / pcb.exportEvidence 导出真实过孔几何', ['exec/copper.json']);
-      } else {
-        for (const v of copper.vias || []) {
-          const ring = (Number(v.diameter) - Number(v.holeDiameter)) / 2;
-          if (!Number.isFinite(ring)) { add('E006', `过孔 ${v.id || ''} 缺外径/孔径`, '读回完整过孔几何', ['exec/copper.json']); break; }
-          if (ring + 1e-9 < threshold.value) {
-            add('E006', `过孔 ${v.id || ''} 环距 ${ring}mil 小于 ${threshold.source} 阈值 ${threshold.value}mil`, '加大过孔外径或减小孔径', ['exec/copper.json']);
-          }
+      for (const v of copper.vias) {
+        const ring = (Number(v.diameter) - Number(v.holeDiameter)) / 2;
+        if (!Number.isFinite(ring)) { add('E006', `过孔 ${v.id || ''} 缺外径/孔径`, '读回完整过孔几何', ['exec/copper.json']); break; }
+        if (ring + 1e-9 < threshold.value) {
+          add('E006', `过孔 ${v.id || ''} 环距 ${ring}mil 小于 ${threshold.source} 阈值 ${threshold.value}mil`, '加大过孔外径或减小孔径', ['exec/copper.json']);
         }
       }
     } else if (ringCoverage.covered && ringCoverage.clean) {
@@ -343,6 +355,7 @@ function check(opts) {
         status: 'passed-by-pcb-drc',
         source: 'pcbDrc',
         msg: '独立 viaAnnularMinMil 未获取，但完整 PCB DRC 已覆盖环距规则且无相关违规；本项按 PCB DRC 证据通过。',
+        viaCount,
         ringGroups: (ringCoverage.ringGroups || []).map((g) => ({ name: g.name, count: g.count })),
         evidence: ['exec/pcb-drc.json'],
       });
