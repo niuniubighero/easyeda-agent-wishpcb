@@ -201,9 +201,17 @@ function defaultCopper() {
     { primitiveId: '7d9b2f925fd4b0d4e7', type: 'ComponentPad', layerId: 1, net: 'NET_B', bbox: { left: 163.7845, right: 195.5355, top: 192.008, bottom: 157.99200000000002 }, locked: false, componentId: '7d9b2f925fd4b0d4', designator: 'R1' },
     { primitiveId: '7d9b2f925fd4b0d4e8', type: 'ComponentPad', layerId: 1, net: 'NET_A', bbox: { left: 104.46449999999999, right: 136.2155, top: 192.008, bottom: 157.99200000000002 }, locked: false, componentId: '7d9b2f925fd4b0d4', designator: 'R1' },
   ];
+  // 器件记录：id/designator/layer/x/y/rotation 抄自 p38-pad-geometry 真机采样；
+  // footprintName / footprintUuid 抄自 p38b-native-dump 真机采样（同样两只封装：
+  // R1 = 系统库 R0603，J1 = 内联 TH2）。getState_Pads() 的截断短 ID 故意不放进 fixture ——
+  // 归属只认 ComponentPad 摘要的 componentId。
+  const components = [
+    { id: '7d9b2f925fd4b0d4', designator: 'R1', layer: 1, x: 150, y: 175, rotation: 0, footprintName: 'R0603', footprintUuid: '6fc3a9e2015d7e9d' },
+    { id: '395b1cdf6640e99b', designator: 'J1', layer: 1, x: 300, y: 175, rotation: 0, footprintName: 'TH2', footprintUuid: '729083bfff0d6a4c' },
+  ];
   return envJson('FAKE_CLI_COPPER', {
-    counts: { lines: 0, arcs: 0, vias: 0, pads: pads.length, components: 0, pours: 0, poured: 0 },
-    lines: [], arcs: [], vias: [], pads, components: [], pours: [], poured: [],
+    counts: { lines: 0, arcs: 0, vias: 0, pads: pads.length, components: components.length, pours: 0, poured: 0 },
+    lines: [], arcs: [], vias: [], pads, components, pours: [], poured: [],
     padSummaries,
     padSummaryError: null,
     padSummaryTruncated: false,

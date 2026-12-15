@@ -133,8 +133,47 @@ P3.8a 对 `pads` **只追加可选字段**，原有 `id/net/layer/number/x/y/rot
 铜对象导出本身照常工作（只请求 `copper` 的旧客户端不会被新能力误拦）。
 摘要分页上限 50 页 ×1000；撞上限或游标不前进会标 `padGeometry.summaryTruncated=true`。
 
-## 尚未启用的下游
+## 器件↔焊盘归属（P3.8b 追加的可选字段）
 
-E010（through-hole pad annular）在 P3.8a **没有实现**。本阶段只把前置证据备齐：
-`holeDiameter` + `shapeWidth/shapeHeight`（或 `bbox`）+ `metallization` + `mount`。
+`copper.components[]` 在原有 `id / designator / layer / x / y / rotation` 之外追加：
+
+| 字段 | 来源 | 说明 |
+|---|---|---|
+| `footprintName` / `footprintUuid` | `IPCB_PrimitiveComponent.getState_Footprint()` → `{libraryUuid, uuid, name}` | 真实采样 R1→`R0603`、J1→`TH2`；remarks 明确它反映**内存态**绑定，不是 `.epcb2` 磁盘内容 |
+| `ref` | `designator` 的别名 | `pcb-placement` 的历史字段名，避免下游再猜 |
+| `rot` | `rotation` 的别名 | 同上 |
+| `padIds` | 由 `findPrimitives({types:['ComponentPad']})` 的 `componentId` 反查 | **完整 20 位 ID**；摘要不可用时为空数组，绝不猜 |
+
+`padGeometry` 同步追加 `componentCount` / `componentsWithoutPads` / `padsWithoutComponent` 三个统计。
+
+### 为什么不用 `getState_Pads()`
+
+真机同一工程、同一会话对比三条路径：
+
+```text
+IPCB_PrimitiveComponent.getState_Pads()            → [{primitiveId:"e7",net,padNumber}, {primitiveId:"e8",…}]
+                                                     ↑ 截断短 ID，对不回 20 位焊盘图元
+PCB_PrimitiveComponent.getAllPinsByPrimitiveId(id) → ["c5d4b546d84ad7aee7","c5d4b546d84ad7aee8"]
+                                                     ↑ 完整 ID，且 pin.getState_ParentComponentPrimitiveId() 反向指回器件
+PCB_Primitive.findPrimitives({types:['ComponentPad']})
+                                                   → 每个焊盘带 componentId:"c5d4b546d84ad7ae" + designator:"R1"
+```
+
+后两条结果完全一致（实测 R1/J1 各 2 个焊盘，集合逐一相等）。本层选 `findPrimitives` 的
+`componentId`：一次分页查询就能拿全板归属，还顺带给出 bbox 与 designator。
+`getState_Pads()` 的短 ID 陷阱与 0.5.1 记录过的"dump 焊盘归属丢失"是同一个问题。
+
+**归属建不起来时（摘要不可用、`componentId` 缺失）就如实留空并统计，不用坐标邻近、
+不用 designator 相同来猜。** 下游 `pcb-placement` 对空 `padIds` + 无 `componentId` 的器件硬失败。
+
+## 下游消费情况
+
+**已启用（P3.8b）**：`pcb-placement` 的 `loadModel` 直接吃 `exec/pcb-dump.json`
+（`pcb-exec/pcb-dump/1`），用 `ref`/`rot`/`padIds`/`componentId` 建立器件↔焊盘归属，
+用 `mount` 决定通孔焊盘按两面算、用 `shapeWidth`/`shapeHeight`/`holeDiameter` 还原几何。
+归属断链、`mount=unknown`、`shapeSupported=false`、缺几何字段都硬失败（映射为 `pcb-flow` 的 F018）。
+契约见 `pcb-placement/references/dump-formats.md`。
+
+**尚未启用**：E010（through-hole pad annular）到 P3.8b 仍未实现，前置证据已备齐
+（`holeDiameter` + `shapeWidth/shapeHeight`（或 `bbox`）+ `metallization` + `mount`）。
 `electrical.js` 的 E006 边界不变 —— 仍然只覆盖 via 环距，不覆盖 through-hole pad annular。

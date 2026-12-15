@@ -658,6 +658,107 @@ s.test('native + constraints 阈值：环距不足 → F025 阻断，不放行 S
   H.hasCode(r.json.findings, 'F025', '应报 F025', 'error');
 });
 
+// ---- P3.8b：native run dump 提升到 S3.5 后必须真过或硬失败，不得 0 pads 假绿
+/**
+ * pcb-exec 格式的 native dump（抄自 2026-12-15 真机只读导出：R1 = 0603 SMD，
+ * J1 = 30mil 钻孔 through-hole），带 outline 以模拟 copper+boardOutline 组合导出。
+ */
+function nativeExecDump(over = {}) {
+  const pad = (id, num, net, layer, x, mount, shape, hole, holeDiameter, componentId, designator) => ({
+    id, net, layer, number: num, x, y: 175, rotation: 0,
+    padShape: shape, shapeKind: shape[0], shapeWidth: shape[1], shapeHeight: shape[2],
+    shapeRound: shape[0] === 'RECT' ? shape[3] : null, shapeSupported: true,
+    hole, mount, holeType: hole ? hole[0] : null, holeDiameter,
+    holeOffsetX: 0, holeOffsetY: 0, holeRotation: hole ? 90 : 0,
+    metallization: true, padType: 0, specialPad: [], locked: false,
+    bbox: { left: x - 30, right: x + 30, top: 205, bottom: 145, source: 'findPrimitives:ComponentPad' },
+    designator, componentId, getError: null,
+  });
+  return Object.assign({
+    schema: 'pcb-exec/pcb-dump/1',
+    units: 'mil',
+    pcb: { uuid: '5c69d7581b633d31', name: 'PCB1' },
+    outline: { x1: 0, y1: 0, x2: 500, y2: 350 },
+    counts: { lines: 0, arcs: 0, vias: 0, pads: 4, components: 2, pours: 0, poured: 0 },
+    lines: [], arcs: [], vias: [], pours: [], poured: [],
+    components: [
+      { id: 'c5d4b546d84ad7ae', designator: 'R1', layer: 1, x: 150, y: 175, rotation: 0, footprintName: 'R0603', ref: 'R1', rot: 0, padIds: ['c5d4b546d84ad7aee7', 'c5d4b546d84ad7aee8'] },
+      { id: 'e035846db67c0959', designator: 'J1', layer: 1, x: 300, y: 175, rotation: 0, footprintName: 'TH2', ref: 'J1', rot: 0, padIds: ['e035846db67c0959e1', 'e035846db67c0959e2'] },
+    ],
+    pads: [
+      pad('c5d4b546d84ad7aee7', '2', 'NET_B', 1, 179.7, 'smd', ['RECT', 31.8, 34, 0], null, null, 'c5d4b546d84ad7ae', 'R1'),
+      pad('c5d4b546d84ad7aee8', '1', 'NET_A', 1, 120.3, 'smd', ['RECT', 31.8, 34, 0], null, null, 'c5d4b546d84ad7ae', 'R1'),
+      pad('e035846db67c0959e1', '1', 'NET_A', 12, 300, 'through-hole', ['ELLIPSE', 60, 60], ['ROUND', 30], 30, 'e035846db67c0959', 'J1'),
+      pad('e035846db67c0959e2', '2', 'NET_B', 12, 400, 'through-hole', ['ELLIPSE', 60, 60], ['ROUND', 30], 30, 'e035846db67c0959', 'J1'),
+    ],
+    padGeometry: { normalized: true, padCount: 4, summaryCount: 4, padsThroughHole: 2, padsSmd: 2, padsMountUnknown: 0, padsWithGetError: 0, componentCount: 2, componentsWithoutPads: 0, padsWithoutComponent: 0 },
+  }, over);
+}
+
+/** 与 native dump 配套的约束（板框 500×350mil = 12.7×8.89mm，L0 空以免与样本器件冲突）。 */
+function nativeExecConstraints() {
+  return {
+    schema: 'pcb-placement/constraints/1',
+    unit: 'mm',
+    board: { outline: { type: 'rect', x1: 0, y1: 0, x2: 12.7, y2: 8.89 }, thickness_mm: 1.6, edge_clear_mm: 0.3 },
+    expected_categories: [],
+    levels: {
+      L0: [],
+      L1: [],
+      L2: [
+        { id: 'clear', kind: 'clear', mm: 0.16 },
+        { id: 'probe', kind: 'probe', mm: 1.0 },
+        { id: 'long-net', kind: 'long_net', mm: 40 },
+        { id: 'density-cell', kind: 'density_cell', mm: 5 },
+      ],
+      L3: [{ id: 'grid', kind: 'grid', mm: 0.5 }, { id: 'align-tol', kind: 'align_tol', mm: 0.1 }],
+    },
+    unparsed: [],
+  };
+}
+
+function withPlacementArtifacts(d, runDir, dump) {
+  H.write(path.join(runDir, 'exec', 'pcb-dump.json'), dump);
+  H.write(path.join(d, 'constraints.json'), nativeExecConstraints());
+  H.write(path.join(d, 'layout', 'layout_v01', 'meta.json'), { schema: 'pcb-placement/candidate/1', id: 'layout_v01', seed: 1, deltas: [] });
+  H.write(path.join(d, 'layout', 'score.json'), { schema: 'pcb-placement/score/1', ok: true, ranking: [{ rank: 1, id: 'layout_v01' }] });
+  H.touch(path.join(d, 'constraints.json'), '2026-12-15T10:00:00');
+  H.touch(path.join(d, 'layout', 'score.json'), '2026-12-16T10:00:00');
+  // 工程树变了，导出证据哈希必须重算，否则 R023 会拦
+  const h = execEvidence.hashTree(d).sha256;
+  H.write(path.join(runDir, 'exec', 'project-export.json'), { sourceSha256: h, exportSha256: h });
+}
+
+s.test('native：run dump 是 pcb-exec 格式 → S3.5 真实通过，不因 0 pads 假绿', () => {
+  const r = nativeStatus((d, runDir) => withPlacementArtifacts(d, runDir, nativeExecDump()));
+  H.ok(r.json.gates.constraints, 'constraints 门禁应被调用');
+  H.eq(r.json.gates.constraints.exit, 0, `约束应通过：${JSON.stringify(r.json.gates.constraints)}`);
+  H.ok(r.json.gates.score, 'score 门禁应被调用（说明 dump 真被 placement 读进去了）');
+  H.eq(r.json.gates.score.exit, 0, `native dump 应能被真实评分，实际 exit ${r.json.gates.score.exit}；stderr=${(r.json.gates.score.stderr || '').slice(0, 300)}`);
+  H.eq(r.json.placement.ok, true, 'placement.ok 必须为 true');
+  H.noCode(r.json.findings, 'F018', '不该报布局评分失败');
+});
+
+s.test('native：run dump 归属断链 → S3.5 硬失败并报 F018，不静默通过', () => {
+  const broken = nativeExecDump();
+  broken.pads.forEach((p) => { p.componentId = 'ffffffffffffffff'; });
+  const r = nativeStatus((d, runDir) => withPlacementArtifacts(d, runDir, broken));
+  H.code(r, 1, '归属断链必须阻断');
+  H.hasCode(r.json.findings, 'F018', '应报 F018', 'error');
+  H.ok(r.json.gates.score && r.json.gates.score.exit !== 0, 'score 门禁必须非零退出');
+  H.eq(r.json.placement.ok, false, 'placement.ok 必须为 false');
+  H.eq(r.json.stage, 'S3.5', '应停在 S3.5');
+  H.ok(!r.json.gates.mech, '布局层没过，机械门禁不该跑');
+});
+
+s.test('native：run dump 是 pads 数组但缺 schema → S3.5 硬失败并报 F018', () => {
+  const noSchema = nativeExecDump();
+  delete noSchema.schema;
+  const r = nativeStatus((d, runDir) => withPlacementArtifacts(d, runDir, noSchema));
+  H.code(r, 1, '认不出格式的 dump 必须阻断');
+  H.hasCode(r.json.findings, 'F018', '应报 F018', 'error');
+});
+
 s.test('native：--native 但缺 current → F021', () => {
   const d = proj({ 'req.json': F.goodReq(), 'selection.lock.json': F.goodLock({ items: [] }), 'design.json': { version: '1.0.0' } });
   const fake = F.fakeScripts(H.mkTmp('fake-native-missing'));

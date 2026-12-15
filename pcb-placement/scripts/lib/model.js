@@ -28,16 +28,212 @@ function sideOfLayer(layer) {
   return Number(layer) === 2 ? BOTTOM : TOP;
 }
 
+// ---------------------------------------------------------------- native dump 适配
+/** pcb-exec 证据的 schema 前缀。只认这两个：dump 与 copper 的字段布局一致。 */
+const NATIVE_SCHEMAS = new Set(['pcb-exec/pcb-dump/1', 'pcb-exec/copper/1']);
+
+/** 这些 getter 出错会直接影响几何/归属，必须硬失败；其余（如 metallization）不阻断。 */
+const GEOMETRY_ERROR_KEYS = new Set([
+  'getState_Pad', 'getState_Hole', 'getState_X', 'getState_Y', 'getState_Rotation',
+  'getState_Layer', 'getState_PadNumber', 'getState_PrimitiveId',
+]);
+
+function isNativeDump(raw) {
+  return !!raw && typeof raw === 'object' && typeof raw.schema === 'string' && raw.schema.startsWith('pcb-exec/');
+}
+
+function fin(n) {
+  return typeof n === 'number' && Number.isFinite(n);
+}
+
+function fail(dumpFile, msg) {
+  throw new Error(`native dump 校验失败（${path.basename(dumpFile)}）：${msg}`);
+}
+
+/**
+ * 把 pcb-exec 的 native 证据转成本层的内部模型。
+ *
+ * 归属只认客户端给的权威字段：`pads[].componentId`（来自
+ * `PCB_Primitive.findPrimitives({types:['ComponentPad']})`）与 `components[].padIds`
+ * （由同一份摘要按 componentId 反查）。**不用坐标邻近、不用 designator 猜、
+ * 不用 `getState_Pads()`** —— 后者实测返回截断短 ID（"e7"/"e8"），对不回焊盘图元。
+ * 归属用 Map 做 O(n) 查表，不做 O(n²) 扫描。
+ */
+function loadNativeModel(raw, dumpFile) {
+  if (!NATIVE_SCHEMAS.has(raw.schema)) {
+    fail(dumpFile, `不认识的 pcb-exec schema ${JSON.stringify(raw.schema)}，只支持 ${[...NATIVE_SCHEMAS].join(' / ')}`);
+  }
+  if (!Array.isArray(raw.pads)) fail(dumpFile, 'pads 必须是数组');
+  if (!Array.isArray(raw.components)) fail(dumpFile, 'components 必须是数组');
+
+  const unitsAssumed = raw.units === undefined;
+  const k = raw.units === 'mm' ? 1 : G.MM_PER_MIL;
+
+  // 焊盘索引：id → 原始记录（O(1) 查表）
+  const padById = new Map();
+  for (const p of raw.pads) {
+    if (!p || typeof p !== 'object') fail(dumpFile, 'pads 里存在非对象元素');
+    if (typeof p.id !== 'string' || !p.id) fail(dumpFile, 'pad 缺 id（primitiveId）');
+    if (padById.has(p.id)) fail(dumpFile, `pad id 重复：${p.id}`);
+    padById.set(p.id, p);
+  }
+
+  const comps = [];
+  const pads = [];
+  const ownerOfPad = new Map();
+
+  for (const c of raw.components) {
+    if (!c || typeof c !== 'object') fail(dumpFile, 'components 里存在非对象元素');
+    const ref = typeof c.ref === 'string' && c.ref ? c.ref : (typeof c.designator === 'string' && c.designator ? c.designator : null);
+    if (!ref) fail(dumpFile, `器件 ${JSON.stringify(c.id)} 缺 designator/ref，无法归属焊盘`);
+    if (!fin(c.x) || !fin(c.y)) fail(dumpFile, `器件 ${ref} 缺 x/y 坐标`);
+    const rot = c.rot !== undefined ? c.rot : c.rotation;
+    if (!fin(rot)) fail(dumpFile, `器件 ${ref} 缺 rotation/rot`);
+
+    // 归属：优先 components[].padIds，其次按 pads[].componentId 反查
+    let ids = Array.isArray(c.padIds) ? c.padIds.filter((x) => typeof x === 'string') : [];
+    if (!ids.length) {
+      if (typeof c.id !== 'string' || !c.id) fail(dumpFile, `器件 ${ref} 既没有 padIds 也没有 id，无法建立焊盘归属`);
+      ids = raw.pads.filter((p) => p && p.componentId === c.id).map((p) => p.id);
+    }
+    if (!ids.length) fail(dumpFile, `器件 ${ref} 没有任何归属焊盘（padIds 为空且没有 pad 的 componentId 指向它）`);
+
+    const comp = {
+      ref,
+      side: sideOfLayer(c.layer),
+      x: Number(c.x) * k,
+      y: Number(c.y) * k,
+      rot: Number(rot),
+      footprint: (c.footprint && c.footprint.name) || c.footprintName || null,
+      pads: [],
+      native: true,
+      componentId: typeof c.id === 'string' ? c.id : null,
+    };
+
+    for (const id of ids) {
+      const p = padById.get(id);
+      if (!p) fail(dumpFile, `器件 ${ref} 的焊盘 ${id} 在 pads 数组里找不到（归属断链）`);
+      if (ownerOfPad.has(id) && ownerOfPad.get(id) !== ref) {
+        fail(dumpFile, `焊盘 ${id} 同时归属 ${ownerOfPad.get(id)} 与 ${ref}`);
+      }
+      ownerOfPad.set(id, ref);
+      const pad = nativePad(p, ref, k, dumpFile);
+      comp.pads.push(pad);
+      pads.push(pad);
+    }
+    comps.push(comp);
+  }
+
+  // 每个焊盘都必须能归属到某个器件（缺 componentId 或指向不存在的器件都算断链）
+  const compIds = new Set(raw.components.map((c) => (c && typeof c.id === 'string' ? c.id : null)).filter(Boolean));
+  for (const p of raw.pads) {
+    if (!p || typeof p !== 'object') continue;
+    if (typeof p.componentId !== 'string' || !p.componentId) {
+      fail(dumpFile, `焊盘 ${p.id} 缺 componentId，无法归属到器件`);
+    }
+    if (!compIds.has(p.componentId)) {
+      fail(dumpFile, `焊盘 ${p.id} 的 componentId ${p.componentId} 不在 components 列表里`);
+    }
+    if (!ownerOfPad.has(p.id)) {
+      fail(dumpFile, `焊盘 ${p.id} 没有被任何器件的 padIds 引用（归属不完整）`);
+    }
+  }
+
+  // 最危险的假绿：有器件却一个焊盘都没转出来
+  if (comps.length && !pads.length) {
+    fail(dumpFile, `components 有 ${comps.length} 个但转换后 pads 为 0，归属映射失效`);
+  }
+
+  return { units: 'mm', source: path.basename(dumpFile), comps, pads, native: true, unitsAssumed, schema: raw.schema };
+}
+
+/** 单个 native 焊盘 → 内部 pad 记录。任何几何字段缺失/非法都硬失败。 */
+function nativePad(p, ref, k, dumpFile) {
+  if (p.getError && typeof p.getError === 'object') {
+    const blocking = Object.keys(p.getError).filter((key) => GEOMETRY_ERROR_KEYS.has(key));
+    if (blocking.length) {
+      fail(dumpFile, `焊盘 ${p.id} 的几何 getter 读取失败（${blocking.join(', ')}：${blocking.map((b) => p.getError[b]).join(' | ')}）`);
+    }
+  }
+  if (p.mount !== 'smd' && p.mount !== 'through-hole') {
+    fail(dumpFile, `焊盘 ${p.id}（${ref}）的 mount=${JSON.stringify(p.mount)}，无法区分 SMD 与 through-hole；不得默认当 SMD`);
+  }
+  if (p.shapeSupported === false) {
+    fail(dumpFile, `焊盘 ${p.id}（${ref}）外形不受支持（shapeKind=${JSON.stringify(p.shapeKind)}），无法计算几何`);
+  }
+  const shape = Array.isArray(p.padShape) ? p.padShape : (Array.isArray(p.pad) ? p.pad : null);
+  if (!shape) fail(dumpFile, `焊盘 ${p.id}（${ref}）缺 padShape/pad 外形`);
+  if (!fin(p.shapeWidth) || !(p.shapeWidth > 0) || !fin(p.shapeHeight) || !(p.shapeHeight > 0)) {
+    fail(dumpFile, `焊盘 ${p.id}（${ref}）的 shapeWidth/shapeHeight 缺失或非正数（${JSON.stringify(p.shapeWidth)}×${JSON.stringify(p.shapeHeight)}）`);
+  }
+  if (!fin(p.x) || !fin(p.y)) fail(dumpFile, `焊盘 ${p.id}（${ref}）缺 x/y`);
+  if (!fin(p.rotation)) fail(dumpFile, `焊盘 ${p.id}（${ref}）缺 rotation`);
+  if (p.number === undefined || p.number === null || p.number === '') {
+    fail(dumpFile, `焊盘 ${p.id}（${ref}）缺 number`);
+  }
+
+  const throughHole = p.mount === 'through-hole';
+  let hole = null;
+  if (throughHole) {
+    if (!fin(p.holeDiameter) || !(p.holeDiameter > 0)) {
+      fail(dumpFile, `通孔焊盘 ${p.id}（${ref}）缺有效 holeDiameter（${JSON.stringify(p.holeDiameter)}）；不得把 null 当 0`);
+    }
+    hole = Number(p.holeDiameter) * k;
+  }
+
+  return {
+    id: p.id,
+    ref,
+    number: String(p.number),
+    net: typeof p.net === 'string' ? p.net : '',
+    side: sideOfLayer(p.layer),
+    // 通孔件两面都有铜，禁布/限高判定必须按两面算；这里只认 mount，不按 layer 猜
+    sides: throughHole ? [TOP, BOTTOM] : [sideOfLayer(p.layer)],
+    x: Number(p.x) * k,
+    y: Number(p.y) * k,
+    w: Number(p.shapeWidth) * k,
+    h: Number(p.shapeHeight) * k,
+    rot: Number(p.rotation),
+    hole,
+    mount: p.mount,
+    shapeKind: typeof p.shapeKind === 'string' ? p.shapeKind : null,
+    shape: shape,
+    bbox: p.bbox || null,
+    componentId: typeof p.componentId === 'string' ? p.componentId : null,
+  };
+}
+
 /**
  * 读 dump，产出 mm 模型。
- * dump 结构（实测自 air-quality-monitor/pcb-dump.json）：
- *   { units:'mil', components:[{ref,layer,x,y,rot,footprint:{name},pads:[padId]}],
- *     pads:{ padId:{id,net,layer,number,x,y,rot,pad:['RECT',w,h,ang],hole} } }
+ *
+ * 支持两种输入格式：
+ *
+ * ① legacy dump（`easyeda-eprj3` / 旧 dump 脚本，实测自 air-quality-monitor/pcb-dump.json）：
+ *    { units:'mil', components:[{ref,layer,x,y,rot,footprint:{name},pads:[padId]}],
+ *      pads:{ padId:{id,net,layer,number,x,y,rot,pad:['RECT',w,h,ang],hole} } }
+ *    pads 是**以 ID 为键的对象**。
+ *
+ * ② native dump（`pcb-exec` 的 `exec/pcb-dump.json`，schema `pcb-exec/pcb-dump/1`）：
+ *    { schema, units:'mil', pcb:{uuid,name}, counts, pads:[{...}], components:[{...}], padGeometry }
+ *    pads 是**数组**，每个焊盘自带 `componentId`/`designator`/`mount`/`shapeWidth`…，
+ *    器件带 `ref`(=designator)/`rot`(=rotation)/`padIds`/`footprintName`。
+ *
+ * **两种格式都不许静默降级**：pads 是数组却认不出 schema、或 native 转换后
+ * `components` 非空而 `pads` 为 0，一律抛错。历史上正是"静默得到 comps>0、pads=0"
+ * 让 score 全 0 还显示通过 —— 那是最危险的假绿。
  */
 function loadModel(dumpFile) {
   const raw = readJson(dumpFile);
-  if (!raw || !Array.isArray(raw.components) || typeof raw.pads !== 'object') {
+  if (isNativeDump(raw)) return loadNativeModel(raw, dumpFile);
+  if (!raw || !Array.isArray(raw.components) || typeof raw.pads !== 'object' || raw.pads === null) {
     throw new Error(`dump 结构不对（缺 components/pads）：${dumpFile}`);
+  }
+  if (Array.isArray(raw.pads)) {
+    throw new Error(
+      `dump 的 pads 是数组，但 schema 未被识别（实际 ${JSON.stringify(raw && raw.schema)}）：${dumpFile}。`
+      + '数组形式的 pads 来自 pcb-exec 的 native 证据，必须带 schema "pcb-exec/pcb-dump/1"（或 pcb-exec/copper/1）；'
+      + '不得按 legacy 的 pads 对象表去查，否则会静默得到 0 个焊盘。',
+    );
   }
   const k = raw.units === 'mm' ? 1 : G.MM_PER_MIL;
 
@@ -212,5 +408,6 @@ function toDump(model) {
 }
 
 module.exports = {
-  TOP, BOTTOM, readJson, loadModel, loadPlace, padBox, compBox, applyDeltas, comparePads, toDump,
+  TOP, BOTTOM, NATIVE_SCHEMAS, GEOMETRY_ERROR_KEYS,
+  readJson, loadModel, loadNativeModel, isNativeDump, loadPlace, padBox, compBox, applyDeltas, comparePads, toDump,
 };

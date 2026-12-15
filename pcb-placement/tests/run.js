@@ -662,5 +662,277 @@ s.test('rules / explain 可用', () => {
   H.code(bad, 2, '未知 code 必须 exit 2');
 });
 
+// ---------------------------------------------------------------- native dump 适配（P3.8b）
+/**
+ * pcb-exec 的 native dump 样本 —— 逐字段抄自 2026-12-15 真机只读导出
+ * （lceda-pro 4.1.128.eafc08c8，临时合成工程 p38b-native-dump：
+ * R1 = 0603 SMD 两焊盘，J1 = 自定义两脚 through-hole，钻孔 ROUND 30mil）。
+ * 归属字段 `components[].padIds` 与 `pads[].componentId` 都来自客户端
+ * findPrimitives({types:['ComponentPad']})，是完整 20 位 ID。
+ */
+function nativeDump(over = {}) {
+  const base = {
+    schema: 'pcb-exec/pcb-dump/1',
+    units: 'mil',
+    pcb: { uuid: '5c69d7581b633d31', name: 'PCB1' },
+    counts: { lines: 0, arcs: 0, vias: 0, pads: 4, components: 2, pours: 0, poured: 0 },
+    lines: [], arcs: [], vias: [], pours: [], poured: [],
+    components: [
+      { id: 'c5d4b546d84ad7ae', designator: 'R1', layer: 1, x: 150, y: 175, rotation: 0, footprintName: 'R0603', footprintUuid: '6fc3a9e2015d7e9d', ref: 'R1', rot: 0, padIds: ['c5d4b546d84ad7aee7', 'c5d4b546d84ad7aee8'] },
+      { id: 'e035846db67c0959', designator: 'J1', layer: 1, x: 300, y: 175, rotation: 0, footprintName: 'TH2', footprintUuid: '729083bfff0d6a4c', ref: 'J1', rot: 0, padIds: ['e035846db67c0959e1', 'e035846db67c0959e2'] },
+    ],
+    pads: [
+      { id: 'c5d4b546d84ad7aee7', net: 'NET_B', layer: 1, number: '2', x: 179.7, y: 175, rotation: 0, padShape: ['RECT', 31.8, 34, 0], shapeKind: 'RECT', shapeWidth: 31.8, shapeHeight: 34, shapeRound: 0, shapeSupported: true, hole: null, mount: 'smd', holeType: null, holeDiameter: null, holeLength: null, holeCornerRadius: null, holeOffsetX: 0, holeOffsetY: 0, holeRotation: 0, metallization: true, padType: 0, specialPad: [], locked: false, bbox: { left: 163.7845, right: 195.5355, top: 192.008, bottom: 157.99200000000002, source: 'findPrimitives:ComponentPad' }, designator: 'R1', componentId: 'c5d4b546d84ad7ae', getError: null },
+      { id: 'c5d4b546d84ad7aee8', net: 'NET_A', layer: 1, number: '1', x: 120.3, y: 175, rotation: 0, padShape: ['RECT', 31.8, 34, 0], shapeKind: 'RECT', shapeWidth: 31.8, shapeHeight: 34, shapeRound: 0, shapeSupported: true, hole: null, mount: 'smd', holeType: null, holeDiameter: null, holeLength: null, holeCornerRadius: null, holeOffsetX: 0, holeOffsetY: 0, holeRotation: 0, metallization: true, padType: 0, specialPad: [], locked: false, bbox: { left: 104.46449999999999, right: 136.2155, top: 192.008, bottom: 157.99200000000002, source: 'findPrimitives:ComponentPad' }, designator: 'R1', componentId: 'c5d4b546d84ad7ae', getError: null },
+      { id: 'e035846db67c0959e1', net: 'NET_A', layer: 12, number: '1', x: 300, y: 175, rotation: 0, padShape: ['ELLIPSE', 60, 60], shapeKind: 'ELLIPSE', shapeWidth: 60, shapeHeight: 60, shapeRound: null, shapeSupported: true, hole: ['ROUND', 30], mount: 'through-hole', holeType: 'ROUND', holeDiameter: 30, holeLength: null, holeCornerRadius: null, holeOffsetX: 0, holeOffsetY: 0, holeRotation: 90, metallization: true, padType: 0, specialPad: [], locked: false, bbox: { left: 270, right: 330, top: 205, bottom: 145, source: 'findPrimitives:ComponentPad' }, designator: 'J1', componentId: 'e035846db67c0959', getError: null },
+      { id: 'e035846db67c0959e2', net: 'NET_B', layer: 12, number: '2', x: 400, y: 175, rotation: 0, padShape: ['ELLIPSE', 60, 60], shapeKind: 'ELLIPSE', shapeWidth: 60, shapeHeight: 60, shapeRound: null, shapeSupported: true, hole: ['ROUND', 30], mount: 'through-hole', holeType: 'ROUND', holeDiameter: 30, holeLength: null, holeCornerRadius: null, holeOffsetX: 0, holeOffsetY: 0, holeRotation: 90, metallization: true, padType: 0, specialPad: [], locked: false, bbox: { left: 370, right: 430, top: 205, bottom: 145, source: 'findPrimitives:ComponentPad' }, designator: 'J1', componentId: 'e035846db67c0959', getError: null },
+    ],
+    padGeometry: { normalized: true, padCount: 4, summaryCount: 4, summaryTruncated: false, summaryError: null, unmatchedSummaries: 0, padsMissingBBox: 0, padsThroughHole: 2, padsSmd: 2, padsMountUnknown: 0, padsWithGetError: 0, componentCount: 2, componentsWithoutPads: 0, padsWithoutComponent: 0 },
+  };
+  const merged = Object.assign(base, over);
+  const d = proj({ 'pcb-dump.json': merged });
+  return path.join(d, 'pcb-dump.json');
+}
+
+/** 断言 loadModel 抛错，并且错误信息里点名了原因。 */
+function throwsWith(file, re, msg) {
+  let err = null;
+  try { MD.loadModel(file); } catch (e) { err = e; }
+  H.ok(!!err, `${msg}：必须硬失败，不得静默返回 0 pads`);
+  if (err) H.ok(re.test(err.message), `${msg}：错误信息应点名原因，实际「${err.message}」`);
+}
+
+s.test('native dump：真实样本转换成功（comps/pads/refs/through-hole sides 全对）', () => {
+  const f = nativeDump();
+  const d = path.dirname(f);
+  try {
+    const m = MD.loadModel(f);
+    H.eq(m.native, true, '应标记为 native 模型');
+    H.eq(m.units, 'mm', '内部单位仍是 mm');
+    H.eq(m.unitsAssumed, false, '带了 units:mil 就不该标假定');
+    H.eq(m.comps.length, 2, '两个器件');
+    H.eq(m.pads.length, 4, '四个焊盘（绝不能是 0）');
+    const r1 = m.comps.find((c) => c.ref === 'R1');
+    const j1 = m.comps.find((c) => c.ref === 'J1');
+    H.ok(!!r1 && !!j1, 'designator→ref 映射必须生效');
+    H.eq(r1.footprint, 'R0603', 'footprintName→footprint');
+    H.eq(j1.footprint, 'TH2', 'footprintName→footprint');
+    H.eq(r1.rot, 0, 'rotation→rot');
+    H.ok(Math.abs(r1.x - 150 * 0.0254) < 1e-9, `x 应换算成 mm（150mil=3.81mm），实际 ${r1.x}`);
+    H.ok(Math.abs(r1.y - 175 * 0.0254) < 1e-9, `y 应换算成 mm（175mil=4.445mm），实际 ${r1.y}`);
+    H.eq(r1.pads.length, 2, 'R1 两个焊盘');
+    H.eq(j1.pads.length, 2, 'J1 两个焊盘');
+    const smd = r1.pads.find((p) => p.number === '1');
+    const th = j1.pads.find((p) => p.number === '1');
+    H.eq(smd.mount, 'smd', 'SMD 判定');
+    H.eq(smd.hole, null, 'SMD 无钻孔');
+    H.ok(smd.sides.length === 1 && smd.sides[0] === 'top', 'SMD 只算一面');
+    H.eq(th.mount, 'through-hole', 'through-hole 判定');
+    H.ok(th.sides.includes('top') && th.sides.includes('bottom'), '通孔焊盘必须按两面算');
+    H.ok(Math.abs(th.hole - 30 * 0.0254) < 1e-9, `孔径 30mil 应换算成 0.762mm，实际 ${th.hole}`);
+    H.ok(Math.abs(th.w - 60 * 0.0254) < 1e-9, 'shapeWidth 应换算成 mm');
+    H.eq(th.net, 'NET_A', '网络必须带过来');
+    H.ok(!!th.bbox, 'bbox 应保留');
+    // toDump 仍必须输出 legacy 格式（route.py / drc_full.py 依赖）
+    const back = MD.toDump(m);
+    H.eq(back.units, 'mil', 'toDump 单位仍是 mil');
+    H.ok(Array.isArray(back.components) && back.components.length === 2, 'toDump 器件数不变');
+    H.eq(Object.keys(back.pads).length, 4, 'toDump 焊盘表仍是 id→对象');
+    const backPad = back.pads[Object.keys(back.pads)[0]];
+    H.ok(Array.isArray(backPad.pad) && backPad.pad[0] === 'RECT', 'toDump 焊盘外形仍是 legacy 元组');
+    H.ok('hole' in backPad, 'toDump 必须保留 hole 字段');
+  } finally { H.rmrf(d); }
+});
+
+
+s.test('native dump：缺 padIds 时按 pads[].componentId 反查归属', () => {
+  const f = nativeDump({});
+  const d = path.dirname(f);
+  try {
+    const raw = JSON.parse(fs.readFileSync(f, 'utf8'));
+    for (const c of raw.components) delete c.padIds;
+    fs.writeFileSync(f, JSON.stringify(raw));
+    const m = MD.loadModel(f);
+    H.eq(m.comps.length, 2, '两个器件都要建出来');
+    H.eq(m.pads.length, 4, '靠 componentId 反查也要拿全 4 个焊盘');
+    const j1 = m.comps.find((c) => c.ref === 'J1');
+    H.eq(j1.pads.length, 2, 'J1 的两个通孔焊盘归属正确');
+    H.ok(j1.pads.every((p) => p.mount === 'through-hole'), 'J1 全是通孔');
+  } finally { H.rmrf(d); }
+});
+
+s.test('native dump：pads 是数组但 schema 不被识别 → 硬失败', () => {
+  const d = proj({ 'pcb-dump.json': { schema: 'some/other-schema', units: 'mil', components: [{ ref: 'R1', layer: 1, x: 0, y: 0, rot: 0, pads: [] }], pads: [{ id: 'p1' }] } });
+  try {
+    throwsWith(path.join(d, 'pcb-dump.json'), /schema 未被识别/, 'pads 数组 + 未知 schema');
+  } finally { H.rmrf(d); }
+});
+
+s.test('native dump：未知 pcb-exec schema → 硬失败', () => {
+  const d = proj({ 'pcb-dump.json': { schema: 'pcb-exec/whatever/9', units: 'mil', components: [], pads: [] } });
+  try {
+    throwsWith(path.join(d, 'pcb-dump.json'), /不认识的 pcb-exec schema/, '未知 schema');
+  } finally { H.rmrf(d); }
+});
+
+s.test('native dump：components 非空但转换后 pads=0 → 硬失败（不许假绿）', () => {
+  const d = proj({
+    'pcb-dump.json': {
+      schema: 'pcb-exec/pcb-dump/1', units: 'mil',
+      components: [{ id: 'c1', designator: 'R1', layer: 1, x: 0, y: 0, rotation: 0, ref: 'R1', rot: 0, padIds: [] }],
+      pads: [],
+    },
+  });
+  try {
+    throwsWith(path.join(d, 'pcb-dump.json'), /没有任何归属焊盘/, 'component 无焊盘');
+  } finally { H.rmrf(d); }
+});
+
+s.test('native dump：component 缺 designator/ref → 硬失败', () => {
+  const d = proj({
+    'pcb-dump.json': {
+      schema: 'pcb-exec/pcb-dump/1', units: 'mil',
+      components: [{ id: 'c1', layer: 1, x: 0, y: 0, rotation: 0, padIds: ['p1'] }],
+      pads: [{ id: 'p1', componentId: 'c1', number: '1', net: 'N', layer: 1, x: 0, y: 0, rotation: 0, padShape: ['RECT', 10, 10, 0], shapeKind: 'RECT', shapeWidth: 10, shapeHeight: 10, shapeSupported: true, mount: 'smd', hole: null, getError: null }],
+    },
+  });
+  try {
+    throwsWith(path.join(d, 'pcb-dump.json'), /缺 designator\/ref/, '缺位号');
+  } finally { H.rmrf(d); }
+});
+
+s.test('native dump：padIds 指向不存在的焊盘 → 硬失败（归属断链）', () => {
+  const f = nativeDump({});
+  const d = path.dirname(f);
+  try {
+    const raw = JSON.parse(fs.readFileSync(f, 'utf8'));
+    raw.components[0].padIds = ['deadbeefdeadbeef', raw.components[0].padIds[1]];
+    fs.writeFileSync(f, JSON.stringify(raw));
+    throwsWith(f, /在 pads 数组里找不到/, 'padIds 断链');
+  } finally { H.rmrf(d); }
+});
+
+s.test('native dump：pad 缺 componentId 或指向不存在的器件 → 硬失败', () => {
+  const f = nativeDump({});
+  const d = path.dirname(f);
+  try {
+    const raw = JSON.parse(fs.readFileSync(f, 'utf8'));
+    delete raw.pads[0].componentId;
+    fs.writeFileSync(f, JSON.stringify(raw));
+    throwsWith(f, /缺 componentId/, 'pad 缺 componentId');
+
+    const raw2 = JSON.parse(fs.readFileSync(f, 'utf8'));
+    raw2.pads[0].componentId = 'ffffffffffffffff';
+    fs.writeFileSync(f, JSON.stringify(raw2));
+    throwsWith(f, /不在 components 列表里/, 'componentId 对不上');
+  } finally { H.rmrf(d); }
+});
+
+s.test('native dump：mount=unknown → 硬失败，不得默认当 SMD', () => {
+  const f = nativeDump({});
+  const d = path.dirname(f);
+  try {
+    const raw = JSON.parse(fs.readFileSync(f, 'utf8'));
+    raw.pads[0].mount = 'unknown';
+    raw.pads[0].hole = null;
+    fs.writeFileSync(f, JSON.stringify(raw));
+    throwsWith(f, /mount=.*无法区分 SMD 与 through-hole/, 'mount unknown');
+  } finally { H.rmrf(d); }
+});
+
+s.test('native dump：shapeSupported=false → 硬失败', () => {
+  const f = nativeDump({});
+  const d = path.dirname(f);
+  try {
+    const raw = JSON.parse(fs.readFileSync(f, 'utf8'));
+    raw.pads[0].shapeSupported = false;
+    raw.pads[0].shapeKind = 'POLYGON';
+    fs.writeFileSync(f, JSON.stringify(raw));
+    throwsWith(f, /外形不受支持/, 'POLYGON 外形');
+  } finally { H.rmrf(d); }
+});
+
+s.test('native dump：影响几何的 getError → 硬失败；非几何 getError 不阻断', () => {
+  const f = nativeDump({});
+  const d = path.dirname(f);
+  try {
+    const raw = JSON.parse(fs.readFileSync(f, 'utf8'));
+    raw.pads[0].getError = { getState_Pad: 'boom' };
+    fs.writeFileSync(f, JSON.stringify(raw));
+    throwsWith(f, /几何 getter 读取失败/, 'getState_Pad 报错');
+
+    const raw2 = JSON.parse(fs.readFileSync(f, 'utf8'));
+    raw2.pads[0].getError = { getState_Metallization: 'boom' };
+    fs.writeFileSync(f, JSON.stringify(raw2));
+    const m = MD.loadModel(f);
+    H.eq(m.pads.length, 4, '非几何 getter 报错不该阻断布局建模');
+  } finally { H.rmrf(d); }
+});
+
+s.test('native dump：缺 x/y/rotation/shapeWidth/holeDiameter → 逐项硬失败', () => {
+  const cases = [
+    ['x', /缺 x\/y/, (p) => { delete p.x; }],
+    ['y', /缺 x\/y/, (p) => { delete p.y; }],
+    ['rotation', /缺 rotation/, (p) => { delete p.rotation; }],
+    ['shapeWidth', /shapeWidth\/shapeHeight 缺失或非正数/, (p) => { p.shapeWidth = null; }],
+    ['shapeHeight=0', /shapeWidth\/shapeHeight 缺失或非正数/, (p) => { p.shapeHeight = 0; }],
+    ['number', /缺 number/, (p) => { delete p.number; }],
+    ['通孔 holeDiameter=null', /缺有效 holeDiameter/, (p) => { p.mount = 'through-hole'; p.hole = ['ROUND', 30]; p.holeDiameter = null; }],
+    ['通孔 holeDiameter=0', /缺有效 holeDiameter/, (p) => { p.mount = 'through-hole'; p.hole = ['ROUND', 0]; p.holeDiameter = 0; }],
+  ];
+  for (const [name, re, mutate] of cases) {
+    const f = nativeDump({});
+    const d = path.dirname(f);
+    try {
+      const raw = JSON.parse(fs.readFileSync(f, 'utf8'));
+      mutate(raw.pads[0]);
+      fs.writeFileSync(f, JSON.stringify(raw));
+      throwsWith(f, re, `缺 ${name}`);
+    } finally { H.rmrf(d); }
+  }
+});
+
+s.test('native dump：units 缺失时按 mil 处理并标 unitsAssumed', () => {
+  const f = nativeDump({});
+  const d = path.dirname(f);
+  try {
+    const raw = JSON.parse(fs.readFileSync(f, 'utf8'));
+    delete raw.units;
+    fs.writeFileSync(f, JSON.stringify(raw));
+    const m = MD.loadModel(f);
+    H.eq(m.unitsAssumed, true, '应标记单位是假定的');
+    H.eq(m.pads.length, 4, '仍应正常转换');
+  } finally { H.rmrf(d); }
+});
+
+s.test('native dump：copper/1 也可作为 dump 输入（字段布局一致）', () => {
+  const f = nativeDump({});
+  const d = path.dirname(f);
+  try {
+    const raw = JSON.parse(fs.readFileSync(f, 'utf8'));
+    raw.schema = 'pcb-exec/copper/1';
+    delete raw.pcb;
+    fs.writeFileSync(f, JSON.stringify(raw));
+    const m = MD.loadModel(f);
+    H.eq(m.pads.length, 4, 'copper/1 也应能建模');
+  } finally { H.rmrf(d); }
+});
+
+s.test('legacy dump：结构不变、行为不变（pads 是 id→对象表）', () => {
+  const d = proj({ 'pcb-dump.json': F.scene() });
+  try {
+    const m = MD.loadModel(path.join(d, 'pcb-dump.json'));
+    H.eq(m.native, undefined, 'legacy 模型不该带 native 标记');
+    H.ok(m.comps.length > 0 && m.pads.length > 0, 'legacy 仍应正常建模');
+  } finally { H.rmrf(d); }
+});
+
+s.test('legacy dump：缺 components/pads 仍按原样报错', () => {
+  const d = proj({ 'pcb-dump.json': { units: 'mil' } });
+  try {
+    throwsWith(path.join(d, 'pcb-dump.json'), /dump 结构不对/, 'legacy 缺字段');
+  } finally { H.rmrf(d); }
+});
+
 module.exports = s;
 if (require.main === module) process.exit(s.runAll() ? 1 : 0);

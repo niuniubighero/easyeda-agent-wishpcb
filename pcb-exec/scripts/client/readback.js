@@ -130,10 +130,18 @@ try {
         padType: st(o, 'getState_PadType'), specialPad: st(o, 'getState_SpecialPad'),
         locked: st(o, 'getState_PrimitiveLock'),
       })),
-      components: components.map((o) => ({
-        id: st(o, 'getState_PrimitiveId'), designator: st(o, 'getState_Designator'), layer: st(o, 'getState_Layer'),
-        x: st(o, 'getState_X'), y: st(o, 'getState_Y'), rotation: st(o, 'getState_Rotation'),
-      })),
+      components: components.map((o) => {
+        const fp = st(o, 'getState_Footprint');
+        return {
+          id: st(o, 'getState_PrimitiveId'), designator: st(o, 'getState_Designator'), layer: st(o, 'getState_Layer'),
+          x: st(o, 'getState_X'), y: st(o, 'getState_Y'), rotation: st(o, 'getState_Rotation'),
+          // P3.8b：封装名来自 getState_Footprint().name（真实采样 R1→"R0603"、J1→"TH2"）。
+          // 不用 getState_Pads() 建归属：实测它返回**截断短 ID**（"e7"/"e8"），
+          // 权威归属走 findPrimitives({types:['ComponentPad']}) 的 componentId（完整 ID）。
+          footprintName: fp && typeof fp === 'object' && typeof fp.name === 'string' ? fp.name : null,
+          footprintUuid: fp && typeof fp === 'object' && typeof fp.uuid === 'string' ? fp.uuid : null,
+        };
+      }),
       pours: pours.map((o) => ({
         id: st(o, 'getState_PrimitiveId'), net: st(o, 'getState_Net'), layer: st(o, 'getState_Layer'),
         name: st(o, 'getState_PourName'), fillMethod: st(o, 'getState_PourFillMethod'), preserveSilos: st(o, 'getState_PreserveSilos'),

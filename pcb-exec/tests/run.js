@@ -1220,6 +1220,75 @@ s.test('readback 源码：copper 分组真的取到焊盘几何 getter（客户�
   H.eq(out.copper.padSummaryTruncated, false, '一页读完不该标截断');
 });
 
+// ---- P3.8b：器件↔焊盘归属字段（真实采样：getState_Pads 返回截断短 ID，归属只能靠 ComponentPad 摘要）
+s.test('pad 几何：normalizeCopper 给器件补 ref/rot/padIds（完整 ID，不用 getState_Pads 的短 ID）', () => {
+  const copper = PAD_GEOM.normalizeCopper(JSON.parse(JSON.stringify(FAKE_COPPER)));
+  H.eq(copper.components.length, 2, '器件数不变');
+  const r1 = copper.components.find((c) => c.designator === 'R1');
+  const j1 = copper.components.find((c) => c.designator === 'J1');
+  H.ok(!!r1 && !!j1, '真实样本里应有 R1（SMD）与 J1（through-hole）');
+  H.eq(r1.ref, 'R1', 'ref 必须是 designator 的别名');
+  H.eq(r1.rot, 0, 'rot 必须是 rotation 的别名');
+  H.eq(r1.id, '7d9b2f925fd4b0d4', '原有 id 字段不得改');
+  H.eq(r1.designator, 'R1', '原有 designator 字段不得改');
+  H.ok(JSON.stringify(r1.padIds) === JSON.stringify(['7d9b2f925fd4b0d4e7', '7d9b2f925fd4b0d4e8']),
+    `padIds 必须是完整 20 位 ID，实际 ${JSON.stringify(r1.padIds)}`);
+  H.ok(JSON.stringify(j1.padIds) === JSON.stringify(['395b1cdf6640e99be1', '395b1cdf6640e99be2']), 'J1 的 padIds 同样完整');
+  H.ok(r1.padIds.every((id) => copper.pads.some((p) => p.id === id)), 'padIds 必须都能在 pads 里找到');
+  H.eq(copper.padGeometry.componentCount, 2, '应统计器件数');
+  H.eq(copper.padGeometry.componentsWithoutPads, 0, '真实样本不该有无焊盘器件');
+  H.eq(copper.padGeometry.padsWithoutComponent, 0, '真实样本不该有孤儿焊盘');
+});
+
+s.test('pad 几何：摘要缺失时 padIds 为空且如实统计，不猜归属', () => {
+  const copper = JSON.parse(JSON.stringify(FAKE_COPPER));
+  copper.padSummaries = [];
+  copper.padSummaryError = { code: 'UNSUPPORTED', message: '当前安装版没有 PCB_Primitive.findPrimitives' };
+  const out = PAD_GEOM.normalizeCopper(copper);
+  H.ok(out.components.every((c) => Array.isArray(c.padIds) && c.padIds.length === 0), '没有摘要就没有归属，必须给空数组');
+  H.eq(out.padGeometry.componentsWithoutPads, 2, '应如实统计无归属器件数');
+  H.eq(out.padGeometry.padsWithoutComponent, 4, '应如实统计孤儿焊盘数');
+  H.eq(out.pads[0].componentId, null, '不得凭坐标或位号猜归属');
+});
+
+s.test('pad 几何：已有 ref/rot/padIds 时不被覆盖（幂等）', () => {
+  const copper = JSON.parse(JSON.stringify(FAKE_COPPER));
+  copper.components = [{ id: 'c1', designator: 'R9', layer: 1, x: 0, y: 0, rotation: 90, ref: 'R9-ALT', rot: 180, padIds: ['explicit'] }];
+  const out = PAD_GEOM.normalizeCopper(copper);
+  H.eq(out.components[0].ref, 'R9-ALT', '已存在的 ref 不得被覆盖');
+  H.eq(out.components[0].rot, 180, '已存在的 rot 不得被覆盖');
+  H.ok(JSON.stringify(out.components[0].padIds) === JSON.stringify(['explicit']), '已存在的 padIds 不得被覆盖');
+});
+
+s.test('pcb.dump：证据里 units=mil，器件带 ref/rot/padIds/footprintName', () => {
+  const p = makeProject('dump-native-fields');
+  try {
+    const plan = writePlan(p, { operations: [{ opId: 'dump', op: 'pcb.dump' }] });
+    const env = baseEnv(p, {
+      FAKE_CLI_VALUES: JSON.stringify({
+        readback: Object.assign({}, JSON.parse(JSON.stringify({ groups: ['copper'] })), {
+          copper: Object.assign(JSON.parse(JSON.stringify(FAKE_COPPER)), {
+            components: FAKE_COPPER.components,
+          }),
+        }),
+      }),
+    });
+    const r = runExec(['run', '--plan', plan, '--project', p, '--session', 'cli-1', ...fakeArgs()], env);
+    H.code(r, 0, `只读 dump 应通过：${JSON.stringify(r.json.findings)}`);
+    const dump = readJson(path.join(r.json.runDir, 'exec', 'pcb-dump.json'));
+    H.eq(dump.schema, 'pcb-exec/pcb-dump/1', 'schema 保持 /1（只追加可选字段）');
+    H.eq(dump.units, 'mil', 'dump 必须显式声明单位');
+    const r1 = dump.components.find((c) => c.designator === 'R1');
+    H.eq(r1.ref, 'R1', '应带 ref');
+    H.eq(r1.rot, 0, '应带 rot');
+    H.eq(r1.footprintName, 'R0603', '应带真实封装名');
+    H.ok(r1.padIds.length === 2, '应带完整 padIds');
+    const copper = readJson(path.join(r.json.runDir, 'exec', 'copper.json'));
+    H.eq(copper.schema, 'pcb-exec/copper/1', 'copper schema 保持 /1');
+    H.eq(copper.units, undefined, 'copper.json 不需要 units（只有 dump 需要）');
+  } finally { H.rmrf(p); }
+});
+
 s.test('planner：非法 readback group → X009', () => {
   const p = makeProject('bad-group');
   try {

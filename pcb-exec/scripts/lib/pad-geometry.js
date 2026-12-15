@@ -283,6 +283,32 @@ function normalizeCopper(copper) {
   // 原始摘要数组不进证据文件（信息已落到每个 pad 的 bbox/designator/componentId）
   delete out.padSummaries;
   delete out.padBBoxes;
+
+  // P3.8b：器件侧追加**可选**字段，给 pcb-placement 的 native dump 适配用。
+  // ref/rot 是 designator/rotation 的别名（placement 的历史字段名），padIds 由
+  // findPrimitives({types:['ComponentPad']}) 的 componentId 反查得到 —— 完整 20 位 ID。
+  // 不用 getState_Pads()：实测它返回截断短 ID（"e7"/"e8"），对不回焊盘图元。
+  const padsByComponent = new Map();
+  for (const s of summaries) {
+    if (!s || typeof s !== 'object' || typeof s.primitiveId !== 'string') continue;
+    const cid = typeof s.componentId === 'string' ? s.componentId : null;
+    if (!cid) continue;
+    if (!padsByComponent.has(cid)) padsByComponent.set(cid, []);
+    padsByComponent.get(cid).push(s.primitiveId);
+  }
+  if (Array.isArray(copper.components)) {
+    out.components = copper.components.map((c) => {
+      if (!c || typeof c !== 'object') return c;
+      const cid = typeof c.id === 'string' ? c.id : null;
+      const designator = typeof c.designator === 'string' ? c.designator : null;
+      return Object.assign({}, c, {
+        ref: c.ref === undefined ? designator : c.ref,
+        rot: c.rot === undefined ? (c.rotation === undefined ? null : c.rotation) : c.rot,
+        padIds: Array.isArray(c.padIds) ? c.padIds : (cid && padsByComponent.has(cid) ? padsByComponent.get(cid) : []),
+      });
+    });
+  }
+
   out.padGeometry = {
     normalized: true,
     padCount: pads.length,
@@ -295,6 +321,12 @@ function normalizeCopper(copper) {
     padsSmd: pads.filter((p) => p.mount === 'smd').length,
     padsMountUnknown: pads.filter((p) => p.mount === 'unknown').length,
     padsWithGetError: pads.filter((p) => p.getError).length,
+    // 器件↔焊盘归属统计（P3.8b）：placement 的 native dump 适配会据此硬失败
+    componentCount: Array.isArray(out.components) ? out.components.length : 0,
+    componentsWithoutPads: Array.isArray(out.components)
+      ? out.components.filter((c) => c && typeof c === 'object' && (!Array.isArray(c.padIds) || !c.padIds.length)).length
+      : 0,
+    padsWithoutComponent: pads.filter((p) => typeof p.componentId !== 'string' || !p.componentId).length,
   };
   delete out.padSummaryTruncated;
   delete out.padSummaryError;

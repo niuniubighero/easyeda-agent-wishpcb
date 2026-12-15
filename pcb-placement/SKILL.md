@@ -56,6 +56,42 @@ metadata:
 消费方是 `pcb-layout-rules` 的 `electrical.js`（E006 过孔环距）。字段含义见
 `references/constraints-schema.md`。
 
+## dump 输入格式（legacy 与 native）
+
+`--dump` 接受两种结构，`loadModel` 自动识别：
+
+| | legacy dump | native dump（`pcb-exec`） |
+|---|---|---|
+| 识别方式 | 无 `schema`，`pads` 是 **id→对象** 的表 | `schema` 为 `pcb-exec/pcb-dump/1` 或 `pcb-exec/copper/1`，`pads` 是**数组** |
+| 器件 | `components[].ref` / `rot` / `footprint.name` / `pads:[padId]` | `components[].ref`(=`designator`) / `rot`(=`rotation`) / `footprintName` / `padIds` |
+| 焊盘 | `pads[id].pad=['RECT',w,h,ang]`、`hole` 是数值 | `pads[].padShape` / `shapeWidth` / `shapeHeight` / `hole`（元组）/ `holeDiameter` / `mount` / `bbox` / `componentId` |
+| 通孔判定 | `hole` 非空 → 两面 | **只认 `mount`**（`through-hole` → 两面）；`mount` 由客户端 `getState_Hole()` 是否为 null 决定，不看 layer |
+| 单位 | `units`（缺省按 mil） | `units:'mil'`（缺省也按 mil，并在模型上标 `unitsAssumed`） |
+
+归属只认客户端给的权威字段：`components[].padIds` 优先，其次按 `pads[].componentId` 反查，
+两者都用 **Map 做 O(1)/O(n)** 查表。**不用坐标邻近、不用 designator 猜、不用 `getState_Pads()`** ——
+后者实测返回截断短 ID（`"e7"`/`"e8"`），对不回 20 位焊盘图元 ID。
+
+以下情况 `loadModel` **硬失败**（抛错 → 调用方非零退出 → `pcb-flow` 报 F018），绝不静默返回 0 个焊盘：
+
+- `pads` 是数组但 `schema` 不被识别，或 `schema` 是未知的 `pcb-exec/*`
+- `components` 非空但转换后 `pads` 为 0（归属映射失效）
+- 器件缺 `designator`/`ref`、缺 `x`/`y`、缺 `rotation`/`rot`
+- 器件没有任何归属焊盘（`padIds` 空且没有 pad 的 `componentId` 指向它）
+- `padIds` 指向的焊盘在 `pads` 里找不到；焊盘缺 `componentId` 或指向不存在的器件
+- 焊盘 `mount='unknown'`（**不得默认当 SMD**）
+- `shapeSupported=false`（如 POLYGON 外形），或存在影响几何的 `getError`
+  （`getState_Pad` / `getState_Hole` / `getState_X` / `getState_Y` / `getState_Rotation` /
+  `getState_Layer` / `getState_PadNumber` / `getState_PrimitiveId`）
+- 缺 `shapeWidth` / `shapeHeight`（或非正数）、缺 `x`/`y`/`rotation`/`number`；
+  通孔焊盘缺有效 `holeDiameter`（`null`/`0`/负数都不行）
+
+非几何类 `getError`（如 `getState_Metallization`）不阻断建模。legacy dump 的行为一字未改；
+`toDump` 仍输出 legacy 格式（`units:'mil'`、`pads` 为 id→对象表、`pad:['RECT',w,h,0]`、`hole` 为数值），
+`route.py` / `drc_full.py` 的真布线验证不受影响。
+
+字段契约与真机采样见 `references/dump-formats.md`。
+
 ## 用法
 
 ```bash
@@ -214,6 +250,9 @@ J2/U1 正是这种情况，7 轮重布死磕布线器参数，系统从没提出
 ## 参考文档
 
 - `references/constraints-schema.md` — 四级约束的字段、kind 允许表、裁决规则
+- `references/dump-formats.md` — `--dump` 的两种输入格式（legacy 与 `pcb-exec` native）、
+  字段映射表、器件↔焊盘归属的权威来源（为什么不能用 `getState_Pads()`）、
+  硬失败清单，以及 `toDump` 仍输出 legacy 格式的原因
 
 ## 回归测试
 
@@ -221,5 +260,5 @@ J2/U1 正是这种情况，7 轮重布死磕布线器参数，系统从没提出
 node $SKILLS/pcb-placement/tests/run.js
 ```
 
-28 个用例，全部用合成 fixture（`tests/lib/fixtures.js`）写在系统临时目录，跑完清理，
+55 个用例，全部用合成 fixture（`tests/lib/fixtures.js`）写在系统临时目录，跑完清理，
 **绝不读写真实工程**。每个用例断言具体 code 或 exit code；断言"没有报错"等于没测。

@@ -29,7 +29,7 @@ module.exports = {
         // 焊盘几何规范化：SMD/through-hole 只按 getState_Hole 判定，绝不按 layer 猜
         const copper = padGeometry.normalizeCopper(v.copper);
         h.writeEvidence('exec/copper.json', { schema: 'pcb-exec/copper/1', ...copper });
-        const dump = { schema: 'pcb-exec/pcb-dump/1', pcb: act.doc, ...copper };
+        const dump = { schema: 'pcb-exec/pcb-dump/1', units: 'mil', pcb: act.doc, ...copper };
         // 板框可用时一并写进 dump，供 A005 的第二优先级读取
         if (bo && bo.available && bo.outline) dump.outline = bo.outline;
         h.writeEvidence('exec/pcb-dump.json', dump);
