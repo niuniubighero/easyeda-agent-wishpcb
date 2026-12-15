@@ -540,6 +540,58 @@ s.test('route manual-assisted：飞线读取超时 → unknown，不自动重放
   } finally { H.rmrf(p); }
 });
 
+s.test('manifest：plan.operations 记录 planner 判定的 effect（manual-assisted route.apply = read）', () => {
+  const p = makeProject('manifest-effect-manual');
+  try {
+    const plan = routePlan(p);
+    const env = baseEnv(p, { FAKE_CLI_VALUES: JSON.stringify(manualEnv(RATLINES_ROUTED)) });
+    const r = runExec(['run', '--plan', plan, '--project', p, '--session', 'cli-1', '--allow-write', ...fakeArgs()], env);
+    H.code(r, 0, `只读飞线导出应通过：${JSON.stringify(r.json.findings)}`);
+    const manifest = readJson(path.join(r.json.runDir, 'manifest.json'));
+    H.eq(manifest.strategy, 'manual-assisted', 'manifest 必须保留 strategy');
+    H.eq(manifest.plan.operations.length, 1, '应记录一个操作');
+    H.eq(manifest.plan.operations[0].op, 'route.apply', '应记录操作名');
+    H.eq(manifest.plan.operations[0].effect, 'read', 'manual-assisted 的 route.apply 必须是 read');
+    H.ok(!fs.existsSync(path.join(r.json.runDir, 'exec', 'backup.json')), '只读 run 不该产生备份');
+  } finally { H.rmrf(p); }
+});
+
+s.test('manifest：auto 策略下 route.apply 的 effect = write', () => {
+  const p = makeProject('manifest-effect-auto');
+  try {
+    const plan = routePlan(p, { strategy: 'auto', operations: [{ opId: 'route', op: 'route.apply', args: { pollIntervalMs: 1, timeoutMs: 100 } }] });
+    const env = baseEnv(p, {
+      FAKE_CLI_EFFECTS: JSON.stringify({ 'route.start': { file: 'pcb/board.epcb2', content: 'ROUTED\n' } }),
+      FAKE_CLI_VALUES: JSON.stringify(manualEnv(RATLINES_ROUTED)),
+    });
+    const r = runExec(['run', '--plan', plan, '--project', p, '--session', 'cli-1', '--allow-write', ...fakeArgs()], env);
+    H.code(r, 0, `自动布线应通过：${JSON.stringify(r.json.findings)}`);
+    const manifest = readJson(path.join(r.json.runDir, 'manifest.json'));
+    H.eq(manifest.strategy, 'auto', 'manifest 必须记录 auto 策略');
+    H.eq(manifest.plan.operations[0].effect, 'write', 'auto 的 route.apply 必须是 write');
+    H.ok(fs.existsSync(path.join(r.json.runDir, 'exec', 'backup.json')), '写操作必须有备份证据');
+  } finally { H.rmrf(p); }
+});
+
+s.test('manifest：layout.apply / pcb.dump 的 effect 分别为 write / read', () => {
+  const p = makeProject('manifest-effect-mixed');
+  try {
+    const plan = writePlan(p, {
+      operations: [
+        { opId: 'dump', op: 'pcb.dump' },
+        { opId: 'layout', op: 'layout.apply', args: { file: 'layout.json' }, dependsOn: ['dump'] },
+      ],
+    });
+    const env = baseEnv(p, { FAKE_CLI_EFFECTS: JSON.stringify({ 'layout.apply': { file: 'pcb/board.epcb2', content: 'APPLIED\n' } }) });
+    const r = runExec(['run', '--plan', plan, '--project', p, '--session', 'cli-1', '--allow-write', ...fakeArgs()], env);
+    H.code(r, 0, `混合计划应通过：${JSON.stringify(r.json.findings)}`);
+    const manifest = readJson(path.join(r.json.runDir, 'manifest.json'));
+    const byId = Object.fromEntries(manifest.plan.operations.map((o) => [o.opId, o.effect]));
+    H.eq(byId.dump, 'read', 'pcb.dump 必须是 read');
+    H.eq(byId.layout, 'write', 'layout.apply 必须是 write');
+  } finally { H.rmrf(p); }
+});
+
 // ---------------------------------------------------------------- failure paths
 s.test('pcb.exportEvidence：只读导出真实设计规则结构，且不推算环距', () => {
   const p = makeProject('design-rules');

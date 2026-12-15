@@ -116,6 +116,10 @@ function appendOperation(runDir, record) {
 
 function finalizeManifest(ctx) {
   const { runDir, runId, projectRoot, profile, strategy, status, startedAt, plan, installation, session, identity, capabilities, findings } = ctx;
+  // 延迟 require：planner 依赖本模块的 sha256，顶层互相 require 会形成加载期循环。
+  // effect 一律由 planner.effectOf 给出（route.apply 的 read/write 取决于 strategy），
+  // 下游 pcb-flow 直接读这个字段，不许再按操作名猜第二套判定。
+  const planner = require('./planner');
   const evidence = hashTree(runDir, {
     skip: null,
     include: (rel) => rel !== 'manifest.json' && rel !== 'manifest.sha256',
@@ -140,7 +144,11 @@ function finalizeManifest(ctx) {
     session: session || null,
     identity: identity || null,
     capabilities: capabilities ? { ok: capabilities.ok, missing: capabilities.missing, optionalMissing: capabilities.optionalMissing } : null,
-    plan: plan ? { path: plan.path, sha256: plan.sha256, operations: (plan.data.operations || []).map((o) => ({ opId: o.opId, op: o.op })) } : null,
+    plan: plan ? {
+      path: plan.path,
+      sha256: plan.sha256,
+      operations: (plan.data.operations || []).map((o) => ({ opId: o.opId, op: o.op, effect: planner.effectOf(plan.data, o) })),
+    } : null,
     evidence,
     findings: findings || [],
   };

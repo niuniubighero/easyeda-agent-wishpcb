@@ -437,7 +437,22 @@ function status(opts) {
   const placementOk = !placementOn || (constraintsOk && scoreOk);
 
   // ---- native-v2 证据有效性（F021–F023）
-  const WRITE_OPS = new Set(['pcb.importChanges', 'layout.apply', 'route.apply', 'pcb.rebuildPour']);
+  // 写操作判定**以 manifest.plan.operations[].effect 为准** —— 那个字段由 pcb-exec 的
+  // planner.effectOf 写入，route.apply 的 effect 取决于策略：auto=write，manual-assisted=read。
+  // 旧 manifest 没有 effect 字段时才按 manifest.strategy 回退。
+  // 绝不因为操作名叫 route.apply 就把它当写操作：默认 manual-assisted 的只读飞线导出
+  // 本来就没有备份，误判会让 native.valid=false，把整条真实布线链堵死（2026-12-15 真机实测）。
+  const ALWAYS_WRITE_OPS = new Set(['pcb.importChanges', 'layout.apply', 'pcb.rebuildPour']);
+  const ALWAYS_READ_OPS = new Set(['sch.exportEvidence', 'pcb.dump', 'pcb.exportEvidence', 'project.export']);
+  const opIsWrite = (op, strategy) => {
+    if (!op || typeof op !== 'object') return false;
+    if (op.effect === 'write') return true;
+    if (op.effect === 'read') return false;
+    if (op.op === 'route.apply') return strategy !== 'manual-assisted'; // auto=write；策略缺失/未知时保守按 write
+    if (ALWAYS_WRITE_OPS.has(op.op)) return true;
+    if (ALWAYS_READ_OPS.has(op.op)) return false;
+    return true; // 未知操作名按写处理：宁可多要一份备份，也不放宽
+  };
   let nativeValid = false;
   let schOk = !native;
   let routeOk = !native;
@@ -464,9 +479,10 @@ function status(opts) {
       const backupObj = fs.existsSync(backupFile) ? (() => { try { return readJson(backupFile); } catch (e) { return null; } })() : null;
       if (!session || !session.sessionId || !session.identity || !session.identity.projectUuid) add('F023', 'exec/session.json 缺失或身份不完整', { fix: '重新运行 pcb-exec，确保 session/工程/文档 UUID 均落盘' });
       const ops = (nativeInfo.manifest.plan && nativeInfo.manifest.plan.operations) || [];
-      const hadWrite = ops.some((o) => WRITE_OPS.has(o.op));
+      const manifestStrategy = nativeInfo.manifest.strategy || null;
+      const hadWrite = ops.some((o) => opIsWrite(o, manifestStrategy));
       if (hadWrite && (!backupObj || !backupObj.sourceSha256 || backupObj.sourceSha256 !== backupObj.backupSha256)) {
-        add('F023', '写操作缺少可验证备份', { fix: '重新运行 pcb-exec；备份哈希不一致时不得继续' });
+        add('F023', '写操作缺少可验证备份', { fix: '重新运行 pcb-exec；备份哈希不一致时不得继续', writeOps: ops.filter((o) => opIsWrite(o, manifestStrategy)).map((o) => o.opId || o.op) });
       }
       nativeValid = !findings.some((f) => ['F021', 'F022', 'F023', 'F029'].includes(f.code));
       if (nativeValid && runDir) {
@@ -825,13 +841,13 @@ function commandsForFinding(code, st) {
     F021: [`${exec} run --plan operation-plan.json --project ${root} --allow-write`],
     F022: [`${exec} run --plan operation-plan.json --project ${root} --allow-write`],
     F023: [`${exec} run --plan operation-plan.json --project ${root} --allow-write`],
-    F024: [`${exec} run --plan operation-plan.json --project ${root} --allow-write  # sch.exportEvidence`, `${electrical} check --project ${root} --stage S3 --json`],
-    F025: [`${exec} run --plan operation-plan.json --project ${root} --allow-write  # pcb.exportEvidence`, `${electrical} check --project ${root} --json`],
+    F024: [`${exec} run --plan operation-plan.json --project ${root}  # sch.exportEvidence（只读，不需要 --allow-write）`, `${electrical} check --project ${root} --stage S3 --json`],
+    F025: [`${exec} run --plan operation-plan.json --project ${root}  # pcb.exportEvidence（只读，不需要 --allow-write）`, `${electrical} check --project ${root} --json`],
     F026: [`${aesthetics} check --project ${root} --design ${A.design || 'design.json'} --constraints ${A.constraints || 'constraints.json'} --json`],
     F027: [`${reviewState} verify --project ${root} --stage S5 --json`, '由 fresh reviewer 重新产出 verdict/ledger'],
     F028: [`${docsSync} verify --project ${root}${st.deliver ? ` --deliver ${st.deliver}` : ''} --json`],
-    F029: [`${exec} run --plan operation-plan.json --project ${root} --allow-write  # route.apply`, `${placement} propose --dump ${A.dump || 'pcb-dump.json'} --constraints ${A.constraints || 'constraints.json'} --fails <fails.txt> --out proposals.json`],
-    F030: [`${exec} run --plan operation-plan.json --project ${root} --allow-write  # project.export`, `${reviewState} verify --project ${root} --stage S5 --json`],
+    F029: [`${exec} run --plan operation-plan.json --project ${root}  # route.apply（manual-assisted 只读；strategy=auto 才需要 --allow-write）`, `${placement} propose --dump ${A.dump || 'pcb-dump.json'} --constraints ${A.constraints || 'constraints.json'} --fails <fails.txt> --out proposals.json`],
+    F030: [`${exec} run --plan operation-plan.json --project ${root} # project.export（只读，不需要 --allow-write）`, `${reviewState} verify --project ${root} --stage S5 --json`],
   };
   return map[code] || [];
 }
@@ -893,7 +909,7 @@ function stageNextCommands(st, S, A, rel) {
       ];
     case 'S4.5':
       return [
-        `node ${S.exec || 'exec.js'} run --plan operation-plan.json --project ${st.root} --allow-write  # route.apply / pcb.rebuildPour / pcb.exportEvidence`,
+        `node ${S.exec || 'exec.js'} run --plan operation-plan.json --project ${st.root}  # route.apply（manual-assisted 只读飞线导出）/ pcb.exportEvidence；auto 布线或 pcb.rebuildPour 才加 --allow-write`,
         `node ${S.electrical || 'electrical.js'} check --project ${st.root} --json`,
         `node ${S.aesthetics || 'aesthetics.js'} check --project ${st.root} --design ${rel(A.design)} --constraints ${rel(A.constraints)} --json`,
         `默认 manual-assisted；自动布线要显式：node ${S.exec || 'exec.js'} run --plan <plan> --project ${st.root} --allow-write  # strategy=auto`,

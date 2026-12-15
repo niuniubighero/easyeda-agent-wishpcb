@@ -111,6 +111,8 @@ L0 违反就是候选作废；确实要改产品定义（板框上限/限高/回
 
 legacy 模式没有 S4.5 原生证据，不得把 S4 通过伪装成电气/美观通过。默认布线策略是 `manual-assisted`；`auto` 必须显式指定，且自动布线的终态、失败网络和日志都要落盘。
 
+`route.apply` 的 effect 由策略决定：`manual-assisted` 是**只读飞线证据导出**（没有 `exec/backup.json` 是正常的，F023 不得因此阻断）；`auto` 是**写操作**，必须有备份、保存、读回与磁盘哈希证据。判定权威是 `manifest.plan.operations[].effect`（由 `planner.effectOf` 写入），flow 不按操作名再猜一套。
+
 ## S5 交付评审
 
 | 项 | 内容 |

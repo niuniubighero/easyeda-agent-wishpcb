@@ -50,6 +50,41 @@
 
 `flow.js` 必须校验 manifest 哈希与状态。`.wishpcb` 不参与普通交接物扫描，备份文件绝不能被当作权威 PCB。
 
+## manifest.plan.operations（effect 是写操作判定的唯一权威）
+
+```json
+{
+  "schema": "pcb-exec/manifest/1",
+  "strategy": "manual-assisted",
+  "status": "passed",
+  "plan": {
+    "path": ".../operation-plan.json",
+    "sha256": "...",
+    "operations": [
+      { "opId": "route", "op": "route.apply", "effect": "read" }
+    ]
+  }
+}
+```
+
+`effect` 由 `pcb-exec` 的 `planner.effectOf(plan, op)` 写入，**flow 不复制第二套判定**：
+
+| 操作 | effect |
+|---|---|
+| `route.apply` + `strategy=manual-assisted` | `read`（只读飞线证据导出，没有备份是正常的） |
+| `route.apply` + `strategy=auto` | `write`（必须备份 + 保存 + 读回 + 磁盘哈希） |
+| `pcb.importChanges` / `layout.apply` / `pcb.rebuildPour` | `write` |
+| `sch.exportEvidence` / `pcb.dump` / `pcb.exportEvidence` / `project.export` | `read` |
+
+F023 的备份要求**只针对 `effect === "write"` 的操作**。旧 manifest 没有 `effect` 字段时，
+flow 按 `manifest.strategy` 回退：`route.apply` 在 `auto` 下算写、在 `manual-assisted` 下算读；
+策略缺失或未知时保守按写处理。**绝不因为操作名叫 `route.apply` 就要求备份** ——
+2026-12-15 真机实测过这个误报：默认 manual-assisted 的只读 run 明明 passed，却被 F023 判成
+`native.valid=false`，S3/S4/S4.5/S5 门禁全部不跑，整条真实布线链被堵死。
+
+`effect` 与操作名不一致时以 `effect` 为准（它来自 planner）；未知操作名在没有 `effect` 时
+保守按写处理，宁可多要一份备份也不放宽。
+
 ## route-result.json（schema `pcb-exec/route/2`）
 
 ```json
@@ -83,14 +118,16 @@
 
 ## 写入门禁
 
-写操作只能通过白名单计划执行：
+操作只能通过白名单计划执行（白名单 ≠ 全是写操作）：
 
 ```text
-sch.exportEvidence / pcb.importChanges / pcb.dump / layout.apply /
-route.apply / pcb.rebuildPour / pcb.exportEvidence / project.export
+只读：sch.exportEvidence / pcb.dump / pcb.exportEvidence / project.export
+      route.apply（strategy=manual-assisted，只读飞线证据导出）
+写入：pcb.importChanges / layout.apply / pcb.rebuildPour
+      route.apply（strategy=auto，自动布线）
 ```
 
-每次写入必须记录：
+每次**写入**必须记录：
 
 1. 计划与脚本哈希
 2. session / project / document UUID

@@ -692,6 +692,137 @@ s.test('native：缺 session/backup 身份证据 → F023', () => {
   H.hasCode(r.json.findings, 'F023', '身份/备份无效必须拦', 'error');
 });
 
+// ---- P3.6：F023 只针对真实写操作（route.apply 的 effect 由策略决定）
+/** 改写 manifest 的 strategy / plan.operations，并同步 current.json 的哈希（否则触发 F022）。 */
+function setManifestPlan(d, runDir, { strategy, operations }) {
+  const file = path.join(runDir, 'manifest.json');
+  const m = JSON.parse(fs.readFileSync(file, 'utf8'));
+  if (strategy !== undefined) m.strategy = strategy;
+  m.plan = Object.assign({}, m.plan, { operations });
+  H.write(file, m);
+  const cur = path.join(d, '.wishpcb', 'current.json');
+  const j = JSON.parse(fs.readFileSync(cur, 'utf8'));
+  j.manifestSha256 = execEvidence.sha256File(file);
+  H.write(cur, j);
+}
+
+function dropBackup(runDir) {
+  fs.rmSync(path.join(runDir, 'exec', 'backup.json'), { force: true });
+}
+
+s.test('native：manual-assisted 只读 route.apply 的 passed run 无备份 → 不报 F023，nativeValid=true', () => {
+  const r = nativeStatus((d, runDir) => {
+    dropBackup(runDir);
+    setManifestPlan(d, runDir, { strategy: 'manual-assisted', operations: [{ opId: 'route', op: 'route.apply', effect: 'read' }] });
+  });
+  H.code(r, 0, `只读飞线导出不该被备份要求拦住：${JSON.stringify(r.json.findings)}`);
+  H.noCode(r.json.findings, 'F023', 'manual-assisted 只读 run 不得报 F023');
+  H.eq(r.json.native.valid, true, 'nativeValid 必须为 true，否则下游门禁全不跑');
+  H.eq(r.json.stage, 'S6', '应能推进到人工 S6');
+  H.ok(r.json.gates.mech, '机械门禁应被放行运行');
+  H.ok(r.json.gates.electrical, '电气门禁应被放行运行');
+});
+
+s.test('native：auto route.apply 无备份 → 必须报 F023', () => {
+  const r = nativeStatus((d, runDir) => {
+    dropBackup(runDir);
+    setManifestPlan(d, runDir, { strategy: 'auto', operations: [{ opId: 'route', op: 'route.apply', effect: 'write' }] });
+  });
+  H.code(r, 1, '自动布线是写操作，缺备份必须阻断');
+  H.hasCode(r.json.findings, 'F023', '应报 F023', 'error');
+  H.eq(r.json.native.valid, false, 'nativeValid 必须为 false');
+});
+
+for (const op of ['layout.apply', 'pcb.importChanges', 'pcb.rebuildPour']) {
+  s.test(`native：${op} 无备份 → 必须报 F023`, () => {
+    const r = nativeStatus((d, runDir) => {
+      dropBackup(runDir);
+      setManifestPlan(d, runDir, { strategy: 'manual-assisted', operations: [{ opId: 'w', op, effect: 'write' }] });
+    });
+    H.code(r, 1, `${op} 是写操作，缺备份必须阻断`);
+    H.hasCode(r.json.findings, 'F023', '应报 F023', 'error');
+  });
+}
+
+s.test('native：旧 manifest 无 effect + strategy=manual-assisted → route.apply 按 read，不报 F023', () => {
+  const r = nativeStatus((d, runDir) => {
+    dropBackup(runDir);
+    setManifestPlan(d, runDir, { strategy: 'manual-assisted', operations: [{ opId: 'route', op: 'route.apply' }] });
+  });
+  H.code(r, 0, `回退判定应按只读处理：${JSON.stringify(r.json.findings)}`);
+  H.noCode(r.json.findings, 'F023', '不得因为操作名是 route.apply 就当写操作');
+  H.eq(r.json.native.valid, true, 'nativeValid 必须为 true');
+});
+
+s.test('native：旧 manifest 无 effect + strategy=auto → route.apply 按 write，报 F023', () => {
+  const r = nativeStatus((d, runDir) => {
+    dropBackup(runDir);
+    setManifestPlan(d, runDir, { strategy: 'auto', operations: [{ opId: 'route', op: 'route.apply' }] });
+  });
+  H.code(r, 1, 'auto 策略下缺备份必须阻断');
+  H.hasCode(r.json.findings, 'F023', '应报 F023', 'error');
+});
+
+s.test('native：旧 manifest 无 effect 且无 strategy → route.apply 保守按 write，报 F023', () => {
+  const r = nativeStatus((d, runDir) => {
+    dropBackup(runDir);
+    const file = path.join(runDir, 'manifest.json');
+    const m = JSON.parse(fs.readFileSync(file, 'utf8'));
+    delete m.strategy;
+    m.plan = Object.assign({}, m.plan, { operations: [{ opId: 'route', op: 'route.apply' }] });
+    H.write(file, m);
+    const cur = path.join(d, '.wishpcb', 'current.json');
+    const j = JSON.parse(fs.readFileSync(cur, 'utf8'));
+    j.manifestSha256 = execEvidence.sha256File(file);
+    H.write(cur, j);
+  });
+  H.code(r, 1, '策略未知时不得放宽备份要求');
+  H.hasCode(r.json.findings, 'F023', '应报 F023', 'error');
+});
+
+s.test('native：effect 与 op 名不一致时以 manifest.effect 为准（write 不得放宽）', () => {
+  const r = nativeStatus((d, runDir) => {
+    dropBackup(runDir);
+    setManifestPlan(d, runDir, { strategy: 'manual-assisted', operations: [{ opId: 'dump', op: 'pcb.dump', effect: 'write' }] });
+  });
+  H.code(r, 1, 'manifest 说 write 就必须有备份，即使操作名看起来只读');
+  H.hasCode(r.json.findings, 'F023', '应报 F023', 'error');
+});
+
+s.test('native：effect=read 的 layout.apply 以 manifest 为准，不因操作名强制要备份', () => {
+  const r = nativeStatus((d, runDir) => {
+    dropBackup(runDir);
+    setManifestPlan(d, runDir, { strategy: 'manual-assisted', operations: [{ opId: 'layout', op: 'layout.apply', effect: 'read' }] });
+  });
+  H.noCode(r.json.findings, 'F023', 'effect 是权威判定，不再按名字猜');
+  H.eq(r.json.native.valid, true, 'nativeValid 必须为 true');
+});
+
+s.test('native：未知操作名且无 effect → 保守按 write，缺备份报 F023', () => {
+  const r = nativeStatus((d, runDir) => {
+    dropBackup(runDir);
+    setManifestPlan(d, runDir, { strategy: 'manual-assisted', operations: [{ opId: 'x', op: 'something.new' }] });
+  });
+  H.hasCode(r.json.findings, 'F023', '未知操作不得默认放行', 'error');
+});
+
+s.test('native：写操作备份哈希不一致 → 仍报 F023（语义未放宽）', () => {
+  const r = nativeStatus((d, runDir) => {
+    H.write(path.join(runDir, 'exec', 'backup.json'), { sourceSha256: 'a', backupSha256: 'b' });
+    setManifestPlan(d, runDir, { strategy: 'auto', operations: [{ opId: 'route', op: 'route.apply', effect: 'write' }] });
+  });
+  H.code(r, 1, '备份哈希不一致必须阻断');
+  H.hasCode(r.json.findings, 'F023', '应报 F023', 'error');
+});
+
+s.test('native：只读 run 有备份也不影响放行（备份不是只读的前提）', () => {
+  const r = nativeStatus((d, runDir) => {
+    setManifestPlan(d, runDir, { strategy: 'manual-assisted', operations: [{ opId: 'route', op: 'route.apply', effect: 'read' }] });
+  });
+  H.code(r, 0, `只读 run 带备份同样应通过：${JSON.stringify(r.json.findings)}`);
+  H.noCode(r.json.findings, 'F023', '不得报 F023');
+});
+
 s.test('native：SCH DRC 失败 → F024，停在 S3', () => {
   const r = nativeStatus((d, runDir) => H.write(path.join(runDir, 'exec', 'sch-drc.json'), { result: [{ code: 'X' }] }));
   H.eq(r.json.stage, 'S3', '应停在 S3');
