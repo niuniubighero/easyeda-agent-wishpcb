@@ -29,6 +29,11 @@ function rectsOverlap(a, b, tol = 0) {
   return a.x1 < b.x2 - tol && b.x1 < a.x2 - tol && a.y1 < b.y2 - tol && b.y1 < a.y2 - tol;
 }
 
+/** 板框矩形必须是四个有限数且非退化；缺一个都不许拿来算板边间距。 */
+function outlineRectOk(r) {
+  return !!r && [r.x1, r.y1, r.x2, r.y2].every((n) => typeof n === 'number' && Number.isFinite(n)) && r.x2 > r.x1 && r.y2 > r.y1;
+}
+
 function bboxOf(points) {
   const xs = points.map((p) => p.x); const ys = points.map((p) => p.y);
   return { x1: Math.min(...xs), y1: Math.min(...ys), x2: Math.max(...xs), y2: Math.max(...ys) };
@@ -50,7 +55,27 @@ function check(opts) {
   const copper = execDir ? readJsonSafe(path.join(execDir, 'copper.json')) : null;
   const dump = execDir ? readJsonSafe(path.join(execDir, 'pcb-dump.json')) : null;
   const silk = execDir ? readJsonSafe(path.join(execDir, 'silkscreen.json')) : null;
-  const outline = (dump && dump.outline) || (copper && copper.boardOutline) || null;
+  // 板框证据优先级：exec/board-outline.json → exec/pcb-dump.json#outline → exec/copper.json#boardOutline。
+  // board-outline.json 一旦存在就必须自证可用（available/units/source/outline 齐全），
+  // 损坏或字段缺失直接判 A005，不许悄悄退到旧来源，更不许用 design.json 的宽高猜原点。
+  const outlineFile = execDir ? path.join(execDir, 'board-outline.json') : null;
+  const outlineFileExists = !!(outlineFile && fs.existsSync(outlineFile));
+  const outlineEvidence = outlineFileExists ? readJsonSafe(outlineFile) : null;
+  let outline = null;
+  let outlineSource = null;
+  let outlineProblem = null;
+  if (outlineFileExists) {
+    if (!outlineEvidence || typeof outlineEvidence !== 'object') outlineProblem = 'exec/board-outline.json 损坏或不是对象';
+    else if (outlineEvidence.available !== true) outlineProblem = `板框不可用：${outlineEvidence.reason || outlineEvidence.notAvailable || '未说明原因'}`;
+    else if (outlineEvidence.units !== 'mil') outlineProblem = `board-outline.json 的 units=${JSON.stringify(outlineEvidence.units)}，必须是 "mil"`;
+    else if (typeof outlineEvidence.source !== 'string' || !outlineEvidence.source) outlineProblem = 'board-outline.json 缺 source（必须标明客户端 API 或 eprj3-geometry）';
+    else if (!outlineRectOk(outlineEvidence.outline)) outlineProblem = 'board-outline.json 的 outline 缺失或非法（需要 x1/y1/x2/y2 四个有限数）';
+    else { outline = outlineEvidence.outline; outlineSource = 'exec/board-outline.json'; }
+  } else if (dump && outlineRectOk(dump.outline)) {
+    outline = dump.outline; outlineSource = 'exec/pcb-dump.json#outline';
+  } else if (copper && outlineRectOk(copper.boardOutline)) {
+    outline = copper.boardOutline; outlineSource = 'exec/copper.json#boardOutline';
+  }
 
   // A001
   if (!schZones) add('A001', '缺原理图功能分区证据（design.schematic.zones）', '在 design.json 中按电源/MCU/接口/传感器等结构化分区');
@@ -123,7 +148,7 @@ function check(opts) {
 
   // A005
   const edgeMin = Number(aesCfg.edgeClearanceMil || 20);
-  if (!outline) add('A005', '缺实测板框几何，无法计算板边间距', '导出 board outline；不得用 design.json 尺寸替代真实几何原点');
+  if (!outline) add('A005', outlineProblem || '缺实测板框几何，无法计算板边间距', '运行 pcb.exportEvidence --groups boardOutline 导出真实板框；不得用 design.json 尺寸替代真实几何原点', { outlineSource });
   else {
     const objs = [];
     for (const l of (copper && copper.lines) || []) objs.push({ kind: 'line', net: l.net, pts: [{ x: l.startX, y: l.startY }, { x: l.endX, y: l.endY }] });
@@ -132,7 +157,7 @@ function check(opts) {
     for (const o of objs) {
       for (const pt of o.pts) {
         const clr = Math.min(pt.x - outline.x1, outline.x2 - pt.x, pt.y - outline.y1, outline.y2 - pt.y);
-        if (clr < edgeMin) add('A005', `${o.kind}${o.net ? `(${o.net})` : ''} 在 (${pt.x},${pt.y}) 距板边 ${clr}mil，小于 ${edgeMin}mil`, '内移铜对象或扩大板框');
+        if (clr < edgeMin) add('A005', `${o.kind}${o.net ? `(${o.net})` : ''} 在 (${pt.x},${pt.y}) 距板边 ${clr}mil，小于 ${edgeMin}mil`, '内移铜对象或扩大板框', { outlineSource });
       }
     }
   }

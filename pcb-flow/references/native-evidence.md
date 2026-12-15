@@ -26,6 +26,7 @@
       pcb-dump.json
       pour.json
       route-result.json
+      board-outline.json
       project-export.json
     review/
       sch-review.json

@@ -87,7 +87,7 @@ node tools/bootstrap.js
 4. 官方 skill 先 clone 进**主目标**（已装官方 skill 最多的那个），再复制到其余目标。
    `easyeda-cli`、`easyeda-eprj3` 必需；`easyeda-api-skill` 建议；
    `easyeda-format-skill`、`easyeda-schematic-review` 可选。已有的**一律不覆盖**
-5. 装本套件 6 个 skill 到**每一个**目标，然后跑当前安装目录里的领域用例 + 35 个装配器用例（源码当前为 301 个领域用例；安装目录以重新 bootstrap 后的实际输出为准）
+5. 装本套件 6 个 skill 到**每一个**目标，然后跑当前安装目录里的领域用例 + 35 个装配器用例（源码当前为 325 个领域用例；安装目录以重新 bootstrap 后的实际输出为准）
 6. 装**立创商城 skill**（`lcsc-agent`，官方 zip 分发）到每一个目标：解压技能包 → 写凭据
    → `tools/list` 自检 13 个工具。**S2 选型靠它拿真实价格，装不上会报红**
 
@@ -154,7 +154,7 @@ node <skills 根>/pcb-flow/tests/all.js
 
 `<skills 根>` 用 bootstrap 报出来的实际目录，例如 `~/.claude/skills` 或 `~/.workbuddy/skills`。
 
-**期望：源码当前为 `合计：301 通过 / 0 失败`；安装目录重新 bootstrap 后以该目录实际输出为准。**
+**期望：源码当前为 `合计：325 通过 / 0 失败`；安装目录重新 bootstrap 后以该目录实际输出为准。**
 
 - 全绿 → 报告完成，附上六层职责一句话总结。
 - 有失败 → **如实报告失败条数与内容**，不要粉饰。常见原因：Node 版本过低、缺 `easyeda-eprj3`、目标目录权限。

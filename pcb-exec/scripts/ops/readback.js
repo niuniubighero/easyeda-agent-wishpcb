@@ -3,6 +3,7 @@
 const path = require('path');
 const { hashTree } = require('../lib/evidence');
 const designRules = require('../lib/design-rules');
+const boardOutline = require('../lib/board-outline');
 
 module.exports = {
   'pcb.exportEvidence': {
@@ -19,14 +20,19 @@ module.exports = {
       });
       if (!rb.ok) return { ok: false, findings: rb.findings };
       const v = rb.value;
+      const bo = v.boardOutline !== undefined ? boardOutline.normalize(v.boardOutline, { exportedAt: new Date().toISOString() }) : null;
       h.writeEvidence('exec/pcb-drc.json', { schema: 'pcb-exec/pcb-drc/1', result: v.pcbDrc || null });
       if (v.netlist) h.writeEvidence('exec/pcb-netlist.json', { schema: 'pcb-exec/netlist/1', side: 'pcb', format: v.netlist.format, text: v.netlist.pcb });
       if (v.netlistDiff) h.writeEvidence('exec/netlist-diff.json', { schema: 'pcb-exec/netlist-diff/1', diff: v.netlistDiff });
       if (v.copper) {
         h.writeEvidence('exec/copper.json', { schema: 'pcb-exec/copper/1', ...v.copper });
-        h.writeEvidence('exec/pcb-dump.json', { schema: 'pcb-exec/pcb-dump/1', pcb: act.doc, ...v.copper });
+        const dump = { schema: 'pcb-exec/pcb-dump/1', pcb: act.doc, ...v.copper };
+        // 板框可用时一并写进 dump，供 A005 的第二优先级读取
+        if (bo && bo.available && bo.outline) dump.outline = bo.outline;
+        h.writeEvidence('exec/pcb-dump.json', dump);
         h.writeEvidence('exec/pour.json', { schema: 'pcb-exec/pour/1', borders: v.copper.pours, poured: v.copper.poured, pouredCount: v.copper.counts.poured });
       }
+      if (bo) h.writeEvidence('exec/board-outline.json', bo);
       if (v.designRules !== undefined) {
         h.writeEvidence('exec/design-rules.json', designRules.normalize(v.designRules));
       }

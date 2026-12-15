@@ -91,6 +91,77 @@ try {
     };
   }
 
+  if (groups.has('boardOutline')) {
+    // 板框层 = EPCB_LayerId.BOARD_OUTLINE = 11（doc api 查询所得）。
+    // findPrimitives 至少要一个过滤条件；分页 limit 1..1000，nextCursor 续取。
+    // 实测：摘要 type 报 "Region"，但真正能取到几何的是 pcb_PrimitivePolyline.get
+    //（pcb_PrimitiveRegion.get 返回空数组）。discretize() 本版本 "Not implemented"。
+    const LAYER = 11;
+    const PAGE_LIMIT = 20;
+    const items = [];
+    let findError = null;
+    let cursor = null;
+    let pagesRead = 0;
+    let truncated = false;
+    try {
+      for (let page = 0; page < PAGE_LIMIT; page += 1) {
+        const opts = { layers: [LAYER], limit: 1000 };
+        if (cursor) opts.cursor = cursor;
+        const res = await call(eda.pcb_Primitive.findPrimitives(opts));
+        if (!res || typeof res !== 'object' || !Array.isArray(res.items)) {
+          findError = { code: 'UNPARSEABLE', message: 'findPrimitives 返回结构无法解析', page };
+          break;
+        }
+        pagesRead += 1;
+        items.push(...res.items);
+        if (res.hasMore !== true) break;
+        // hasMore=true 却拿不到可前进的游标 → 明确截断，绝不静默当作读完
+        if (res.nextCursor === undefined || res.nextCursor === null) { truncated = true; break; }
+        const next = String(res.nextCursor);
+        if (next === cursor) { truncated = true; break; }
+        cursor = next;
+        // 达到页数上限而最后一页仍 hasMore=true → 明确截断
+        if (page === PAGE_LIMIT - 1) truncated = true;
+      }
+    } catch (e) {
+      findError = { code: e.code || e.name || 'CLIENT_ERROR', message: String(e && e.message || e) };
+    }
+    const primitives = [];
+    for (const it of items) {
+      const rec = {
+        primitiveId: it.primitiveId,
+        summaryType: it.type,
+        layerId: it.layerId,
+        net: it.net === undefined ? null : it.net,
+        locked: it.locked,
+        bbox: it.bbox || null,
+      };
+      try {
+        const obj = await call(eda.pcb_PrimitivePolyline.get(it.primitiveId));
+        if (obj && typeof obj.getState_Polygon === 'function') {
+          rec.primitiveType = st(obj, 'getState_PrimitiveType');
+          rec.lineWidth = st(obj, 'getState_LineWidth');
+          const poly = obj.getState_Polygon();
+          rec.polygonSource = poly && typeof poly.getSource === 'function' ? poly.getSource() : null;
+        } else {
+          rec.getError = 'pcb_PrimitivePolyline.get 未返回带 getState_Polygon 的图元';
+        }
+      } catch (e) {
+        rec.getError = { code: e.code || e.name || 'CLIENT_ERROR', message: String(e && e.message || e) };
+      }
+      primitives.push(rec);
+    }
+    out.boardOutline = {
+      layerId: LAYER,
+      source: 'PCB_Primitive.findPrimitives + PCB_PrimitivePolyline.getState_Polygon',
+      findError,
+      truncated,
+      pagesRead,
+      pageLimit: PAGE_LIMIT,
+      primitives,
+    };
+  }
+
   return out;
 } catch (e) {
   return { ok: false, error: { code: e.code || e.name || 'CLIENT_ERROR', message: String(e && e.message || e) } };

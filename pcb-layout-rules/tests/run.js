@@ -1010,6 +1010,151 @@ s.test('aesthetics：板边间距不足 → A005', () => {
   H.hasCode(runAesthetics(files).json.findings, 'A005', '实测板边不足必须拦', 'error');
 });
 
+// ---- P3.7：A005 消费真实板框证据（fixture 抄自 2026-12-15 只读采样）
+/** 规范化后的 exec/board-outline.json —— 与 pcb-exec 真实导出同构（500×350mil 矩形板）。 */
+function boardOutlineEvidence(over = {}) {
+  const bbox = { left: -5, right: 505, top: 355, bottom: -5 };
+  return Object.assign({
+    schema: 'pcb-exec/board-outline/1',
+    source: 'PCB_Primitive.findPrimitives + PCB_PrimitivePolyline.getState_Polygon',
+    units: 'mil',
+    coordinateSystem: 'cartesian-y-up',
+    layerId: 11,
+    available: true,
+    notAvailable: null,
+    outline: { x1: 0, y1: 0, x2: 500, y2: 350 },
+    outlineDerivation: 'R-mode-rect-crosschecked-with-bbox-inset-half-lineWidth',
+    bbox,
+    lineWidth: 10,
+    primitives: [{
+      primitiveId: '06bf6d5071462681',
+      summaryType: 'Region',
+      primitiveType: 'Polyline',
+      layerId: 11,
+      net: '',
+      locked: false,
+      lineWidth: 10,
+      bbox,
+      polygonSource: ['R', 0, 350, 500, 350, 0, 0],
+      getError: null,
+    }],
+    reason: null,
+    exportedAt: '2026-12-15T10:00:00Z',
+  }, over);
+}
+
+/** 真实板框 500×350，铜对象默认在板中央（距板边远超 20mil）。 */
+function aestheticFilesWithBoard(over = {}) {
+  const files = goodAestheticFiles();
+  const outline = { x1: 0, y1: 0, x2: 500, y2: 350 };
+  files['exec/board-outline.json'] = boardOutlineEvidence();
+  files['exec/pcb-dump.json'] = { outline, components: [{ designator: 'R1', x: 250, y: 175, rotation: 0 }] };
+  files['exec/copper.json'] = {
+    boardOutline: outline,
+    components: [{ designator: 'R1', x: 250, y: 175, rotation: 0 }],
+    lines: [], vias: [],
+    pads: [{ id: 'P1', net: 'N1', x: 250, y: 175, width: 20, height: 20 }],
+    pours: [], poured: [],
+  };
+  files.constraints = { aesthetics: { gridMil: 25, edgeClearanceMil: 20, silkMinHeightMil: 30, silkMinLineWidthMil: 5 } };
+  return Object.assign(files, over);
+}
+
+s.test('aesthetics：真实 board-outline + 铜在板中央 → A005 不阻断', () => {
+  const r = runAesthetics(aestheticFilesWithBoard());
+  H.code(r, 0, `真实板框下合格铜不该阻断：${JSON.stringify(r.json.findings)}`);
+  H.noCode(r.json.findings, 'A005', '不应报 A005');
+});
+
+s.test('aesthetics：真实 board-outline + 铜距板边 5mil → A005 阻断', () => {
+  const files = aestheticFilesWithBoard();
+  files['exec/copper.json'].lines = [{ id: 'L1', net: 'N1', startX: 5, startY: 175, endX: 100, endY: 175 }];
+  const r = runAesthetics(files);
+  H.code(r, 1, '距板边不足必须阻断');
+  const f = H.hasCode(r.json.findings, 'A005', '应报 A005', 'error');
+  H.eq(f.outlineSource, 'exec/board-outline.json', '必须标明板框证据来源');
+});
+
+s.test('aesthetics：board-outline 缺失且无其它板框来源 → A005 阻断，不用 design 尺寸猜', () => {
+  const files = aestheticFilesWithBoard();
+  delete files['exec/board-outline.json'];
+  delete files['exec/pcb-dump.json'].outline;
+  delete files['exec/copper.json'].boardOutline;
+  files.design.board = { width: 500, height: 350 };
+  const r = runAesthetics(files);
+  H.code(r, 1, '缺实测板框必须阻断');
+  H.hasCode(r.json.findings, 'A005', '应报 A005', 'error');
+});
+
+s.test('aesthetics：board-outline.json 损坏 → A005 阻断（不悄悄退到旧来源）', () => {
+  const files = aestheticFilesWithBoard();
+  files['exec/board-outline.json'] = '{ not json';
+  const r = runAesthetics(files);
+  H.code(r, 1, '损坏的板框证据必须阻断');
+  const f = H.hasCode(r.json.findings, 'A005', '应报 A005', 'error');
+  H.ok(/损坏/.test(f.msg), '消息应说明证据损坏');
+});
+
+s.test('aesthetics：board-outline 缺 units → A005 阻断', () => {
+  const bo = boardOutlineEvidence();
+  delete bo.units;
+  const r = runAesthetics(aestheticFilesWithBoard({ 'exec/board-outline.json': bo }));
+  H.code(r, 1, '单位未标明必须阻断');
+  H.hasCode(r.json.findings, 'A005', '应报 A005', 'error');
+});
+
+s.test('aesthetics：board-outline 缺 source → A005 阻断', () => {
+  const bo = boardOutlineEvidence();
+  delete bo.source;
+  const r = runAesthetics(aestheticFilesWithBoard({ 'exec/board-outline.json': bo }));
+  H.code(r, 1, '来源未标明必须阻断');
+  H.hasCode(r.json.findings, 'A005', '应报 A005', 'error');
+});
+
+s.test('aesthetics：board-outline available=false → A005 阻断并带 reason', () => {
+  const bo = boardOutlineEvidence({ available: false, notAvailable: 'boardOutline', outline: null, reason: '板框层有 2 个图元，组合板框尚未支持' });
+  const r = runAesthetics(aestheticFilesWithBoard({ 'exec/board-outline.json': bo }));
+  H.code(r, 1, '不可用板框必须阻断');
+  const f = H.hasCode(r.json.findings, 'A005', '应报 A005', 'error');
+  H.ok(/组合板框/.test(f.msg), '应带真实 reason');
+});
+
+s.test('aesthetics：board-outline 的 outline 非法 → A005 阻断', () => {
+  const bo = boardOutlineEvidence({ outline: { x1: 0, y1: 0, y2: 350 } });
+  const r = runAesthetics(aestheticFilesWithBoard({ 'exec/board-outline.json': bo }));
+  H.code(r, 1, 'outline 缺字段必须阻断');
+  H.hasCode(r.json.findings, 'A005', '应报 A005', 'error');
+});
+
+s.test('aesthetics：board-outline 优先于 dump/copper 的旧板框', () => {
+  const files = aestheticFilesWithBoard();
+  // 旧来源故意写小一号板框：若被误用，x=480 的焊盘只剩 10mil 间距而触发 A005
+  files['exec/pcb-dump.json'].outline = { x1: 0, y1: 0, x2: 490, y2: 350 };
+  files['exec/copper.json'].boardOutline = { x1: 0, y1: 0, x2: 490, y2: 350 };
+  files['exec/copper.json'].pads = [{ id: 'P1', net: 'N1', x: 480, y: 175, width: 20, height: 20 }];
+  const r = runAesthetics(files);
+  H.noCode(r.json.findings, 'A005', '必须以 board-outline.json 的 500mil 板框为准（间距 20mil 达标）');
+});
+
+s.test('aesthetics：无 board-outline 时回退 pcb-dump.outline，仍按实测判定', () => {
+  const files = aestheticFilesWithBoard();
+  delete files['exec/board-outline.json'];
+  files['exec/copper.json'].lines = [{ id: 'L1', net: 'N1', startX: 5, startY: 175, endX: 100, endY: 175 }];
+  const r = runAesthetics(files);
+  const f = H.hasCode(r.json.findings, 'A005', '回退来源也要判板边间距', 'error');
+  H.eq(f.outlineSource, 'exec/pcb-dump.json#outline', '应标明回退来源');
+});
+
+s.test('aesthetics：无 board-outline 也无 dump.outline 时回退 copper.boardOutline', () => {
+  const files = aestheticFilesWithBoard();
+  delete files['exec/board-outline.json'];
+  delete files['exec/pcb-dump.json'].outline;
+  files['exec/copper.json'].lines = [{ id: 'L1', net: 'N1', startX: 5, startY: 175, endX: 100, endY: 175 }];
+  const r = runAesthetics(files);
+  const f = H.hasCode(r.json.findings, 'A005', '最后一级回退也要生效', 'error');
+  H.eq(f.outlineSource, 'exec/copper.json#boardOutline', '应标明回退来源');
+});
+
 s.test('aesthetics：丝印压焊盘 → A006', () => {
   const files = goodAestheticFiles({ 'exec/silkscreen.json': { items: [{ ref: 'J1', text: 'J1 PIN1 +', bbox: { x1: 45, y1: 45, x2: 55, y2: 55 }, heightMil: 40, lineWidthMil: 6, layer: 'top', pin1: true, polarity: true }] } });
   H.hasCode(runAesthetics(files).json.findings, 'A006', '丝印压焊盘必须拦', 'error');

@@ -695,6 +695,222 @@ s.test('pcb.exportEvidence：groups 不含 designRules 时不因缺 PCB_Drc 能�
   } finally { H.rmrf(p); }
 });
 
+// ---- P3.7：板框几何导出（fixture 抄自 2026-12-15 真实只读采样）
+const BOARD_OUTLINE_LIB = require('../scripts/lib/board-outline');
+const FAKE_BO = FAKE_MOD.defaultBoardOutline();
+
+s.test('pcb.exportEvidence：groups=boardOutline → 导出真实结构 exec/board-outline.json', () => {
+  const p = makeProject('export-board-outline');
+  try {
+    const plan = writePlan(p, { operations: [{ opId: 'bo', op: 'pcb.exportEvidence', args: { groups: ['boardOutline'] } }] });
+    const r = runExec(['run', '--plan', plan, '--project', p, '--session', 'cli-1', ...fakeArgs()], baseEnv(p));
+    H.code(r, 0, `板框导出应通过：${JSON.stringify(r.json.findings)}`);
+    const bo = readJson(path.join(r.json.runDir, 'exec', 'board-outline.json'));
+    H.eq(bo.schema, 'pcb-exec/board-outline/1', 'schema 必须固定');
+    H.eq(bo.available, true, '真实样本应判可用');
+    H.eq(bo.units, 'mil', '单位必须是 mil');
+    H.eq(bo.coordinateSystem, 'cartesian-y-up', '必须标明坐标系');
+    H.ok(typeof bo.source === 'string' && /findPrimitives/.test(bo.source), 'source 必须写明客户端 API');
+    H.ok(typeof bo.exportedAt === 'string' && bo.exportedAt.length > 0, '必须带 exportedAt');
+    H.eq(bo.layerId, 11, '板框层必须是 11');
+    H.ok(bo.outline && bo.outline.x1 === 0 && bo.outline.y1 === 0 && bo.outline.x2 === 500 && bo.outline.y2 === 350,
+      `板框矩形必须是真实的 0,0-500,350，实际 ${JSON.stringify(bo.outline)}`);
+    H.eq(bo.lineWidth, 10, '必须保留真实线宽');
+    H.ok(bo.bbox && bo.bbox.left === -5 && bo.bbox.right === 505 && bo.bbox.top === 355 && bo.bbox.bottom === -5, '必须保留原生 bbox');
+    H.eq(bo.primitives.length, 1, '应记录一个板框图元');
+    H.eq(bo.primitives[0].primitiveId, '06bf6d5071462681', '图元 ID 必须来自真实采样');
+    H.eq(bo.primitives[0].summaryType, 'Region', 'findPrimitives 摘要类型原样保留');
+    H.eq(bo.primitives[0].primitiveType, 'Polyline', '真实 getter 类型是 Polyline');
+    H.ok(JSON.stringify(bo.primitives[0].polygonSource) === JSON.stringify(['R', 0, 350, 500, 350, 0, 0]), 'polygonSource 必须原样保留');
+  } finally { H.rmrf(p); }
+});
+
+s.test('pcb.exportEvidence：groups=copper 时不因缺板框能力阻断（group-aware）', () => {
+  const p = makeProject('export-copper-no-bo-caps');
+  try {
+    const plan = writePlan(p, { operations: [{ opId: 'copper', op: 'pcb.exportEvidence', args: { groups: ['copper'] } }] });
+    const env = baseEnv(p, { FAKE_CLI_DOC_MISSING: 'PCB_Primitive' });
+    const r = runExec(['run', '--plan', plan, '--project', p, '--session', 'cli-1', ...fakeArgs()], env);
+    H.code(r, 0, `只导出 copper 不该被板框能力误拦：${JSON.stringify(r.json.findings)}`);
+    H.ok(fs.existsSync(path.join(r.json.runDir, 'exec', 'copper.json')), '应导出 copper');
+    H.eq(fs.existsSync(path.join(r.json.runDir, 'exec', 'board-outline.json')), false, '未请求 boardOutline 时不该导出');
+  } finally { H.rmrf(p); }
+});
+
+s.test('pcb.exportEvidence：copper+boardOutline → pcb-dump.json 同时带 outline', () => {
+  const p = makeProject('export-copper-and-bo');
+  try {
+    const plan = writePlan(p, { operations: [{ opId: 'both', op: 'pcb.exportEvidence', args: { groups: ['copper', 'boardOutline'] } }] });
+    const r = runExec(['run', '--plan', plan, '--project', p, '--session', 'cli-1', ...fakeArgs()], baseEnv(p));
+    H.code(r, 0, `组合导出应通过：${JSON.stringify(r.json.findings)}`);
+    const dump = readJson(path.join(r.json.runDir, 'exec', 'pcb-dump.json'));
+    H.ok(dump.outline && dump.outline.x2 === 500 && dump.outline.y2 === 350, `dump 应带真实板框，实际 ${JSON.stringify(dump.outline)}`);
+    H.ok(fs.existsSync(path.join(r.json.runDir, 'exec', 'board-outline.json')), '也应写独立板框证据');
+  } finally { H.rmrf(p); }
+});
+
+s.test('board-outline 判定：真实样本 → 可用矩形，且与 bbox 内缩线宽交叉校验一致', () => {
+  const bo = BOARD_OUTLINE_LIB.normalize(FAKE_BO, { exportedAt: '2026-12-15T00:00:00Z' });
+  H.eq(bo.available, true, '真实样本必须可用');
+  H.eq(bo.exportedAt, '2026-12-15T00:00:00Z', 'exportedAt 应可注入');
+  H.ok(bo.outline.x1 === 0 && bo.outline.y1 === 0 && bo.outline.x2 === 500 && bo.outline.y2 === 350, '矩形必须与真实板框一致');
+  H.ok(/crosschecked/.test(bo.outlineDerivation || ''), '必须写明推导方式含交叉校验');
+});
+
+s.test('board-outline 判定：null / findError / 空板框层 → 不可用，不猜', () => {
+  H.eq(BOARD_OUTLINE_LIB.normalize(null).available, false, 'null 不得当可用');
+  H.eq(BOARD_OUTLINE_LIB.normalize(undefined).available, false, 'undefined 不得当可用');
+  const err = BOARD_OUTLINE_LIB.normalize(Object.assign({}, FAKE_BO, { findError: { code: 'UNSUPPORTED', message: '扩展 API 不可用' }, primitives: [] }));
+  H.eq(err.available, false, '查询失败必须不可用');
+  H.ok(/UNSUPPORTED/.test(err.reason || ''), 'reason 应带真实错误码');
+  const empty = BOARD_OUTLINE_LIB.normalize(Object.assign({}, FAKE_BO, { primitives: [] }));
+  H.eq(empty.available, false, '板框层没图元必须不可用');
+  H.eq(empty.outline, null, '不可用时 outline 必须是 null');
+});
+
+s.test('board-outline 判定：多图元 / 非 R 模式 / bbox 不一致 → 不可用但保留原始几何', () => {
+  const multi = BOARD_OUTLINE_LIB.normalize(Object.assign({}, FAKE_BO, { primitives: [FAKE_BO.primitives[0], FAKE_BO.primitives[0]] }));
+  H.eq(multi.available, false, '组合板框尚未支持，不得取一个当整板');
+  H.eq(multi.primitives.length, 2, '原始图元必须保留');
+
+  const circle = JSON.parse(JSON.stringify(FAKE_BO));
+  circle.primitives[0].polygonSource = ['CIRCLE', 250, 175, 100];
+  const c = BOARD_OUTLINE_LIB.normalize(circle);
+  H.eq(c.available, false, '圆形板框暂不支持矩形推导');
+  H.ok(JSON.stringify(c.primitives[0].polygonSource) === JSON.stringify(['CIRCLE', 250, 175, 100]), '原始多边形必须保留');
+
+  const mismatch = JSON.parse(JSON.stringify(FAKE_BO));
+  mismatch.primitives[0].bbox = { left: 0, right: 500, top: 350, bottom: 0 };
+  const m = BOARD_OUTLINE_LIB.normalize(mismatch);
+  H.eq(m.available, false, 'bbox 与 polygonSource 对不上必须判不可用');
+  H.ok(/不一致/.test(m.reason || ''), 'reason 应说明矛盾');
+});
+
+s.test('board-outline 判定：getter 失败 / 无 polygonSource → 不可用，不用 bbox 冒充板框', () => {
+  const noPoly = JSON.parse(JSON.stringify(FAKE_BO));
+  delete noPoly.primitives[0].polygonSource;
+  const n = BOARD_OUTLINE_LIB.normalize(noPoly);
+  H.eq(n.available, false, '没有 polygonSource 不得用 bbox 冒充');
+  H.ok(/polygonSource/.test(n.reason || ''), 'reason 应点名缺失字段');
+
+  const getErr = JSON.parse(JSON.stringify(FAKE_BO));
+  getErr.primitives[0].getError = { code: 'TypeError', message: 'reg.getState_Layer is not a function' };
+  const g = BOARD_OUTLINE_LIB.normalize(getErr);
+  H.eq(g.available, false, 'getter 失败必须不可用');
+});
+
+// ---- P3.7a：非法 primitive 与分页截断的边界
+s.test('board-outline 判定：primitives 含 null / undefined / 混合非法元素 → 不崩溃且 available=false', () => {
+  for (const primitives of [[null], [undefined], [null, {}], [undefined, null], [FAKE_BO.primitives[0], null]]) {
+    let bo = null;
+    try {
+      bo = BOARD_OUTLINE_LIB.normalize({ primitives }, { exportedAt: '2026-12-15T00:00:00Z' });
+    } catch (e) {
+      H.ok(false, `非法元素不得让 normalize 崩溃：${JSON.stringify(primitives)} → ${e.message}`);
+      continue;
+    }
+    H.eq(bo.available, false, `非法元素必须判不可用：${JSON.stringify(primitives)}`);
+    H.eq(bo.outline, null, '不可用时 outline 必须是 null');
+    H.ok(/非法元素/.test(bo.reason || ''), 'reason 应说明非法元素');
+    H.eq(bo.primitives.length, primitives.length, '每个元素都要被记录');
+    for (const rec of bo.primitives) {
+      for (const k of ['primitiveId', 'summaryType', 'primitiveType', 'layerId', 'net', 'locked', 'lineWidth', 'bbox', 'polygonSource', 'getError']) {
+        H.ok(rec[k] === null || rec[k] !== undefined, `字段 ${k} 必须存在`);
+      }
+    }
+    const nullRec = bo.primitives[primitives.indexOf(null) === -1 ? 0 : primitives.indexOf(null)];
+    H.eq(nullRec.primitiveId, null, '非法元素必须记录为字段 null');
+    H.eq(nullRec.polygonSource, null, '非法元素不得留下几何');
+  }
+});
+
+s.test('board-outline 判定：分页截断标记 → available=false，reason 明确说明截断', () => {
+  const bo = BOARD_OUTLINE_LIB.normalize(Object.assign({}, FAKE_BO, { truncated: true, pagesRead: 20, pageLimit: 20 }), { exportedAt: '2026-12-15T00:00:00Z' });
+  H.eq(bo.available, false, '截断的板框不得判可用');
+  H.eq(bo.outline, null, '截断时 outline 必须是 null');
+  H.ok(/TRUNCATED/.test(bo.reason || ''), 'reason 必须带 TRUNCATED 标记');
+  H.ok(/20/.test(bo.reason || ''), 'reason 应带页数信息');
+});
+
+s.test('pcb.exportEvidence：客户端报分页截断 → board-outline.json available=false', () => {
+  const p = makeProject('export-bo-truncated');
+  try {
+    const plan = writePlan(p, { operations: [{ opId: 'bo', op: 'pcb.exportEvidence', args: { groups: ['boardOutline'] } }] });
+    const truncatedPayload = Object.assign({}, FAKE_BO, { truncated: true, pagesRead: 20, pageLimit: 20 });
+    const env = baseEnv(p, { FAKE_CLI_VALUES: JSON.stringify({ readback: { groups: ['boardOutline'], boardOutline: truncatedPayload } }) });
+    const r = runExec(['run', '--plan', plan, '--project', p, '--session', 'cli-1', ...fakeArgs()], env);
+    H.code(r, 0, `只读导出本身应完成：${JSON.stringify(r.json.findings)}`);
+    const bo = readJson(path.join(r.json.runDir, 'exec', 'board-outline.json'));
+    H.eq(bo.available, false, '截断证据必须标不可用');
+    H.ok(/TRUNCATED/.test(bo.reason || ''), 'reason 必须说明截断');
+  } finally { H.rmrf(p); }
+});
+
+/**
+ * 在子进程里跑客户端 readback 源码（桩 eda），验证分页与截断标记，不需要真实客户端。
+ * 被编译的字符串是本仓库自己的 client/readback.js 模板，入参是测试常量，不含外部输入。
+ * 用子进程是因为共享 harness 的 runAll 是同步的，不能直接跑 async 用例。
+ */
+function runReadbackSourceSync(pages, groups = ['boardOutline']) {
+  const modPath = path.join(H.SKILLS, 'pcb-exec', 'scripts', 'client', 'readback.js');
+  const code = [
+    `const readback = require(${JSON.stringify(modPath)});`,
+    'const pages = JSON.parse(process.env.P37A_PAGES);',
+    'const groups = JSON.parse(process.env.P37A_GROUPS);',
+    'let i = 0;',
+    'const eda = {',
+    '  pcb_Primitive: { findPrimitives: async () => { const raw = pages[Math.min(i, pages.length - 1)]; i += 1; const p = raw.nextCursor === "auto" ? Object.assign({}, raw, { nextCursor: String(i) }) : raw; return { ok: true, value: p }; } },',
+    '  pcb_PrimitivePolyline: { get: async () => ({ ok: true, value: null }) },',
+    '};',
+    'const src = readback.source({ groups });',
+    "const fn = new Function('eda', 'return (async () => {' + src + '})();');",
+    'fn(eda).then((v) => process.stdout.write(JSON.stringify(v)), (e) => process.stdout.write(JSON.stringify({ __error: String((e && e.message) || e) })));',
+  ].join('\n');
+  const r = cp.spawnSync(process.execPath, ['-e', code], {
+    encoding: 'utf8',
+    env: Object.assign({}, process.env, { P37A_PAGES: JSON.stringify(pages), P37A_GROUPS: JSON.stringify(groups) }),
+  });
+  H.eq(r.status, 0, `子进程应正常退出：${r.stderr}`);
+  return JSON.parse(r.stdout);
+}
+
+function pagedStubPage(items, hasMore, nextCursor, total) {
+  const p = { items, hasMore, total };
+  if (nextCursor !== undefined) p.nextCursor = nextCursor;
+  return p;
+}
+
+const BO_ITEM = (id) => ({ primitiveId: id, type: 'Region', layerId: 11, net: '', bbox: { left: 0, right: 1, top: 1, bottom: 0 }, locked: false });
+
+s.test('readback 源码：分页达到 20 页上限仍 hasMore=true → 标 TRUNCATED，不静默截断', () => {
+  // nextCursor='auto' 让桩每页给出前进的游标，从而真正撞到 20 页上限
+  const out = runReadbackSourceSync([pagedStubPage([BO_ITEM('x')], true, 'auto', 99999)]);
+  H.eq(out.boardOutline.truncated, true, '必须明确标记截断');
+  H.eq(out.boardOutline.pagesRead, 20, '应记录实际读了 20 页');
+  H.eq(out.boardOutline.pageLimit, 20, '应记录页数上限');
+  H.eq(out.boardOutline.findError, null, '截断不是查询失败，但必须单独标记');
+  const bo = BOARD_OUTLINE_LIB.normalize(out.boardOutline);
+  H.eq(bo.available, false, '截断结果不得判可用');
+  H.ok(/TRUNCATED/.test(bo.reason || ''), 'reason 必须带 TRUNCATED');
+});
+
+s.test('readback 源码：hasMore=true 但游标缺失/不前进 → 标 TRUNCATED', () => {
+  const a = runReadbackSourceSync([pagedStubPage([], true, undefined, 5)]);
+  H.eq(a.boardOutline.truncated, true, 'hasMore 却无游标必须标截断');
+  const b = runReadbackSourceSync([pagedStubPage([], true, 'same', 5)]);
+  H.eq(b.boardOutline.truncated, true, '游标不前进必须标截断');
+});
+
+s.test('readback 源码：正常两页读完 → 不标截断，图元累计', () => {
+  const out = runReadbackSourceSync([
+    pagedStubPage([BO_ITEM('a')], true, '1', 2),
+    pagedStubPage([BO_ITEM('b')], false, undefined, 2),
+  ]);
+  H.eq(out.boardOutline.truncated, false, '读完不得标截断');
+  H.eq(out.boardOutline.pagesRead, 2, '应记录两页');
+  H.eq(out.boardOutline.primitives.length, 2, '两页图元都要累计');
+});
+
 s.test('planner：非法 readback group → X009', () => {
   const p = makeProject('bad-group');
   try {

@@ -33,6 +33,12 @@ const REQUIRED = {
     ['PCB_Drc', 'getCurrentRuleConfiguration'],
     ['PCB_Drc', 'getNetRules'],
   ],
+  // 板框几何（2026-12-15 实测：findPrimitives 按 layers:[11] 过滤，
+  // 几何要用 Polyline 的 getState_Polygon；Region 的 get/getAll 取不到板框）
+  boardOutline: [
+    ['PCB_Primitive', 'findPrimitives'],
+    ['PCB_PrimitivePolyline', 'get'],
+  ],
   netlist: [
     ['SCH_Netlist', 'getNetlist'],
     ['PCB_Net', 'getNetlist'],

@@ -141,6 +141,34 @@ function routeManualRouted() {
   };
 }
 
+/**
+ * boardOutline 分组的默认返回体 —— 逐字段抄自 2026-12-15 的真实只读采样
+ * （lceda-pro 4.1.128.eafc08c8，系统临时目录合成工程 p37-f023-routed，500×350mil 矩形板）：
+ *   findPrimitives({layers:[11]}) 摘要 type 报 "Region"，bbox 含 10mil 线宽（±5）；
+ *   pcb_PrimitivePolyline.get(id).getState_Polygon().getSource() = ["R",0,350,500,350,0,0]。
+ * 不许在这里编造字段。
+ */
+function defaultBoardOutline() {
+  return envJson('FAKE_CLI_BOARD_OUTLINE', {
+    layerId: 11,
+    source: 'PCB_Primitive.findPrimitives + PCB_PrimitivePolyline.getState_Polygon',
+    findError: null,
+    primitives: [
+      {
+        primitiveId: '06bf6d5071462681',
+        summaryType: 'Region',
+        primitiveType: 'Polyline',
+        layerId: 11,
+        net: '',
+        locked: false,
+        lineWidth: 10,
+        bbox: { left: -5, right: 505, top: 355, bottom: -5 },
+        polygonSource: ['R', 0, 350, 500, 350, 0, 0],
+      },
+    ],
+  });
+}
+
 function defaultValue(op, code) {
   const values = envJson('FAKE_CLI_VALUES', {});
   if (Object.prototype.hasOwnProperty.call(values, op)) return values[op];
@@ -148,14 +176,19 @@ function defaultValue(op, code) {
     case 'identity.snapshot': return defaultIdentity();
     case 'document.activate': return { tabId: 'tab-1', uuid: (code.match(/"uuid":"([^"]+)"/) || [])[1] || 'doc-1' };
     case 'document.saveBarrier': return { saved: true, barrier: null };
-    case 'readback': return {
-      groups: (code.match(/"groups":\[([^\]]*)\]/) || [])[1] || '',
-      schDrc: [],
-      pcbDrc: { violations: [], complete: true },
-      netlist: { format: 'Protel2', sch: 'SCH', pcb: 'PCB' },
-      netlistDiff: [],
-      copper: { counts: { lines: 1, arcs: 0, vias: 0, pads: 1, components: 1, pours: 0, poured: 0 }, lines: [], arcs: [], vias: [], pads: [], components: [], pours: [], poured: [] },
-    };
+    case 'readback': {
+      const groupsRaw = (code.match(/"groups":\[([^\]]*)\]/) || [])[1] || '';
+      const rb = {
+        groups: groupsRaw,
+        schDrc: [],
+        pcbDrc: { violations: [], complete: true },
+        netlist: { format: 'Protel2', sch: 'SCH', pcb: 'PCB' },
+        netlistDiff: [],
+        copper: { counts: { lines: 1, arcs: 0, vias: 0, pads: 1, components: 1, pours: 0, poured: 0 }, lines: [], arcs: [], vias: [], pads: [], components: [], pours: [], poured: [] },
+      };
+      if (/boardOutline/.test(groupsRaw)) rb.boardOutline = defaultBoardOutline();
+      return rb;
+    }
     case 'pcb.importChanges': return { imported: true };
     case 'layout.apply': return { imported: true };
     case 'pcb.rebuildPour': return { rebuiltCount: 1, pouredCount: 1, poured: [{ id: 'poured-1', pourPrimitiveId: 'pour-1', layer: 1, fillCount: 1 }] };
@@ -240,4 +273,4 @@ function main() {
 }
 
 if (require.main === module) main();
-module.exports = { DOCS, defaultIdentity, defaultRouteManual, routeManualRouted };
+module.exports = { DOCS, defaultIdentity, defaultRouteManual, routeManualRouted, defaultBoardOutline };
