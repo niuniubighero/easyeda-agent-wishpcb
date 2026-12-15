@@ -168,7 +168,7 @@ legacy 模式没有 S4.5 原生证据，不得把 S4 通过伪装成电气/美�
 | 选型阻断项（尺寸/板厚/回流面/限高） | `select.js` | 读 exit code + `frozen` |
 | L0 冻结约束、布局候选、评分、提案 C 系列 | `placement.js` | 读 exit code + code 列表 |
 | 机械干涉 M001–M016 | `mech.js` | 读 exit code + code 列表 |
-| 电气验收 E001–E009 | `electrical.js` | 读 exit code + code 列表 |
+| 电气验收 E001–E010 | `electrical.js` | 读 exit code + code 列表 |
 | 美观硬错误 A001–A008 | `aesthetics.js` | 读 exit code + code 列表 |
 | 跨交付物一致性 R001–R023 | `review.js` / `review-state.js` / `docs-sync.js` | 读 exit code + code 列表 |
 | 原生执行、备份、读回 X001–X009 | `pcb-exec` | 只读 current/manifest 与证据状态 |

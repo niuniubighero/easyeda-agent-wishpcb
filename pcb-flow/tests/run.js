@@ -477,13 +477,30 @@ function goodRouteResult(over = {}) {
   }, over);
 }
 
+/**
+ * 真实采样形状的 SMD 焊盘（P3.8a 起 copper.json 必带 mount / shape* / hole* 字段）。
+ * E010 对 mount 缺失或 unknown 的焊盘一律阻断，所以 native fixture 必须带真实字段。
+ * 数值抄自 2026-12-15 真机采样（0603：RECT 31.8×34、hole=null、metallization=true）。
+ */
+function smdPad(id, net, x, y, over = {}) {
+  return Object.assign({
+    id, net, layer: 1, number: '1', x, y, rotation: 0,
+    padShape: ['RECT', 31.8, 34, 0], shapeKind: 'RECT', shapeWidth: 31.8, shapeHeight: 34, shapeRound: 0,
+    shapeSupported: true, hole: null, mount: 'smd', holeType: null, holeDiameter: null,
+    holeLength: null, holeCornerRadius: null, holeOffsetX: 0, holeOffsetY: 0, holeRotation: 0,
+    metallization: true, padType: 0, specialPad: [], locked: false,
+    bbox: { left: x - 16, right: x + 16, top: y + 17, bottom: y - 17, source: 'findPrimitives:ComponentPad' },
+    designator: 'R1', componentId: 'comp-1', getError: null,
+  }, over);
+}
+
 function goodCopper() {
   return {
     counts: { lines: 1, arcs: 0, vias: 0, pads: 2, components: 1, pours: 0, poured: 0 },
     lines: [{ id: 'L1', net: 'N1', layer: 1, startX: 50, startY: 50, endX: 60, endY: 50, width: 10 }],
     arcs: [],
     vias: [],
-    pads: [{ id: 'P1', net: 'N1', x: 50, y: 50 }, { id: 'P2', net: 'N1', x: 60, y: 50 }],
+    pads: [smdPad('P1', 'N1', 50, 50), smdPad('P2', 'N1', 60, 50, { number: '2' })],
     components: [{ id: 'C1', designator: 'R1', x: 50, y: 50, rotation: 0 }],
     pours: [],
     poured: [],
@@ -757,6 +774,95 @@ s.test('native：run dump 是 pads 数组但缺 schema → S3.5 硬失败并报 
   const r = nativeStatus((d, runDir) => withPlacementArtifacts(d, runDir, noSchema));
   H.code(r, 1, '认不出格式的 dump 必须阻断');
   H.hasCode(r.json.findings, 'F018', '应报 F018', 'error');
+});
+
+// ---- P3.8c：E010 经既有 electrical 门禁汇入 F025（flow 逻辑不改）
+/** 真实采样形状的金属化通孔焊盘（ELLIPSE 60×60 + ROUND 30mil 孔 → 环距 15mil）。 */
+function flowThPad(over = {}) {
+  return Object.assign(smdPad('e035846db67c0959e1', 'N1', 55, 50), {
+    layer: 12,
+    padShape: ['ELLIPSE', 60, 60], shapeKind: 'ELLIPSE', shapeWidth: 60, shapeHeight: 60, shapeRound: null,
+    hole: ['ROUND', 30], mount: 'through-hole', holeType: 'ROUND', holeDiameter: 30, holeRotation: 90,
+    designator: 'J1', componentId: 'e035846db67c0959',
+    bbox: { left: 25, right: 85, top: 80, bottom: 20, source: 'findPrimitives:ComponentPad' },
+  }, over);
+}
+
+function flowCopperWith(pads) {
+  return {
+    counts: { lines: 1, arcs: 0, vias: 0, pads: pads.length, components: 1, pours: 0, poured: 0 },
+    lines: [{ id: 'L1', net: 'N1', layer: 1, startX: 50, startY: 50, endX: 60, endY: 50, width: 10 }],
+    arcs: [], vias: [], pads,
+    components: [{ id: 'C1', designator: 'R1', x: 50, y: 50, rotation: 0 }],
+    pours: [], poured: [],
+  };
+}
+
+s.test('native S4.5：有金属化通孔焊盘但缺 pad_annular 阈值 → E010 汇入 F025，停在 S4.5', () => {
+  const r = nativeStatus((d, runDir) => {
+    H.write(path.join(runDir, 'exec', 'copper.json'), flowCopperWith([flowThPad()]));
+  });
+  H.code(r, 1, '无阈值时必须 fail-closed 阻断');
+  H.eq(r.json.stage, 'S4.5', '应停在 S4.5');
+  const f = H.hasCode(r.json.findings, 'F025', '应映射为 F025', 'error');
+  H.ok(/E010/.test(f.msg), `F025 消息应点名 E010，实际「${f.msg}」`);
+  H.ok(/pad_annular_min_mil/.test(f.msg), '应提示去 req.electrical_rules 填阈值');
+});
+
+s.test('native S4.5：constraints 提供 padAnnularMin 且环距达标 → E010 通过，推进到 S6', () => {
+  const r = nativeStatus((d, runDir) => {
+    H.write(path.join(runDir, 'exec', 'copper.json'), flowCopperWith([flowThPad()]));
+    const c = nativeElectricalConstraints();
+    c.electrical.padAnnularMin = {
+      value: 5,
+      unit: 'mil',
+      source: 'frozen',
+      evidence: '用户 2026-12-16 冻结：制造厂规格通孔焊盘最小环距 5mil',
+      confirmed_by: 'user@2026-12-16',
+    };
+    H.write(path.join(d, 'constraints.json'), c);
+    H.write(path.join(d, 'layout', 'layout_v01', 'meta.json'), { schema: 'pcb-placement/candidate/1', id: 'layout_v01', seed: 1, deltas: [] });
+    H.write(path.join(d, 'layout', 'score.json'), { schema: 'pcb-placement/score/1', ok: true, ranking: [{ rank: 1, id: 'layout_v01' }] });
+    H.write(path.join(runDir, 'exec', 'pcb-dump.json'), {
+      units: 'mil',
+      outline: { x1: 0, y1: 0, x2: 100, y2: 100 },
+      components: [{ ref: 'R1', layer: 1, x: 50, y: 50, rot: 0, footprint: { name: '0603' }, pads: ['P1'] }],
+      pads: { P1: { id: 'P1', net: 'N1', layer: 1, number: '1', x: 50, y: 50, rot: 0, pad: ['RECT', 20, 20, 0], hole: null } },
+    });
+    H.touch(path.join(d, 'constraints.json'), '2026-12-15T10:00:00');
+    H.touch(path.join(d, 'layout', 'score.json'), '2026-12-16T10:00:00');
+    const h = execEvidence.hashTree(d).sha256;
+    H.write(path.join(runDir, 'exec', 'project-export.json'), { sourceSha256: h, exportSha256: h });
+  }, { placement: true });
+  H.code(r, 0, `环距 15mil ≥ 5mil 应放行：${JSON.stringify(r.json.findings)}`);
+  H.noCode(r.json.findings, 'F025', '不该报电气门禁失败');
+  H.eq(r.json.stage, 'S6', '应推进到人工 S6');
+  H.eq(r.json.gates.electrical.exit, 0, '电气门禁应通过');
+});
+
+s.test('native S4.5：constraints 提供 padAnnularMin 但环距不足 → E010 汇入 F025', () => {
+  const r = nativeStatus((d, runDir) => {
+    H.write(path.join(runDir, 'exec', 'copper.json'), flowCopperWith([flowThPad()]));
+    const c = nativeElectricalConstraints();
+    c.electrical.padAnnularMin = { value: 20, unit: 'mil', source: 'frozen', evidence: '制造厂规格 20mil', confirmed_by: 'user@2026-12-16' };
+    H.write(path.join(d, 'constraints.json'), c);
+    H.write(path.join(d, 'layout', 'layout_v01', 'meta.json'), { schema: 'pcb-placement/candidate/1', id: 'layout_v01', seed: 1, deltas: [] });
+    H.write(path.join(d, 'layout', 'score.json'), { schema: 'pcb-placement/score/1', ok: true, ranking: [{ rank: 1, id: 'layout_v01' }] });
+    H.write(path.join(runDir, 'exec', 'pcb-dump.json'), {
+      units: 'mil',
+      outline: { x1: 0, y1: 0, x2: 100, y2: 100 },
+      components: [{ ref: 'R1', layer: 1, x: 50, y: 50, rot: 0, footprint: { name: '0603' }, pads: ['P1'] }],
+      pads: { P1: { id: 'P1', net: 'N1', layer: 1, number: '1', x: 50, y: 50, rot: 0, pad: ['RECT', 20, 20, 0], hole: null } },
+    });
+    H.touch(path.join(d, 'constraints.json'), '2026-12-15T10:00:00');
+    H.touch(path.join(d, 'layout', 'score.json'), '2026-12-16T10:00:00');
+    const h = execEvidence.hashTree(d).sha256;
+    H.write(path.join(runDir, 'exec', 'project-export.json'), { sourceSha256: h, exportSha256: h });
+  }, { placement: true });
+  H.code(r, 1, '环距 15mil < 20mil 必须阻断');
+  H.eq(r.json.stage, 'S4.5', '应停在 S4.5');
+  const f = H.hasCode(r.json.findings, 'F025', '应映射为 F025', 'error');
+  H.ok(/E010/.test(f.msg), `F025 消息应点名 E010，实际「${f.msg}」`);
 });
 
 s.test('native：--native 但缺 current → F021', () => {

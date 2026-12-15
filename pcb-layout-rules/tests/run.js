@@ -499,6 +499,23 @@ function unroutedRouteResult(over = {}) {
   }, over));
 }
 
+/**
+ * 真实采样形状的 SMD 焊盘记录（P3.8a 起 copper.json 的 pads 必带 mount / shape* / hole* 等字段）。
+ * E010 对 mount 缺失或 unknown 的焊盘一律阻断，所以电气/美观 fixture 都要带上真实字段。
+ * 数值抄自 2026-12-15 真机采样（0603：RECT 31.8×34，hole=null，metallization=true）。
+ */
+function smdPad(id, net, x, y, over = {}) {
+  return Object.assign({
+    id, net, layer: 1, number: '1', x, y, rotation: 0,
+    padShape: ['RECT', 31.8, 34, 0], shapeKind: 'RECT', shapeWidth: 31.8, shapeHeight: 34, shapeRound: 0,
+    shapeSupported: true, hole: null, mount: 'smd', holeType: null, holeDiameter: null,
+    holeLength: null, holeCornerRadius: null, holeOffsetX: 0, holeOffsetY: 0, holeRotation: 0,
+    metallization: true, padType: 0, specialPad: [], locked: false,
+    bbox: { left: x - 16, right: x + 16, top: y + 17, bottom: y - 17, source: 'findPrimitives:ComponentPad' },
+    designator: 'R1', componentId: 'comp-1', getError: null,
+  }, over);
+}
+
 function goodElectricalFiles(over = {}) {
   return Object.assign({
     'exec/sch-drc.json': { result: [] },
@@ -509,7 +526,7 @@ function goodElectricalFiles(over = {}) {
     'exec/copper.json': {
       counts: { lines: 1, arcs: 0, vias: 0, pads: 2, components: 0, pours: 0, poured: 0 },
       lines: [{ id: 'L1', net: 'N1', layer: 1, startX: 0, startY: 0, endX: 10, endY: 0, width: 10 }],
-      arcs: [], vias: [], pads: [{ id: 'P1', net: 'N1', x: 0, y: 0 }, { id: 'P2', net: 'N1', x: 10, y: 0 }],
+      arcs: [], vias: [], pads: [smdPad('P1', 'N1', 0, 0), smdPad('P2', 'N1', 10, 0)],
       components: [], pours: [], poured: [],
     },
     'exec/pour.json': { borders: [], poured: [] },
@@ -609,10 +626,10 @@ s.test('electrical：浮铜/跨网/断路 → E005', () => {
   const floating = goodElectricalFiles({ 'exec/copper.json': { counts: { lines: 1, arcs: 0, vias: 0, pads: 0, components: 0, pours: 0, poured: 0 }, lines: [{ id: 'L1', net: '', startX: 0, startY: 0, endX: 5, endY: 0 }], arcs: [], vias: [], pads: [], components: [], pours: [], poured: [] } });
   H.hasCode(runElectrical(floating).json.findings, 'E005', '空网络浮铜必须拦', 'error');
 
-  const cross = goodElectricalFiles({ 'exec/copper.json': { counts: { lines: 0, arcs: 0, vias: 0, pads: 2, components: 0, pours: 0, poured: 0 }, lines: [], arcs: [], vias: [], pads: [{ id: 'P1', net: 'N1', x: 0, y: 0 }, { id: 'P2', net: 'N2', x: 0, y: 0 }], components: [], pours: [], poured: [] } });
+  const cross = goodElectricalFiles({ 'exec/copper.json': { counts: { lines: 0, arcs: 0, vias: 0, pads: 2, components: 0, pours: 0, poured: 0 }, lines: [], arcs: [], vias: [], pads: [smdPad('P1', 'N1', 0, 0), smdPad('P2', 'N2', 0, 0)], components: [], pours: [], poured: [] } });
   H.hasCode(runElectrical(cross).json.findings, 'E005', '跨网接触必须拦', 'error');
 
-  const broken = goodElectricalFiles({ 'exec/copper.json': { counts: { lines: 0, arcs: 0, vias: 0, pads: 2, components: 0, pours: 0, poured: 0 }, lines: [], arcs: [], vias: [], pads: [{ id: 'P1', net: 'N1', x: 0, y: 0 }, { id: 'P2', net: 'N1', x: 100, y: 100 }], components: [], pours: [], poured: [] } });
+  const broken = goodElectricalFiles({ 'exec/copper.json': { counts: { lines: 0, arcs: 0, vias: 0, pads: 2, components: 0, pours: 0, poured: 0 }, lines: [], arcs: [], vias: [], pads: [smdPad('P1', 'N1', 0, 0), smdPad('P2', 'N1', 100, 100)], components: [], pours: [], poured: [] } });
   H.hasCode(runElectrical(broken).json.findings, 'E005', '断路必须拦', 'error');
 });
 
@@ -657,7 +674,7 @@ s.test('electrical：无独立阈值但完整 PCB DRC 覆盖环距且无违规 �
       lines: [{ id: 'L1', net: 'N1', layer: 1, startX: 50, startY: 50, endX: 60, endY: 50, width: 10 }],
       arcs: [],
       vias: [{ id: 'V1', net: 'N1', x: 60, y: 50, holeDiameter: 12, diameter: 24 }],
-      pads: [{ id: 'P1', net: 'N1', x: 50, y: 50 }, { id: 'P2', net: 'N1', x: 60, y: 50 }],
+      pads: [smdPad('P1', 'N1', 50, 50), smdPad('P2', 'N1', 60, 50)],
       components: [], pours: [], poured: [],
     },
   });
@@ -676,7 +693,7 @@ s.test('electrical：PCB DRC 不完整或无法证明覆盖环距且有过孔 �
     lines: [{ id: 'L1', net: 'N1', layer: 1, startX: 50, startY: 50, endX: 60, endY: 50, width: 10 }],
     arcs: [],
     vias: [{ id: 'V1', net: 'N1', x: 60, y: 50, holeDiameter: 12, diameter: 24 }],
-    pads: [{ id: 'P1', net: 'N1', x: 50, y: 50 }, { id: 'P2', net: 'N1', x: 60, y: 50 }],
+    pads: [smdPad('P1', 'N1', 50, 50), smdPad('P2', 'N1', 60, 50)],
     components: [], pours: [], poured: [],
   };
   const incomplete = goodElectricalFiles({
@@ -769,7 +786,7 @@ s.test('electrical：真实 JLCPCB group 样本但存在过孔且无阈值 → E
       lines: [{ id: 'L1', net: 'N1', layer: 1, startX: 50, startY: 50, endX: 60, endY: 50, width: 10 }],
       arcs: [],
       vias: [{ id: 'V1', net: 'N1', x: 60, y: 50, holeDiameter: 12, diameter: 18 }],
-      pads: [{ id: 'P1', net: 'N1', x: 50, y: 50 }, { id: 'P2', net: 'N1', x: 60, y: 50 }],
+      pads: [smdPad('P1', 'N1', 50, 50), smdPad('P2', 'N1', 60, 50)],
       components: [], pours: [], poured: [],
     },
   });
@@ -887,7 +904,7 @@ s.test('electrical：constraints 提供 frozen 阈值且环距足够 → E006 �
       counts: { lines: 1, arcs: 0, vias: 1, pads: 2, components: 0, pours: 0, poured: 0 },
       lines: [{ id: 'L1', net: 'N1', layer: 1, startX: 0, startY: 0, endX: 10, endY: 0, width: 10 }],
       arcs: [], vias: [{ id: 'V1', net: 'N1', x: 0, y: 0, holeDiameter: 12, diameter: 24 }],
-      pads: [{ id: 'P1', net: 'N1', x: 0, y: 0 }, { id: 'P2', net: 'N1', x: 10, y: 0 }],
+      pads: [smdPad('P1', 'N1', 0, 0), smdPad('P2', 'N1', 10, 0)],
       components: [], pours: [], poured: [],
     },
   }));
@@ -906,7 +923,7 @@ s.test('electrical：constraints 阈值下环距不足 → E006 阻断', () => {
       counts: { lines: 1, arcs: 0, vias: 1, pads: 2, components: 0, pours: 0, poured: 0 },
       lines: [{ id: 'L1', net: 'N1', layer: 1, startX: 0, startY: 0, endX: 10, endY: 0, width: 10 }],
       arcs: [], vias: [{ id: 'V1', net: 'N1', x: 0, y: 0, holeDiameter: 12, diameter: 18 }],
-      pads: [{ id: 'P1', net: 'N1', x: 0, y: 0 }, { id: 'P2', net: 'N1', x: 10, y: 0 }],
+      pads: [smdPad('P1', 'N1', 0, 0), smdPad('P2', 'N1', 10, 0)],
       components: [], pours: [], poured: [],
     },
   }));
@@ -935,7 +952,7 @@ s.test('electrical：constraints 阈值非法（source 不是 user|frozen）→ 
       counts: { lines: 1, arcs: 0, vias: 1, pads: 2, components: 0, pours: 0, poured: 0 },
       lines: [{ id: 'L1', net: 'N1', layer: 1, startX: 0, startY: 0, endX: 10, endY: 0, width: 10 }],
       arcs: [], vias: [{ id: 'V1', net: 'N1', x: 0, y: 0, holeDiameter: 12, diameter: 24 }],
-      pads: [{ id: 'P1', net: 'N1', x: 0, y: 0 }, { id: 'P2', net: 'N1', x: 10, y: 0 }],
+      pads: [smdPad('P1', 'N1', 0, 0), smdPad('P2', 'N1', 10, 0)],
       components: [], pours: [], poured: [],
     },
   }));
@@ -949,7 +966,7 @@ s.test('electrical：constraints 阈值非法（source 不是 user|frozen）→ 
 s.test('electrical：覆铜只有边框没有填充 → E007', () => {
   const files = goodElectricalFiles({
     'exec/pour.json': { borders: [{ id: 'POUR1', net: 'GND' }], poured: [] },
-    'exec/copper.json': { counts: { lines: 1, arcs: 0, vias: 0, pads: 2, components: 0, pours: 1, poured: 0 }, lines: [{ id: 'L1', net: 'N1', startX: 0, startY: 0, endX: 10, endY: 0 }], arcs: [], vias: [], pads: [{ id: 'P1', net: 'N1', x: 0, y: 0 }, { id: 'P2', net: 'N1', x: 10, y: 0 }], components: [], pours: [{ id: 'POUR1', net: 'GND' }], poured: [] },
+    'exec/copper.json': { counts: { lines: 1, arcs: 0, vias: 0, pads: 2, components: 0, pours: 1, poured: 0 }, lines: [{ id: 'L1', net: 'N1', startX: 0, startY: 0, endX: 10, endY: 0 }], arcs: [], vias: [], pads: [smdPad('P1', 'N1', 0, 0), smdPad('P2', 'N1', 10, 0)], components: [], pours: [{ id: 'POUR1', net: 'GND' }], poured: [] },
   });
   H.hasCode(runElectrical(files).json.findings, 'E007', '未读回真实填充必须拦', 'error');
 });
@@ -1187,6 +1204,276 @@ s.test('electrical：旧版 copper.json（无 pad 几何字段）→ E005/E006 �
   H.noCode(r.json.findings, 'E006', 'vias=[] 时 E006 应为 not-applicable 而非 error');
   const note = (r.json.notes || []).find((n) => n.code === 'E006');
   H.ok(!!note && note.status === 'not-applicable', '旧证据下 E006 语义不变');
+});
+
+// ---- P3.8c：E010 通孔焊盘环距（through-hole pad annular）
+/**
+ * 真实采样形状的 through-hole 焊盘（抄自 2026-12-15/16 真机只读导出：
+ * J1 自定义两脚封装，ELLIPSE 60×60、钻孔 ROUND 30mil、layer=12、metallization=true）。
+ */
+function thPad(over = {}) {
+  return smdPad('e035846db67c0959e1', 'NET_A', 300, 175, Object.assign({
+    layer: 12, number: '1',
+    padShape: ['ELLIPSE', 60, 60], shapeKind: 'ELLIPSE', shapeWidth: 60, shapeHeight: 60, shapeRound: null,
+    hole: ['ROUND', 30], mount: 'through-hole', holeType: 'ROUND', holeDiameter: 30,
+    holeLength: null, holeCornerRadius: null, holeRotation: 90,
+    designator: 'J1', componentId: 'e035846db67c0959',
+    bbox: { left: 270, right: 330, top: 205, bottom: 145, source: 'findPrimitives:ComponentPad' },
+  }, over));
+}
+
+/** 只含给定焊盘的合法 copper（counts 与数组长度一致，避免 E008/E005 干扰 E010 断言）。 */
+function copperWithPads(pads) {
+  return {
+    counts: { lines: 0, arcs: 0, vias: 0, pads: pads.length, components: 0, pours: 0, poured: 0 },
+    lines: [], arcs: [], vias: [], pads, components: [], pours: [], poured: [],
+  };
+}
+
+/** constraints.electrical.padAnnularMin（三件套 + 人确认齐全）。 */
+function padAnnularConstraints(value = 5, over = {}) {
+  return {
+    schema: 'pcb-placement/constraints/1',
+    unit: 'mm',
+    electrical: {
+      padAnnularMin: Object.assign({
+        value,
+        unit: 'mil',
+        source: 'frozen',
+        evidence: '用户 2026-12-16 冻结：制造厂规格通孔焊盘最小环距 5mil',
+        confirmed_by: 'user@2026-12-16',
+      }, over),
+    },
+  };
+}
+
+s.test('E010：全 SMD 焊盘 → not-applicable note，不阻断', () => {
+  const files = goodElectricalFiles({ 'exec/copper.json': copperWithPads([smdPad('P1', 'NET_A', 50, 50)]) });
+  const r = runElectrical(files);
+  H.noCode(r.json.findings, 'E010', '没有通孔焊盘不该报 E010');
+  const note = (r.json.notes || []).find((n) => n.code === 'E010');
+  H.ok(!!note, '应产生 E010 note');
+  H.eq(note.status, 'not-applicable', '应标 not-applicable');
+  H.ok(/不覆盖 via 环距/.test(note.msg), 'note 必须说明不覆盖 via 环距（E006 负责）');
+});
+
+s.test('E010：缺 copper.json / pads 不是数组 → 阻断（不得假设无通孔焊盘）', () => {
+  const noCopper = goodElectricalFiles();
+  delete noCopper['exec/copper.json'];
+  const r1 = runElectrical(noCopper);
+  H.code(r1, 1, '缺铜证据必须阻断');
+  H.hasCode(r1.json.findings, 'E010', '应报 E010', 'error');
+
+  const badPads = goodElectricalFiles({ 'exec/copper.json': { counts: { lines: 0, arcs: 0, vias: 0, pads: 0, components: 0, pours: 0, poured: 0 }, lines: [], arcs: [], vias: [], pads: { P1: {} }, components: [], pours: [], poured: [] } });
+  const r2 = runElectrical(badPads);
+  H.code(r2, 1, 'pads 不是数组必须阻断');
+  H.hasCode(r2.json.findings, 'E010', '应报 E010', 'error');
+});
+
+s.test('E010：mount=unknown 或缺失 → 阻断，不得默认当 SMD 跳过', () => {
+  const unknown = goodElectricalFiles({ 'exec/copper.json': copperWithPads([thPad({ mount: 'unknown', hole: null, holeType: null, holeDiameter: null })]) });
+  const r1 = runElectrical(unknown);
+  H.code(r1, 1, 'mount=unknown 必须阻断');
+  H.hasCode(r1.json.findings, 'E010', '应报 E010', 'error');
+
+  const legacyPad = smdPad('P1', 'NET_A', 50, 50);
+  delete legacyPad.mount;
+  const legacy = goodElectricalFiles({ 'exec/copper.json': copperWithPads([legacyPad]) });
+  const r2 = runElectrical(legacy);
+  H.code(r2, 1, '旧证据缺 mount 字段必须阻断');
+  H.hasCode(r2.json.findings, 'E010', '应报 E010', 'error');
+});
+
+s.test('E010：通孔但 metallization=false → 逐个 not-applicable note，不阻断', () => {
+  const files = goodElectricalFiles({
+    'exec/copper.json': copperWithPads([
+      thPad({ id: 'TH1', metallization: false }),
+      thPad({ id: 'TH2', number: '2', net: 'NET_B', x: 400, metallization: false }),
+    ]),
+  });
+  const r = runElectrical(files);
+  H.noCode(r.json.findings, 'E010', '非金属化孔不阻断');
+  const notes = (r.json.notes || []).filter((n) => n.code === 'E010' && n.scope === 'non-plated-hole');
+  H.eq(notes.length, 2, '两个非金属化孔都要逐个记 note');
+  H.ok((r.json.notes || []).some((n) => n.code === 'E010' && n.status === 'not-applicable' && !n.scope), '还应有一条整体 not-applicable');
+});
+
+s.test('E010：metallization 未获取（null）→ 阻断', () => {
+  const files = goodElectricalFiles({ 'exec/copper.json': copperWithPads([thPad({ metallization: null })]) });
+  const r = runElectrical(files);
+  H.code(r, 1, '金属化状态未获取必须阻断');
+  H.hasCode(r.json.findings, 'E010', '应报 E010', 'error');
+});
+
+s.test('E010：显式阈值 + 环距足够（ROUND 30 孔 / ELLIPSE 60 → 15mil）→ 通过', () => {
+  const files = goodElectricalFiles({ 'exec/copper.json': copperWithPads([thPad()]) });
+  const r = runElectricalWithConstraints(files, padAnnularConstraints(5));
+  H.code(r, 0, `环距 15mil ≥ 5mil 应通过：${JSON.stringify(r.json.findings)}`);
+  H.noCode(r.json.findings, 'E010', '不该报 E010');
+  const note = (r.json.notes || []).find((n) => n.code === 'E010' && n.status === 'geometric-check');
+  H.ok(!!note, '应记录几何判定依据');
+  H.eq(note.source, 'frozen', '应记录阈值来源');
+  H.eq(note.thresholdMil, 5, '应记录阈值');
+  H.eq(note.platedThroughHolePads, 1, '应记录参与判定的焊盘数');
+});
+
+s.test('E010：显式阈值 + 环距不足 → error，finding 带 id/designator/net/padType/环距/阈值/来源', () => {
+  const files = goodElectricalFiles({ 'exec/copper.json': copperWithPads([thPad({ padType: 0 })]) });
+  const r = runElectricalWithConstraints(files, padAnnularConstraints(20));
+  H.code(r, 1, '环距 15mil < 20mil 必须阻断');
+  const f = H.hasCode(r.json.findings, 'E010', '应报 E010', 'error');
+  H.eq(f.pad, 'e035846db67c0959e1', 'finding 应带 pad id');
+  H.eq(f.designator, 'J1', 'finding 应带位号');
+  H.eq(f.net, 'NET_A', 'finding 应带网络');
+  H.eq(f.padType, 0, 'finding 应带 padType');
+  H.eq(f.ringMil, 15, '环距 = (60 − 30)/2 = 15mil');
+  H.eq(f.thresholdMil, 20, 'finding 应带阈值');
+  H.eq(f.thresholdSource, 'frozen', 'finding 应带阈值来源');
+});
+
+s.test('E010：SLOT 孔 holeMaxDim = max(槽宽, 槽长)', () => {
+  // RECT 80×100 外形，SLOT 孔 20×60 → min边 80，holeMaxDim 60 → 环距 (80−60)/2 = 10mil
+  const slot = thPad({
+    padShape: ['RECT', 80, 100, 0], shapeKind: 'RECT', shapeWidth: 80, shapeHeight: 100, shapeRound: 0,
+    hole: ['SLOT', 20, 60], holeType: 'SLOT', holeDiameter: 20, holeLength: 60,
+  });
+  const okFiles = goodElectricalFiles({ 'exec/copper.json': copperWithPads([slot]) });
+  const okR = runElectricalWithConstraints(okFiles, padAnnularConstraints(10));
+  H.noCode(okR.json.findings, 'E010', `SLOT 环距 10mil ≥ 10mil 应通过：${JSON.stringify(okR.json.findings)}`);
+
+  const badFiles = goodElectricalFiles({ 'exec/copper.json': copperWithPads([slot]) });
+  const badR = runElectricalWithConstraints(badFiles, padAnnularConstraints(11));
+  const f = H.hasCode(badR.json.findings, 'E010', 'SLOT 环距 10mil < 11mil 必须阻断', 'error');
+  H.eq(f.ringMil, 10, '环距必须按 max(槽宽,槽长) 算');
+});
+
+s.test('E010：ROUND_RECT 孔 holeMaxDim = max(宽, 长)', () => {
+  // ELLIPSE 70×70 外形，ROUND_RECT 孔 30×50（圆角 5）→ 环距 (70−50)/2 = 10mil
+  const rr = thPad({
+    padShape: ['ELLIPSE', 70, 70], shapeKind: 'ELLIPSE', shapeWidth: 70, shapeHeight: 70,
+    hole: ['ROUND_RECT', 30, 50, 5], holeType: 'ROUND_RECT', holeDiameter: 30, holeLength: 50, holeCornerRadius: 5,
+  });
+  const files = goodElectricalFiles({ 'exec/copper.json': copperWithPads([rr]) });
+  const r = runElectricalWithConstraints(files, padAnnularConstraints(11));
+  const f = H.hasCode(r.json.findings, 'E010', 'ROUND_RECT 环距 10mil < 11mil 必须阻断', 'error');
+  H.eq(f.ringMil, 10, '环距必须按 max(宽,长) 算');
+  H.eq(f.holeType, 'ROUND_RECT', 'finding 应记录孔类型');
+});
+
+s.test('E010：RECT 方孔 holeMaxDim = 边长', () => {
+  // ELLIPSE 60×60 外形，RECT 方孔边长 40 → 环距 (60−40)/2 = 10mil
+  const sq = thPad({ hole: ['RECT', 40], holeType: 'RECT', holeDiameter: 40 });
+  const files = goodElectricalFiles({ 'exec/copper.json': copperWithPads([sq]) });
+  const r = runElectricalWithConstraints(files, padAnnularConstraints(11));
+  const f = H.hasCode(r.json.findings, 'E010', '方孔环距 10mil < 11mil 必须阻断', 'error');
+  H.eq(f.ringMil, 10, '方孔按边长算');
+});
+
+s.test('E010：偏心孔（holeOffsetX/Y ≠ 0）→ 阻断"无法判定"，不估算', () => {
+  const off = thPad({ holeOffsetX: 5, holeOffsetY: 0 });
+  const files = goodElectricalFiles({ 'exec/copper.json': copperWithPads([off]) });
+  const r = runElectricalWithConstraints(files, padAnnularConstraints(5));
+  H.code(r, 1, '偏心孔必须阻断');
+  const f = H.hasCode(r.json.findings, 'E010', '应报 E010', 'error');
+  H.ok(/偏心/.test(f.msg), '消息应说明孔偏心');
+  H.ok(/无法判定/.test(f.msg), '消息应说明无法判定');
+});
+
+s.test('E010：POLYGON 外形（shapeSupported=false）→ 阻断', () => {
+  const poly = thPad({ padShape: ['POLYGON', ['R', 0, 0, 60, 60, 0, 0]], shapeKind: 'POLYGON', shapeSupported: false, shapeWidth: null, shapeHeight: null });
+  const files = goodElectricalFiles({ 'exec/copper.json': copperWithPads([poly]) });
+  const r = runElectricalWithConstraints(files, padAnnularConstraints(5));
+  H.code(r, 1, 'POLYGON 外形必须阻断');
+  H.hasCode(r.json.findings, 'E010', '应报 E010', 'error');
+});
+
+s.test('E010：未知 holeType / 缺 holeDiameter / 几何 getError → 阻断', () => {
+  const cases = [
+    ['未知 holeType', thPad({ holeType: 'HEX', hole: ['HEX', 30] }), /holeType/],
+    ['缺 holeDiameter', thPad({ holeDiameter: null }), /孔尺寸无法解析/],
+    ['holeDiameter=0', thPad({ holeDiameter: 0, hole: ['ROUND', 0] }), /孔尺寸无法解析/],
+    ['缺 shapeWidth', thPad({ shapeWidth: null }), /shapeWidth\/shapeHeight/],
+    ['几何 getError', thPad({ getError: { getState_Pad: 'boom' } }), /几何 getter 读取失败/],
+    ['缺 holeOffset', thPad({ holeOffsetX: null }), /holeOffsetX\/Y 未获取/],
+  ];
+  for (const [name, pad, re] of cases) {
+    const files = goodElectricalFiles({ 'exec/copper.json': copperWithPads([pad]) });
+    const r = runElectricalWithConstraints(files, padAnnularConstraints(5));
+    H.code(r, 1, `${name} 必须阻断`);
+    const f = H.hasCode(r.json.findings, 'E010', `${name} 应报 E010`, 'error');
+    H.ok(re.test(f.msg), `${name}：消息应说明原因，实际「${f.msg}」`);
+  }
+});
+
+s.test('E010：padType=1/2 不豁免 —— 达标只记 note，不达标照样 error', () => {
+  const okFiles = goodElectricalFiles({ 'exec/copper.json': copperWithPads([thPad({ padType: 1 })]) });
+  const okR = runElectricalWithConstraints(okFiles, padAnnularConstraints(5));
+  H.noCode(okR.json.findings, 'E010', '达标时不该报 E010');
+  const note = (okR.json.notes || []).find((n) => n.code === 'E010' && n.status === 'pad-type-recorded');
+  H.ok(!!note, '应记录 padType 供人工判断');
+  H.eq(note.padType, 1, 'note 应带 padType');
+
+  const badFiles = goodElectricalFiles({ 'exec/copper.json': copperWithPads([thPad({ padType: 2 })]) });
+  const badR = runElectricalWithConstraints(badFiles, padAnnularConstraints(20));
+  const f = H.hasCode(badR.json.findings, 'E010', '标识点也不豁免，环距不足必须阻断', 'error');
+  H.eq(f.padType, 2, 'finding 应带 padType');
+});
+
+s.test('E010：无显式阈值 → fail-closed 阻断，并提示去 req.electrical_rules 填三件套', () => {
+  const files = goodElectricalFiles({ 'exec/copper.json': copperWithPads([thPad()]) });
+  const r = runElectrical(files);
+  H.code(r, 1, '没有阈值必须阻断');
+  const f = H.hasCode(r.json.findings, 'E010', '应报 E010', 'error');
+  H.ok(/pad_annular_min_mil/.test(f.msg) || /pad_annular_min_mil/.test(f.fix), '必须点名 req.electrical_rules 的 pad_annular_min_mil');
+  H.ok(/confirmed_by/.test(f.fix), '必须提示需要人确认');
+});
+
+s.test('E010：无显式阈值但 PCB DRC 明确报环距违规 → 阻断并引用 DRC', () => {
+  const files = goodElectricalFiles({
+    'exec/copper.json': copperWithPads([thPad()]),
+    'exec/pcb-drc.json': {
+      result: {
+        state: 'failed', totalCount: 1, failedItems: 1,
+        violations: [{ ruleName: 'Pad Hole Ring', errorType: 'Pad Hole Ring', explanation: 'annular ring violation', position: { x: 300, y: 175 }, obj1: 'J1.1', obj1Type: 'Pad' }],
+        groups: [{ name: 'Pad Hole Ring', count: 1 }],
+      },
+    },
+  });
+  const r = runElectrical(files);
+  H.code(r, 1, 'DRC 已报环距违规必须阻断');
+  const f = H.hasCode(r.json.findings, 'E010', '应报 E010', 'error');
+  H.ok(/PCB DRC 明确报出 1 条/.test(f.msg), `应引用 DRC 违规条数，实际「${f.msg}」`);
+});
+
+s.test('E010：阈值三件套不齐（缺 confirmed_by / source 非法 / unit 不是 mil）→ 按无阈值 fail-closed', () => {
+  const variants = [
+    ['缺 confirmed_by', padAnnularConstraints(5, { confirmed_by: null })],
+    ['source 非法', padAnnularConstraints(5, { source: 'agent-guess' })],
+    ['unit 不是 mil', padAnnularConstraints(5, { unit: 'mm' })],
+    ['evidence 为空', padAnnularConstraints(5, { evidence: '' })],
+    ['value=0', padAnnularConstraints(0)],
+  ];
+  for (const [name, c] of variants) {
+    const files = goodElectricalFiles({ 'exec/copper.json': copperWithPads([thPad()]) });
+    const r = runElectricalWithConstraints(files, c);
+    H.code(r, 1, `${name} 时必须 fail-closed 阻断`);
+    H.hasCode(r.json.findings, 'E010', `${name} 应报 E010`, 'error');
+  }
+});
+
+s.test('E010：混合板（SMD + 金属化通孔 + 非金属化通孔）只对金属化通孔判定', () => {
+  const files = goodElectricalFiles({
+    'exec/copper.json': copperWithPads([
+      smdPad('P1', 'NET_S', 50, 50),
+      thPad({ id: 'TH1', metallization: true }),
+      thPad({ id: 'TH2', number: '2', net: 'NET_B', x: 400, metallization: false }),
+    ]),
+  });
+  const r = runElectricalWithConstraints(files, padAnnularConstraints(20));
+  const e010 = r.json.findings.filter((f) => f.code === 'E010');
+  H.eq(e010.length, 1, `只应对唯一金属化通孔焊盘报一条 E010，实际 ${JSON.stringify(e010)}`);
+  H.eq(e010[0].pad, 'TH1', '报的必须是金属化那个焊盘');
+  H.eq((r.json.notes || []).filter((n) => n.code === 'E010' && n.scope === 'non-plated-hole').length, 1, '非金属化孔记一条 note');
 });
 
 s.test('aesthetics：丝印压焊盘 → A006', () => {

@@ -249,6 +249,154 @@ s.test('check：旧平铺格式缺 viaAnnularMinSource → C034', () => {
   } finally { H.rmrf(d); }
 });
 
+// ---- P3.8c：padAnnularMin（E010 通孔焊盘环距）传播与校验，与 viaAnnularMin 同构
+const GOOD_PAD_ER = {
+  pad_annular_min_mil: 6,
+  pad_annular_source: 'frozen',
+  pad_annular_evidence: '用户 2026-12-16 冻结：制造厂规格通孔焊盘最小环距 6mil',
+};
+
+function padAnnular(value = 6, over = {}) {
+  return {
+    value,
+    unit: 'mil',
+    source: 'frozen',
+    evidence: '用户 2026-12-16 冻结：制造厂规格通孔焊盘最小环距 6mil',
+    confirmed_by: 'user@2026-12-16',
+    ...over,
+  };
+}
+
+s.test('derive：req.electrical_rules.pad_annular_* → constraints.electrical.padAnnularMin 原样传播', () => {
+  const req = F.req();
+  req.electrical_rules = { ...GOOD_PAD_ER, confirmed_by: 'user@2026-12-16' };
+  const d = proj({ 'req.json': req });
+  try {
+    const out = path.join(d, 'constraints.json');
+    H.code(run(['constraints', 'derive', '--req', path.join(d, 'req.json'), '--out', out, '--json']), 0, 'derive 不该失败');
+    const c = JSON.parse(fs.readFileSync(out, 'utf8'));
+    H.ok(c.electrical && c.electrical.padAnnularMin, '必须生成 electrical.padAnnularMin');
+    H.eq(c.electrical.padAnnularMin.value, 6, 'value 原样');
+    H.eq(c.electrical.padAnnularMin.unit, 'mil', 'unit 固定 mil');
+    H.eq(c.electrical.padAnnularMin.source, 'frozen', 'source 原样');
+    H.ok(!!c.electrical.padAnnularMin.evidence, 'evidence 原样');
+    H.eq(c.electrical.padAnnularMin.confirmed_by, 'user@2026-12-16', 'confirmed_by 共用同一字段');
+    H.eq(c.electrical.viaAnnularMin, undefined, 'via 阈值为空时不该凭空生成');
+  } finally { H.rmrf(d); }
+});
+
+s.test('derive：via 与 pad 阈值同时存在 → 两条都传播', () => {
+  const req = F.req();
+  req.electrical_rules = {
+    via_annular_min_mil: 5, via_annular_source: 'user', via_annular_evidence: '制造厂规格 5mil',
+    ...GOOD_PAD_ER, confirmed_by: 'user@2026-12-16',
+  };
+  const d = proj({ 'req.json': req });
+  try {
+    const out = path.join(d, 'constraints.json');
+    H.code(run(['constraints', 'derive', '--req', path.join(d, 'req.json'), '--out', out, '--json']), 0, 'derive 不该失败');
+    const c = JSON.parse(fs.readFileSync(out, 'utf8'));
+    H.eq(c.electrical.viaAnnularMin.value, 5, 'via 阈值应传播');
+    H.eq(c.electrical.viaAnnularMin.source, 'user', 'via 来源应传播');
+    H.eq(c.electrical.padAnnularMin.value, 6, 'pad 阈值应传播');
+    H.eq(c.electrical.padAnnularMin.confirmed_by, 'user@2026-12-16', '两条共用人确认');
+  } finally { H.rmrf(d); }
+});
+
+s.test('derive：pad_annular_min_mil 为 null → 不生成 padAnnularMin（null ≠ 0）', () => {
+  const req = F.req();
+  req.electrical_rules = { pad_annular_min_mil: null, pad_annular_source: null, pad_annular_evidence: null, confirmed_by: null };
+  const d = proj({ 'req.json': req });
+  try {
+    const out = path.join(d, 'constraints.json');
+    H.code(run(['constraints', 'derive', '--req', path.join(d, 'req.json'), '--out', out, '--json']), 0, 'derive 不该失败');
+    const c = JSON.parse(fs.readFileSync(out, 'utf8'));
+    H.eq(c.electrical, undefined, '两条阈值都为空时不该生成 electrical');
+  } finally { H.rmrf(d); }
+});
+
+s.test('check：padAnnularMin 三件套齐 → 不新增 error', () => {
+  const c = F.constraints();
+  c.electrical = { padAnnularMin: padAnnular() };
+  const d = proj({ 'constraints.json': c });
+  try {
+    const r = run(['constraints', 'check', '--constraints', path.join(d, 'constraints.json'), '--json']);
+    H.code(r, 0, `合规阈值不该阻断：${JSON.stringify(r.json.findings)}`);
+    H.ok(!r.json.findings.some((f) => ['C035', 'C036'].includes(f.code)), '不该报 C035/C036');
+  } finally { H.rmrf(d); }
+});
+
+s.test('check：padAnnularMin 缺 confirmed_by → C035（人确认不可省）', () => {
+  const c = F.constraints();
+  c.electrical = { padAnnularMin: padAnnular(6, { confirmed_by: null }) };
+  const d = proj({ 'constraints.json': c });
+  try {
+    const r = run(['constraints', 'check', '--constraints', path.join(d, 'constraints.json'), '--json']);
+    H.code(r, 1, '缺人确认必须阻断');
+    H.hasCode(r.json.findings, 'C035', '应报 C035', 'error');
+    H.noCode(r.json.findings, 'C033', 'C033 只属于 viaAnnularMin，不该串码');
+  } finally { H.rmrf(d); }
+});
+
+s.test('check：padAnnularMin 的 value/unit/source/evidence 非法 → C036', () => {
+  const cases = [
+    ['value=null', padAnnular(null)],
+    ['value=0', padAnnular(0)],
+    ['value 非数值', padAnnular('6')],
+    ['unit=mm', padAnnular(6, { unit: 'mm' })],
+    ['source=agent-guess', padAnnular(6, { source: 'agent-guess' })],
+    ['source 缺失', padAnnular(6, { source: null })],
+    ['evidence 空串', padAnnular(6, { evidence: '' })],
+  ];
+  for (const [name, vam] of cases) {
+    const c = F.constraints();
+    c.electrical = { padAnnularMin: vam };
+    const d = proj({ 'constraints.json': c });
+    try {
+      const r = run(['constraints', 'check', '--constraints', path.join(d, 'constraints.json'), '--json']);
+      H.code(r, 1, `${name} 必须阻断`);
+      H.hasCode(r.json.findings, 'C036', `${name} 应报 C036`, 'error');
+    } finally { H.rmrf(d); }
+  }
+});
+
+s.test('check：padAnnularMin 不是对象 → C036，并提示 null ≠ 0', () => {
+  const c = F.constraints();
+  c.electrical = { padAnnularMin: null };
+  const d = proj({ 'constraints.json': c });
+  try {
+    const r = run(['constraints', 'check', '--constraints', path.join(d, 'constraints.json'), '--json']);
+    H.code(r, 1, 'null 不是合法阈值对象');
+    const f = H.hasCode(r.json.findings, 'C036', '应报 C036', 'error');
+    H.ok(/null ≠ 0/.test(f.msg), '消息应说明 null ≠ 0');
+  } finally { H.rmrf(d); }
+});
+
+s.test('check：viaAnnularMin 与 padAnnularMin 各自报错不串码', () => {
+  const c = F.constraints();
+  c.electrical = {
+    viaAnnularMin: padAnnular(5, { confirmed_by: null }),
+    padAnnularMin: padAnnular(6, { source: 'agent-guess' }),
+  };
+  const d = proj({ 'constraints.json': c });
+  try {
+    const r = run(['constraints', 'check', '--constraints', path.join(d, 'constraints.json'), '--json']);
+    H.code(r, 1, '两条都非法必须阻断');
+    H.hasCode(r.json.findings, 'C033', 'via 缺确认 → C033', 'error');
+    H.hasCode(r.json.findings, 'C036', 'pad 来源非法 → C036', 'error');
+    H.noCode(r.json.findings, 'C035', 'pad 有 confirmed_by，不该报 C035');
+  } finally { H.rmrf(d); }
+});
+
+s.test('explain：C035 / C036 已登记进 RULE_DOC', () => {
+  const r35 = run(['explain', 'C035']);
+  H.code(r35, 0, 'C035 应可解释');
+  H.ok(/padAnnularMin/.test(r35.stdout) && /confirmed_by/.test(r35.stdout), 'C035 说明应点名 padAnnularMin.confirmed_by');
+  const r36 = run(['explain', 'C036']);
+  H.code(r36, 0, 'C036 应可解释');
+  H.ok(/padAnnularMin/.test(r36.stdout), 'C036 说明应点名 padAnnularMin');
+});
+
 // ---------------------------------------------------------------- candidates
 function candEnv(over = {}) {
   const d = proj({

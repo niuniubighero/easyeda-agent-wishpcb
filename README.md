@@ -33,7 +33,7 @@ Type-C 开口对外这类不可动的），结尾打印纸样比划。中间的�
 | **非电气需求采集与选型冻结** | 结构上不做 | ✅ S1 / S2 |
 | **布局多候选、四级约束、布线失败回流布局** | 结构上不做（autoLayout 是单发 GA） | ✅ S3.5 · C/P 系列 |
 | **机械门禁**（Z 向、双面、插拔包络、沉板、板厚、时钟/天线/电源实测） | 结构上不做 | ✅ S4 · M001–M016 |
-| **电气验收与美观 lint** | 结构上不做 | ✅ S4.5 · E001–E009 / A001–A008 |
+| **电气验收与美观 lint** | 结构上不做 | ✅ S4.5 · E001–E010 / A001–A008 |
 | **跨交付物一致性、verdict/ledger、三文档同步** | 结构上不做 | ✅ S5 · R001–R023 |
 | **阶段门禁与交接契约** | ❌ | ✅ F001–F030 |
 | 「可以打样」这个结论 | 永不给 | 永不给（S6 人工签字） |
@@ -47,7 +47,7 @@ Type-C 开口对外这类不可动的），结尾打印纸样比划。中间的�
 | `pcb-requirements` | S1 / S2 | 非电气需求采集、结构化布局约束、选型、冻结关键件尺寸 | `req.js` · `select.js` · `fetch-price.js` |
 | `pcb-exec` | S3 / S3.5 / S4.5 | 原生 CLI 安全桥：白名单写入、身份守卫、备份、DRC/网表/铜/覆铜读回、run 证据 | `exec.js` · X001–X009 |
 | `pcb-placement` | S3.5 | 四级约束校验、多候选生成、字典序评分、布线失败→布局提案 | `placement.js` · C001–C050 / P000–P005 |
-| `pcb-layout-rules` | S4 / S4.5 | 机械、电气、美观门禁 | `mech.js` M001–M016 · `electrical.js` E001–E009 · `aesthetics.js` A001–A008 |
+| `pcb-layout-rules` | S4 / S4.5 | 机械、电气、美观门禁 | `mech.js` M001–M016 · `electrical.js` E001–E010 · `aesthetics.js` A001–A008 |
 | `pcb-design-review` | S5 | 跨交付物一致性、版本漂移、fresh verdict、P0/P1 ledger、三文档同步 | `review.js` · `review-state.js` · `docs-sync.js` · R001–R023 |
 | `pcb-flow` | 编排 | 阶段判定、交接物完整性、时序倒挂、跳阶段、native-v2 证据门禁 | `flow.js` · F001–F030 |
 
@@ -95,7 +95,7 @@ node tools/bootstrap.js --dry-run                # 说出会做什么，不落�
 | 探测 | 本机 Agent 与目标目录、Node ≥ 18、git、平台 | 一个都没探测到就报错并列出候选，不猜路径 |
 | 客户端 | 调 `easyeda-cli` 官方探测器定位 EDA Pro，校验 ≥ `4.1.70` | 报「装客户端」，**绝不代你下载安装** |
 | 官方 skill | 先 clone 进主目标，再复制到其余目标 | 网络瞬断退避重试 3 次；TLS 报错换 openssl 后端重试 |
-| 本套件 | 装 6 个 skill；当前源码回归 366 个领域用例 + 35 个装配器用例，安装目录需重新 bootstrap 后验证 | 测试没全绿就报红，不当作装好 |
+| 本套件 | 装 6 个 skill；当前源码回归 404 个领域用例 + 35 个装配器用例，安装目录需重新 bootstrap 后验证 | 测试没全绿就报红，不当作装好 |
 | 立创 skill | 下官方 zip → 解压到每个目标 → 写凭据 → `tools/list` 自检 | 下载失败给手动步骤，并报红（S2 拿不到真实价格） |
 
 只装本套件、不动官方 skill：`node tools/install.js [--check | --force | --target …]`
@@ -122,7 +122,7 @@ PCB_SKILLS_DIR=/opt/skills node tools/install.js # 指哪装哪，忽略其余�
 
 优先级 `PCB_SKILLS_DIR` → `--target` → 自动探测，**显式指定一旦给了就独占**，不静默回退——否则「我以为装这儿了」永远发现不了。
 
-六个 skill 之间按**同级目录**互相找（`mech.js` 找 `../easyeda-eprj3`），所以装在哪个根都成立。当前源码回归 366 用例全绿；已安装目录需要重新运行 `tools/bootstrap.js --force` 后再验证。
+六个 skill 之间按**同级目录**互相找（`mech.js` 找 `../easyeda-eprj3`），所以装在哪个根都成立。当前源码回归 404 用例全绿；已安装目录需要重新运行 `tools/bootstrap.js --force` 后再验证。
 
 ---
 
@@ -290,7 +290,7 @@ easyeda-agent-wishpcb/
 ├── pcb-requirements/       S1 需求 + S2 选型（scripts/ · references/ · tests/）
 ├── pcb-exec/               S3/S3.5/S4.5 原生执行层 · exec.js（X001–X009，run 证据）
 ├── pcb-placement/          S3.5 布局候选与评分 · placement.js（C/P 系列）
-├── pcb-layout-rules/       S4/S4.5 门禁 · mech.js（M001–M016）· electrical.js（E001–E009）· aesthetics.js（A001–A008）
+├── pcb-layout-rules/       S4/S4.5 门禁 · mech.js（M001–M016）· electrical.js（E001–E010）· aesthetics.js（A001–A008）
 ├── pcb-design-review/      S5 交付评审 · review.js / review-state.js / docs-sync.js（R001–R023，只读）
 ├── pcb-flow/               编排 · flow.js（F001–F030）+ 统一测试入口 tests/all.js
 ├── tools/                  targets.js 目标探测 · install.js 装本套件
@@ -304,7 +304,7 @@ easyeda-agent-wishpcb/
 回归测试：
 
 ```bash
-node pcb-flow/tests/all.js        # 全部 366 用例（6 个套件）
+node pcb-flow/tests/all.js        # 全部 404 用例（6 个套件）
 node pcb-flow/tests/all.js mech   # 只跑一套：req | exec | placement | mech | review | flow
 node tools/tests/run.js            # 装配器自测 35 例（含 MCP 注册的备份 / 回滚）
 ```

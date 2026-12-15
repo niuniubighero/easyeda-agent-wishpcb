@@ -229,13 +229,18 @@ function template() {
       },
     ],
     // 显式电气规则（可选，默认全 null）。填了值才要求三件套齐：
-    // source（user|frozen）、evidence（出处）、confirmed_by（人确认）—— Agent 不许自动填。
-    // 下游链路：req.js check → constraints derive → electrical.js E006（过孔环距几何判定）。
-    // 不填时 E006 保持 fail-closed（除非有完整 PCB DRC 覆盖证明）。
+    // source（user|frozen）、evidence（出处）、confirmed_by（人确认，两条规则共用）—— Agent 不许自动填。
+    // 下游链路：req.js check → constraints derive → electrical.js
+    //   via_annular_* → constraints.electrical.viaAnnularMin → E006（过孔环距）
+    //   pad_annular_* → constraints.electrical.padAnnularMin → E010（通孔焊盘环距）
+    // 不填时对应门禁保持 fail-closed（E006 另有 PCB DRC 覆盖证明的例外，E010 没有）。
     electrical_rules: {
       via_annular_min_mil: null,
       via_annular_source: null,
       via_annular_evidence: null,
+      pad_annular_min_mil: null,
+      pad_annular_source: null,
+      pad_annular_evidence: null,
       confirmed_by: null,
     },
   };
@@ -331,30 +336,41 @@ function checkMech(req) {
     }
   }
 
-  // electrical_rules 显式电气规则体检（S1 → constraints → electrical.js E006 的通道）
+  // electrical_rules 显式电气规则体检（S1 → constraints → electrical.js E006/E010 的通道）
+  // via_annular_* 与 pad_annular_* 校验完全同构；confirmed_by 是两条规则共用的人工确认字段。
   const er = getPath(req, 'electrical_rules');
   if (er !== undefined && er !== null) {
     if (typeof er !== 'object' || Array.isArray(er)) {
-      missing.push({ key: 'electrical_rules', q: 'electrical_rules 必须是对象（含 via_annular_min_mil / via_annular_source / via_annular_evidence / confirmed_by）', group: '电气规则' });
+      missing.push({ key: 'electrical_rules', q: 'electrical_rules 必须是对象（含 via_annular_min_mil / via_annular_source / via_annular_evidence / pad_annular_min_mil / pad_annular_source / pad_annular_evidence / confirmed_by）', group: '电气规则' });
     } else {
-      const v = er.via_annular_min_mil;
-      const provided = !(v === null || v === undefined || v === '');
-      if (provided) {
-        const n = Number(v);
-        if (!Number.isFinite(n) || n <= 0) {
-          missing.push({ key: 'electrical_rules.via_annular_min_mil', q: `via_annular_min_mil 必须是正有限数值（mil），实际 ${JSON.stringify(v)}。0 与负数非法 —— 要表达"不设阈值"请留 null`, group: '电气规则' });
+      const ER_RULES = [
+        { prefix: 'via_annular', code: 'E006' },
+        { prefix: 'pad_annular', code: 'E010' },
+      ];
+      const isProvided = (k) => !(er[k] === null || er[k] === undefined || er[k] === '');
+      const anyThreshold = ER_RULES.some((r) => isProvided(`${r.prefix}_min_mil`));
+      for (const rule of ER_RULES) {
+        const minKey = `${rule.prefix}_min_mil`;
+        const srcKey = `${rule.prefix}_source`;
+        const evKey = `${rule.prefix}_evidence`;
+        const v = er[minKey];
+        if (isProvided(minKey)) {
+          const n = Number(v);
+          if (!Number.isFinite(n) || n <= 0) {
+            missing.push({ key: `electrical_rules.${minKey}`, q: `${minKey} 必须是正有限数值（mil），实际 ${JSON.stringify(v)}。0 与负数非法 —— 要表达"不设阈值"请留 null`, group: '电气规则' });
+          }
+          if (!['user', 'frozen'].includes(er[srcKey])) {
+            missing.push({ key: `electrical_rules.${srcKey}`, q: `填了 ${minKey} 就必须给 ${srcKey}（"user" 或 "frozen"）—— 阈值来源必须可追溯，Agent 不许猜`, group: '电气规则' });
+          }
+          if (empty(er[evKey])) {
+            missing.push({ key: `electrical_rules.${evKey}`, q: `填了 ${minKey} 就必须给 ${evKey}（出处：用户原话/制造厂规格/冻结记录）`, group: '电气规则' });
+          }
+          if (empty(er.confirmed_by)) {
+            missing.push({ key: 'electrical_rules.confirmed_by', q: `填了 ${minKey} 就必须给 confirmed_by（人确认后写入用户名/日期）。Agent 不许自己确认`, group: '电气规则' });
+          }
+        } else if (!empty(er[srcKey]) || !empty(er[evKey]) || (!anyThreshold && !empty(er.confirmed_by))) {
+          notes.push(`electrical_rules 未提供 ${minKey}（null），但填了 source/evidence/confirmed_by 之一 —— 请要么补全阈值，要么把多余字段清回 null；constraints derive 只在阈值非空时传播。`);
         }
-        if (!['user', 'frozen'].includes(er.via_annular_source)) {
-          missing.push({ key: 'electrical_rules.via_annular_source', q: '填了 via_annular_min_mil 就必须给 via_annular_source（"user" 或 "frozen"）—— 阈值来源必须可追溯，Agent 不许猜', group: '电气规则' });
-        }
-        if (empty(er.via_annular_evidence)) {
-          missing.push({ key: 'electrical_rules.via_annular_evidence', q: '填了 via_annular_min_mil 就必须给 via_annular_evidence（出处：用户原话/制造厂规格/冻结记录）', group: '电气规则' });
-        }
-        if (empty(er.confirmed_by)) {
-          missing.push({ key: 'electrical_rules.confirmed_by', q: '填了 via_annular_min_mil 就必须给 confirmed_by（人确认后写入用户名/日期）。Agent 不许自己确认', group: '电气规则' });
-        }
-      } else if (!empty(er.via_annular_source) || !empty(er.via_annular_evidence) || !empty(er.confirmed_by)) {
-        notes.push('electrical_rules 未提供 via_annular_min_mil（null），但填了 source/evidence/confirmed_by 之一 —— 请要么补全阈值，要么把多余字段清回 null；constraints derive 只在阈值非空时传播。');
       }
     }
   }

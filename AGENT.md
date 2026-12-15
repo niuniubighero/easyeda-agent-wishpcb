@@ -31,7 +31,7 @@
 | `pcb-requirements` | S1 需求 / S2 选型 | 采集非电气需求、结构化布局约束（`placement[]`）、器件选型、冻结关键件尺寸 |
 | `pcb-exec` | S3/S3.5/S4.5 原生执行 | 嘉立创/EasyEDA Pro CLI 安全桥：白名单写入、身份守卫、可验证备份、DRC/网表/铜/覆铜读回、run 级证据 |
 | `pcb-placement` | S3.5 布局候选 | 四级约束（L0 冻结/L1 功能/L2 可布性/L3 美观）、多候选生成、字典序评分、布线失败→布局提案（C/P 系列） |
-| `pcb-layout-rules` | S4/S4.5 门禁 | 机械 M001–M016、电气 E001–E009、美观 A001–A008 |
+| `pcb-layout-rules` | S4/S4.5 门禁 | 机械 M001–M016、电气 E001–E010、美观 A001–A008 |
 | `pcb-design-review` | S5 交付评审 | 跨交付物一致性、版本漂移、文档残留、fresh verdict、P0/P1 ledger、三文档同步（R001–R023，只读） |
 | `pcb-flow` | 编排 | 阶段判定、交接物完整性、时序倒挂、跳阶段、native-v2 证据门禁（F001–F030） |
 
@@ -40,7 +40,7 @@
 ```
 S1 需求 ─► S2 选型冻结 ─► S3 原理图生成/盲审 ─► S3.5 PCB 布局候选 ─► S4 机械门禁 ─► S4.5 布线/铺铜/电气/美观 ─► S5 评审/三文档 ─► S6 纸样与打样
 req.json   selection.lock  design.json            pcb/*.epcb2          mech=0 error    route completed              review/pkg/verdict    人工
-constraints.json(frozen)   exec/sch-drc.json       pcb-dump.json        M013-M016       E001-E009 / A001-A008        ledger/docs-sync       1:1 纸样
+constraints.json(frozen)   exec/sch-drc.json       pcb-dump.json        M013-M016       E001-E010 / A001-A008        ledger/docs-sync       1:1 纸样
                            review/sch-review.json  layout/score.json
 ```
 
@@ -87,7 +87,7 @@ node tools/bootstrap.js
 4. 官方 skill 先 clone 进**主目标**（已装官方 skill 最多的那个），再复制到其余目标。
    `easyeda-cli`、`easyeda-eprj3` 必需；`easyeda-api-skill` 建议；
    `easyeda-format-skill`、`easyeda-schematic-review` 可选。已有的**一律不覆盖**
-5. 装本套件 6 个 skill 到**每一个**目标，然后跑当前安装目录里的领域用例 + 35 个装配器用例（源码当前为 366 个领域用例；安装目录以重新 bootstrap 后的实际输出为准）
+5. 装本套件 6 个 skill 到**每一个**目标，然后跑当前安装目录里的领域用例 + 35 个装配器用例（源码当前为 404 个领域用例；安装目录以重新 bootstrap 后的实际输出为准）
 6. 装**立创商城 skill**（`lcsc-agent`，官方 zip 分发）到每一个目标：解压技能包 → 写凭据
    → `tools/list` 自检 13 个工具。**S2 选型靠它拿真实价格，装不上会报红**
 
@@ -154,7 +154,7 @@ node <skills 根>/pcb-flow/tests/all.js
 
 `<skills 根>` 用 bootstrap 报出来的实际目录，例如 `~/.claude/skills` 或 `~/.workbuddy/skills`。
 
-**期望：源码当前为 `合计：366 通过 / 0 失败`；安装目录重新 bootstrap 后以该目录实际输出为准。**
+**期望：源码当前为 `合计：404 通过 / 0 失败`；安装目录重新 bootstrap 后以该目录实际输出为准。**
 
 - 全绿 → 报告完成，附上六层职责一句话总结。
 - 有失败 → **如实报告失败条数与内容**，不要粉饰。常见原因：Node 版本过低、缺 `easyeda-eprj3`、目标目录权限。

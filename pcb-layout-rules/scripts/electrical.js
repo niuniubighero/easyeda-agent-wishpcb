@@ -18,6 +18,7 @@ const RULES = {
   E007: { level: 'error', text: '覆铜未重建或未读回真实填充' },
   E008: { level: 'error', text: '铜对象读回不完整或被截断' },
   E009: { level: 'error', text: '关键电源回路连续性证据不足或不通过' },
+  E010: { level: 'error', text: '通孔焊盘环距不满足显式阈值，或证据不足以判定' },
 };
 
 const EXPLAIN = {
@@ -30,6 +31,7 @@ const EXPLAIN = {
   E007: '只有覆铜边框不够，必须读回 PCB_PrimitivePoured 的实际填充区域。',
   E008: 'counts 必须等于实际数组长度，且不得带 truncated 标记。',
   E009: '关键电源回路必须引用需求/设计中的明确对象；没有对应需求时标 not-applicable，不得把未知当通过。',
+  E010: '通孔焊盘环距 = (min(shapeWidth, shapeHeight) − holeMaxDim) / 2，这是**保守下界**（用最小外形边对最大孔维度）。只对 mount=through-hole 且 metallization=true 的焊盘判定；阈值只能来自 constraints.electrical.padAnnularMin（req.electrical_rules 的 pad_annular_* 三件套 + 人确认），source 必须是 user/frozen。mount=unknown、偏心孔、POLYGON 外形、几何 getError、字段缺失一律"无法判定"并阻断，不估算；没有显式阈值时 fail-closed（P3.2 已实测默认 JLCPCB 两层板配置的 DRC groups 里没有环距组）。本项不覆盖 via 环距，那是 E006。',
 };
 
 function arg(name) { const i = process.argv.indexOf(`--${name}`); return i > -1 ? process.argv[i + 1] : null; }
@@ -149,8 +151,102 @@ function pcbDrcRingCoverage(pcbDrcFile) {
   };
 }
 
-function dist2(a, b) { return (a.x - b.x) ** 2 + (a.y - b.y) ** 2; }
+// ---------------------------------------------------------------- E010 通孔焊盘环距
+function num(v) {
+  return typeof v === 'number' && Number.isFinite(v) ? v : null;
+}
 
+/**
+ * E010 的阈值只有一个合法来源：constraints.electrical.padAnnularMin
+ * （由 req.json 的 electrical_rules.pad_annular_* 三件套经 constraints derive 传播）。
+ * 四件套缺一即视为"没有阈值" → 走 fail-closed 分支，不用 lock / design-rules / 默认值兜底。
+ */
+function resolvePadAnnularMin(constraints) {
+  const container = constraints && constraints.electrical && typeof constraints.electrical === 'object'
+    ? constraints.electrical : null;
+  const t = container ? container.padAnnularMin : null;
+  if (!t || typeof t !== 'object' || Array.isArray(t)) return null;
+  const value = num(t.value);
+  if (value === null || value <= 0) return null;
+  if (t.unit !== 'mil') return null;
+  if (!['user', 'frozen'].includes(t.source)) return null;
+  if (typeof t.evidence !== 'string' || !t.evidence.trim()) return null;
+  if (typeof t.confirmed_by !== 'string' || !t.confirmed_by.trim()) return null;
+  return { value, source: t.source, evidence: t.evidence, confirmed_by: t.confirmed_by };
+}
+
+/**
+ * 孔的最大维度（mil）。保守取法：
+ *   ROUND → 直径；RECT（方孔）→ 边长；SLOT → max(槽宽, 槽长)；ROUND_RECT → max(宽, 长)。
+ * 环距用 (min(shapeWidth, shapeHeight) − holeMaxDim) / 2，即"最小外形边 × 最大孔维度"，
+ * 是真实环距的**下界**：真实值只会更大，不会更小，所以判过就不会漏。
+ */
+function holeMaxDim(p) {
+  const d = num(p.holeDiameter);
+  const l = num(p.holeLength);
+  switch (p.holeType) {
+    case 'ROUND':
+    case 'RECT':
+      return d;
+    case 'SLOT':
+    case 'ROUND_RECT':
+      return d !== null && l !== null ? Math.max(d, l) : null;
+    default:
+      return null;
+  }
+}
+
+/**
+ * 单个金属化通孔焊盘的环距判定。
+ * 返回 { ok:true, ring, holeMaxDim } 或 { ok:false, reason }（无法判定 → 上层阻断，不估算）。
+ */
+function padAnnularRing(p) {
+  if (p.shapeSupported !== true) {
+    return { ok: false, reason: `shapeSupported=${JSON.stringify(p.shapeSupported)}（外形 ${JSON.stringify(p.shapeKind)} 不支持尺寸推导）` };
+  }
+  if (!['ROUND', 'RECT', 'SLOT', 'ROUND_RECT'].includes(p.holeType)) {
+    return { ok: false, reason: `holeType=${JSON.stringify(p.holeType)} 不在 ROUND/RECT/SLOT/ROUND_RECT 内` };
+  }
+  const w = num(p.shapeWidth);
+  const h = num(p.shapeHeight);
+  if (w === null || h === null || w <= 0 || h <= 0) {
+    return { ok: false, reason: `shapeWidth/shapeHeight 缺失或非正数（${JSON.stringify(p.shapeWidth)}×${JSON.stringify(p.shapeHeight)}）` };
+  }
+  const hd = holeMaxDim(p);
+  if (hd === null || !(hd > 0)) {
+    return { ok: false, reason: `孔尺寸无法解析（holeDiameter=${JSON.stringify(p.holeDiameter)}, holeLength=${JSON.stringify(p.holeLength)}）` };
+  }
+  const ox = num(p.holeOffsetX);
+  const oy = num(p.holeOffsetY);
+  if (ox === null || oy === null) {
+    return { ok: false, reason: `holeOffsetX/Y 未获取（${JSON.stringify(p.holeOffsetX)}, ${JSON.stringify(p.holeOffsetY)}），无法确认孔是否居中` };
+  }
+  if (ox !== 0 || oy !== 0) {
+    return { ok: false, reason: `孔偏心（holeOffsetX=${ox}, holeOffsetY=${oy}），居中假设不成立，环距无法用 (min边−孔)/2 计算` };
+  }
+  if (p.getError && typeof p.getError === 'object') {
+    const geoKeys = Object.keys(p.getError).filter((k) => /Pad|Hole|Shape|X|Y|Rotation/i.test(k));
+    if (geoKeys.length) {
+      return { ok: false, reason: `几何 getter 读取失败（${geoKeys.join(', ')}：${geoKeys.map((k) => p.getError[k]).join(' | ')}）` };
+    }
+  }
+  const ring = (Math.min(w, h) - hd) / 2;
+  if (!Number.isFinite(ring)) return { ok: false, reason: '环距计算结果非有限数' };
+  return { ok: true, ring, holeMaxDim: hd, minSide: Math.min(w, h) };
+}
+
+/** PCB DRC 里明确报出的 pad annular / ring 类违规（复用 E006 的 RING_RULE_RE）。 */
+function padAnnularDrcViolations(pcbDrcFile) {
+  if (!pcbDrcFile) return { violations: [], parseable: false, reason: '缺 exec/pcb-drc.json' };
+  const result = pcbDrcFile.result;
+  if (!result || typeof result !== 'object' || !Array.isArray(result.violations)) {
+    return { violations: [], parseable: false, reason: 'PCB DRC 结果格式无法解析' };
+  }
+  const hits = result.violations.filter((v) => v && RING_RULE_RE.test([v.ruleName, v.errorType, v.explanation].join(' ')));
+  return { violations: hits, parseable: true, reason: null };
+}
+
+function dist2(a, b) { return (a.x - b.x) ** 2 + (a.y - b.y) ** 2; }
 class DSU {
   constructor() { this.p = new Map(); }
   find(x) { if (!this.p.has(x)) this.p.set(x, x); let r = x; while (this.p.get(r) !== r) r = this.p.get(r); while (this.p.get(x) !== x) { const n = this.p.get(x); this.p.set(x, r); x = n; } return r; }
@@ -184,13 +280,16 @@ function topologyFindings(copper, toleranceMil = 10) {
   };
 
   const dsu = new DSU();
-  for (const o of copper.lines || []) addLineLike('line', o);
-  for (const o of copper.arcs || []) {
+  // 防御：字段缺失或不是数组时按空数组处理（结构非法由 E008/E010 报错），
+  // 否则 for..of 会抛 TypeError，整个门禁连 JSON 都输出不了。
+  const arr = (v) => (Array.isArray(v) ? v : []);
+  for (const o of arr(copper.lines)) addLineLike('line', o);
+  for (const o of arr(copper.arcs)) {
     if (Number.isFinite(o.startX) && Number.isFinite(o.startY) && Number.isFinite(o.endX) && Number.isFinite(o.endY)) addLineLike('arc', o);
     else addPoint(o.net, 'arc', o.id, o.x, o.y);
   }
-  for (const o of copper.vias || []) addPoint(o.net, 'via', o.id, o.x, o.y);
-  for (const o of copper.pads || []) addPoint(o.net, 'pad', o.id, o.x, o.y);
+  for (const o of arr(copper.vias)) addPoint(o.net, 'via', o.id, o.x, o.y);
+  for (const o of arr(copper.pads)) addPoint(o.net, 'pad', o.id, o.x, o.y);
 
   for (const p of points) {
     if (!p.net) {
@@ -244,7 +343,7 @@ function topologyFindings(copper, toleranceMil = 10) {
 function check(opts) {
   const findings = [];
   const notes = [];
-  const add = (code, msg, fix, evidence = []) => findings.push({ code, level: RULES[code].level, msg, fix, evidence });
+  const add = (code, msg, fix, evidence = [], extra = {}) => findings.push({ code, level: RULES[code].level, msg, fix, evidence, ...extra });
   const runDir = resolveEvidence(opts);
   if (!runDir) {
     add('E002', '找不到原生执行证据（.wishpcb/current.json 或 --evidence）', '先运行 pcb-exec run 生成 exec/ 证据；legacy 模式不得假装电气通过', ['.wishpcb/current.json']);
@@ -404,13 +503,118 @@ function check(opts) {
   } else if (!copper) {
     add('E009', '缺铜拓扑证据，无法验证关键电源回路', '先运行 pcb.exportEvidence');
   } else {
-    const netSet = new Set([...(copper.pads || []), ...(copper.lines || []), ...(copper.vias || [])].map((o) => String(o.net || '')));
+    const asArr = (v) => (Array.isArray(v) ? v : []);
+    const netSet = new Set([...asArr(copper.pads), ...asArr(copper.lines), ...asArr(copper.vias)].map((o) => String(o.net || '')));
     for (const loop of loops) {
       const nets = loop.nets || [];
       if (!nets.length) { add('E009', `电源回路 ${loop.name || '未命名'} 未声明 nets`, '补齐回路网络'); continue; }
       const missing = nets.filter((n) => !netSet.has(String(n)));
       if (missing.length) add('E009', `电源回路 ${loop.name || '未命名'} 的网络在真实铜中缺失：${missing.join(',')}`, '检查布线/铺铜/网表导入');
       if (!loop.returnPath) add('E009', `电源回路 ${loop.name || '未命名'} 未声明回流路径`, '补齐输入/输出/回流路径证据');
+    }
+  }
+
+  // E010：through-hole pad annular（通孔焊盘环距）。保守 fail-closed，不覆盖 via 环距（E006）。
+  {
+    const padThreshold = resolvePadAnnularMin(constraints);
+    const padList = copper && Array.isArray(copper.pads) ? copper.pads : null;
+    const padEvidence = ['exec/copper.json'];
+
+    if (!copper || !padList) {
+      // a. 证据缺失：不得假设"没有通孔焊盘"
+      add('E010', !copper
+        ? '缺 exec/copper.json，无法确认是否存在通孔焊盘'
+        : 'exec/copper.json 的 pads 不是数组，无法确认是否存在通孔焊盘',
+      '运行 pcb.dump / pcb.exportEvidence 导出真实铜对象；不得把证据缺失误判为无通孔焊盘', padEvidence);
+    } else {
+      const unknownMount = padList.filter((p) => p && p.mount === 'unknown');
+      const missingMount = padList.filter((p) => p && p.mount === undefined);
+      if (unknownMount.length || missingMount.length) {
+        // b. mount 未知：旧证据或 getter 失败，绝不默认当 SMD 跳过
+        const sample = [...unknownMount, ...missingMount].slice(0, 5).map((p) => `${p.designator || ''}.${p.number || ''}(${p.id || ''})`).join(', ');
+        add('E010', `${unknownMount.length + missingMount.length} 个焊盘的 mount 为 unknown/缺失（${sample}），无法区分 SMD 与 through-hole`,
+          '重新运行 pcb.dump / pcb.exportEvidence 导出带 getState_Hole 的焊盘几何；旧证据不得默认当 SMD 跳过', padEvidence);
+      } else {
+        const thPads = padList.filter((p) => p && p.mount === 'through-hole');
+        const plated = thPads.filter((p) => p.metallization === true);
+        const nonPlated = thPads.filter((p) => p.metallization === false);
+        const metalUnknown = thPads.filter((p) => p.metallization !== true && p.metallization !== false);
+
+        // d. metallization 未获取 → 阻断（getter 失败不得当作非金属化而跳过）
+        if (metalUnknown.length) {
+          add('E010', `${metalUnknown.length} 个通孔焊盘的 metallization 未获取（${metalUnknown.slice(0, 5).map((p) => `${p.designator || ''}.${p.number || ''}`).join(', ')}），无法判断是否金属化孔壁`,
+            '重新导出 copper 证据，确保 getState_Metallization 有值；未获取不得当作非金属化跳过', padEvidence);
+        }
+        // d. 非金属化孔：逐个记 not-applicable note，不阻断（无真实样本）
+        for (const p of nonPlated) {
+          notes.push({
+            code: 'E010', status: 'not-applicable', scope: 'non-plated-hole',
+            pad: p.id || null, designator: p.designator || null, net: p.net || null, padType: p.padType === undefined ? null : p.padType,
+            msg: '非金属化孔（metallization=false）不参与环距判定；本分支无真实样本，仅按 not-applicable 记录，不阻断。',
+            evidence: padEvidence,
+          });
+        }
+
+        if (!plated.length && !metalUnknown.length) {
+          // c. 没有"金属化 + 通孔"的焊盘 → not-applicable（不是 error）
+          notes.push({
+            code: 'E010', status: 'not-applicable',
+            throughHolePads: thPads.length, nonPlatedPads: nonPlated.length,
+            thresholdMil: padThreshold ? padThreshold.value : null,
+            source: padThreshold ? padThreshold.source : 'none',
+            msg: thPads.length
+              ? `真实铜证据中有 ${thPads.length} 个通孔焊盘，但没有 metallization=true 的，E010 不适用。本判定不覆盖 via 环距（由 E006 负责）。`
+              : '真实铜证据中没有 mount=through-hole 且 metallization=true 的焊盘，E010 不适用。本判定不覆盖 via 环距（由 E006 负责）。',
+            evidence: padEvidence,
+          });
+        } else if (plated.length && padThreshold) {
+          // e. 有显式阈值 → 逐个金属化通孔焊盘做几何判定
+          notes.push({
+            code: 'E010', status: 'geometric-check',
+            source: padThreshold.source, thresholdMil: padThreshold.value,
+            evidence: padThreshold.evidence, confirmedBy: padThreshold.confirmed_by,
+            platedThroughHolePads: plated.length, nonPlatedPads: nonPlated.length,
+            msg: '环距 = (min(shapeWidth, shapeHeight) − holeMaxDim) / 2，保守下界；holeMaxDim：ROUND/RECT 取直径或边长，SLOT/ROUND_RECT 取 max(宽, 长)。',
+          });
+          for (const p of plated) {
+            const label = `${p.designator || ''}.${p.number || ''}(${p.id || ''})`.replace(/^\./, '');
+            const geo = padAnnularRing(p);
+            if (!geo.ok) {
+              add('E010', `通孔焊盘 ${label} 环距无法判定：${geo.reason}`,
+                '补齐真实焊盘几何（shapeSupported/holeType/holeDiameter/holeOffset）后重新导出；不得估算，也不得跳过', padEvidence);
+              continue;
+            }
+            if (geo.ring + 1e-9 < padThreshold.value) {
+              add('E010', `通孔焊盘 ${label} 环距 ${geo.ring.toFixed(3)}mil 小于 ${padThreshold.source} 阈值 ${padThreshold.value}mil（min边 ${geo.minSide}mil − 孔 ${geo.holeMaxDim}mil，除以 2）`,
+                '加大焊盘外形或减小孔径；阈值来源见 constraints.electrical.padAnnularMin', padEvidence,
+              {
+                pad: p.id || null, designator: p.designator || null, net: p.net || null,
+                padType: p.padType === undefined ? null : p.padType,
+                ringMil: Number(geo.ring.toFixed(4)), thresholdMil: padThreshold.value,
+                thresholdSource: padThreshold.source, holeType: p.holeType || null,
+              });
+            } else if (p.padType === 1 || p.padType === 2) {
+              // padType=1 测试点 / 2 标识点：无真实样本，不豁免，只记录
+              notes.push({
+                code: 'E010', status: 'pad-type-recorded', pad: p.id || null, designator: p.designator || null,
+                padType: p.padType, ringMil: Number(geo.ring.toFixed(4)), thresholdMil: padThreshold.value,
+                msg: `padType=${p.padType}（${p.padType === 1 ? '测试点' : '标识点'}）照常判定，未豁免；豁免只能由用户改规则，代码不默认放行。`,
+                evidence: padEvidence,
+              });
+            }
+          }
+        } else if (plated.length) {
+          // f. 无显式阈值：DRC 明确报了环距违规 → 阻断；否则沿用 P3.2 结论 fail-closed
+          const drc = padAnnularDrcViolations(pcbDrcFile);
+          if (drc.violations.length) {
+            add('E010', `PCB DRC 明确报出 ${drc.violations.length} 条 pad annular / ring 类违规，而缺显式 pad_annular_min_mil 阈值`,
+              '按 DRC 明细修复，并在 req.json 的 electrical_rules 提供 pad_annular_min_mil 三件套（source/evidence + 人确认）', ['exec/pcb-drc.json', ...padEvidence]);
+          } else {
+            add('E010', `有 ${plated.length} 个金属化通孔焊盘，但缺显式 pad_annular_min_mil 阈值（PCB DRC 覆盖证明${drc.parseable ? '也未提供环距违规' : `不可用：${drc.reason}`}）`,
+              '在 req.json 的 electrical_rules 填 pad_annular_min_mil + pad_annular_source(user|frozen) + pad_annular_evidence + confirmed_by，重跑 constraints derive；默认 JLCPCB 两层板配置的 DRC groups 无环距组（P3.2 实测），不得用 DRC 通过冒充环距合格', padEvidence);
+          }
+        }
+      }
     }
   }
 

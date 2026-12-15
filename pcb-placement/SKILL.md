@@ -50,11 +50,12 @@ metadata:
 人只在初定义参与，但初定义必须真的被确认过 —— Agent 不许自己确认 L0。
 
 **`electrical` 不是布局约束。** `constraints derive` 会把 `req.json` 的
-`electrical_rules.via_annular_min_mil`（非空时）原样传播成
-`electrical.viaAnnularMin = { value, unit:"mil", source, evidence, confirmed_by }`，
-本层只校验它的结构（C033 缺人确认 / C034 值或来源非法），不参与候选生成与评分 ——
-消费方是 `pcb-layout-rules` 的 `electrical.js`（E006 过孔环距）。字段含义见
-`references/constraints-schema.md`。
+`electrical_rules.via_annular_min_mil` / `pad_annular_min_mil`（非空时）原样传播成
+`electrical.viaAnnularMin` / `electrical.padAnnularMin`，二者都是
+`{ value, unit:"mil", source, evidence, confirmed_by }`，`confirmed_by` 共用 req 里的同一字段。
+本层只校验结构（via：C033 缺人确认 / C034 值或来源非法；pad：C035 / C036），
+不参与候选生成与评分 —— 消费方是 `pcb-layout-rules` 的 `electrical.js`
+（E006 过孔环距、E010 通孔焊盘环距）。字段含义见 `references/constraints-schema.md`。
 
 ## dump 输入格式（legacy 与 native）
 
@@ -146,6 +147,8 @@ node $S/placement.js explain C003
 | **C030–C032** | warn/penalty | L1 贴近与隔离要求 |
 | **C033** | error | `electrical.viaAnnularMin` 缺 `confirmed_by` —— 显式阈值必须由人确认 |
 | **C034** | error | `electrical.viaAnnularMin` 的 value/unit/source/evidence 非法（含 `null`、`0`、`agent-guess`） |
+| **C035** | error | `electrical.padAnnularMin` 缺 `confirmed_by` —— 通孔焊盘环距阈值必须由人确认 |
+| **C036** | error | `electrical.padAnnularMin` 的 value/unit/source/evidence 非法（含 `null`、`0`、`agent-guess`） |
 | **C040/C041** | error | 一个候选都没生成 / 所有候选都违反 L0 |
 | **C050** | error | 候选落板后预测与实际铜皮不一致 |
 | **P000** | warn | 没有任何可执行布局提案 —— 失败归因不在布局 |
@@ -260,5 +263,5 @@ J2/U1 正是这种情况，7 轮重布死磕布线器参数，系统从没提出
 node $SKILLS/pcb-placement/tests/run.js
 ```
 
-55 个用例，全部用合成 fixture（`tests/lib/fixtures.js`）写在系统临时目录，跑完清理，
+64 个用例，全部用合成 fixture（`tests/lib/fixtures.js`）写在系统临时目录，跑完清理，
 **绝不读写真实工程**。每个用例断言具体 code 或 exit code；断言"没有报错"等于没测。

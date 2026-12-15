@@ -1,4 +1,4 @@
-# 电气验收规则（E001–E009）
+# 电气验收规则（E001–E010）
 
 电气门禁只消费 `pcb-exec` 写入 `.wishpcb/runs/<run-id>/exec/` 的原始证据。它不启动客户端、不访问网络、不修改工程，也不把未知当通过。
 
@@ -9,10 +9,11 @@
 | E003 | 布线终态为 `completed` 且 `unroutedCount=0`；`manual-required` / `unknown` 都不是完成。2026-12-15 起要求真实飞线证据：`ratlineCalculatingStatus` 必须为 `active`、`ratlineTruncated` 不得为 true、`unroutedCountSource` 必须存在（`total` 或完整翻页的 `items`）；`unroutedCount` 必须可解析为数值，缺失/`null` 一律阻断。**空 `items` 不等于 0 飞线**（实测 `getRatlines({cursor:'99'})` 返回 `items:[]` 而 `total:2`） | `exec/route-result.json` |
 | E004 | 原理图/PCB 网表差异数组长度为 0 | `exec/netlist-diff.json` |
 | E005 | 真实铜拓扑无空网络浮铜、无不同网络坐标接触、焊盘按网络连通；有真实覆铜填充时允许由覆铜连通 | `exec/copper.json`、`exec/pour.json` |
-| E006 | 当前仅覆盖 via 环距，不覆盖 through-hole pad annular。判定链：① `design-rules.json` 损坏 → 阻断；② PCB DRC 明确报环距相关违规 → 阻断，即使 `copper.vias=[]`；③ 缺 `copper.json` 或缺 `copper.vias` 数组 → 阻断，不能假设无过孔；④ `copper.vias.length=0` → `not-applicable` note，不作为 error；⑤ 有过孔且取得显式 `viaAnnularMinMil`（client-rule-configuration / user / frozen）→ 按 `(外径 - 孔径)/2` 做几何检查并记录 source；⑥ 有过孔、无显式阈值但完整 `PCB_Drc.checkDetailed` 结果 `failedItems=0`、包含 groups、且 groups/违规明细能证明覆盖 `annular / Pad Hole Ring / Hole Ring / Via Ring / 环距 / 孔环` 且无相关违规 → 按 `pcbDrc` 证据通过，并在 notes 说明独立阈值未获取；⑦ 有过孔但无法证明覆盖且无显式阈值 → 按“未获取”阻断。不得把 `Physical Error` 猜成环距组，不得从默认过孔尺寸推算，也不得猜制造厂阈值 | `exec/design-rules.json`、`exec/pcb-drc.json`、`exec/copper.json`、可选 `selection.lock.json` / `constraints.json` |
+| E006 | 仅覆盖 via 环距，不覆盖 through-hole pad annular（后者由 E010 负责）。判定链：① `design-rules.json` 损坏 → 阻断；② PCB DRC 明确报环距相关违规 → 阻断，即使 `copper.vias=[]`；③ 缺 `copper.json` 或缺 `copper.vias` 数组 → 阻断，不能假设无过孔；④ `copper.vias.length=0` → `not-applicable` note，不作为 error；⑤ 有过孔且取得显式 `viaAnnularMinMil`（client-rule-configuration / user / frozen）→ 按 `(外径 - 孔径)/2` 做几何检查并记录 source；⑥ 有过孔、无显式阈值但完整 `PCB_Drc.checkDetailed` 结果 `failedItems=0`、包含 groups、且 groups/违规明细能证明覆盖 `annular / Pad Hole Ring / Hole Ring / Via Ring / 环距 / 孔环` 且无相关违规 → 按 `pcbDrc` 证据通过，并在 notes 说明独立阈值未获取；⑦ 有过孔但无法证明覆盖且无显式阈值 → 按“未获取”阻断。不得把 `Physical Error` 猜成环距组，不得从默认过孔尺寸推算，也不得猜制造厂阈值 | `exec/design-rules.json`、`exec/pcb-drc.json`、`exec/copper.json`、可选 `selection.lock.json` / `constraints.json` |
 | E007 | 每个覆铜边框都有对应 `PCB_PrimitivePoured` 填充且 `fillCount > 0` | `exec/pour.json`、`exec/copper.json` |
 | E008 | `counts` 与实际数组长度一致，且没有 `truncated` 标记 | `exec/copper.json` |
 | E009 | `design.json` 声明的关键电源回路网络必须出现在真实铜中并具备回流路径；未声明时记 warn/not-applicable | `design.json`、`exec/copper.json`、`exec/netlist-diff.json` |
+| E010 | 金属化通孔焊盘环距 ≥ 显式阈值；阈值缺失或几何不足以判定时 fail-closed 阻断（判定链见下） | `exec/copper.json`、`constraints.json`（`electrical.padAnnularMin`）、`exec/pcb-drc.json` |
 
 ## 用法
 
@@ -107,3 +108,81 @@ through-hole pad annular 所需的输入齐了，但 **E010 本阶段未启用**
 （优先 `total`，无 `total` 才用完整翻页的累计条数）为 0。任何 `null` / `undefined` / `UNSUPPORTED` /
 `inactive` / 截断 / 结构解析不了都是 `unknown`，一律阻断。完整契约见
 `pcb-exec/references/ratline-evidence.md`。
+
+## E010 通孔焊盘环距（through-hole pad annular）
+
+E006 只管 via 环距；E010 管**金属化通孔焊盘**的环距。两者互不替代：`copper.vias=[]`
+不能证明焊盘环距合格，全 SMD 板也不会触发 E010。
+
+### 阈值来源（唯一）
+
+`constraints.electrical.padAnnularMin = { value, unit:"mil", source, evidence, confirmed_by }`，
+由 `req.json` 的 `electrical_rules.pad_annular_min_mil / pad_annular_source / pad_annular_evidence`
+加上共用的 `confirmed_by` 经 `constraints derive` 传播而来（`constraints check` 用 C035/C036 把守）。
+四件套缺一即视为"没有阈值" → 走 fail-closed 分支。**不读 lock、不读 design-rules、不用 CLI 传参、
+不用默认值** —— 客户端规则配置里没有独立的 pad annular 字段（P3.2 已实测），猜一个等于给假绿背书。
+
+### 判定链（顺序执行，保守 fail-closed）
+
+| 步 | 条件 | 结果 |
+|---|---|---|
+| a | 缺 `exec/copper.json`，或 `copper.pads` 不是数组 | **阻断**：无法确认是否存在通孔焊盘，不得假设没有 |
+| b | 任一焊盘 `mount='unknown'` 或缺 `mount` 字段 | **阻断**：旧证据/getter 失败不得默认当 SMD 跳过 |
+| c | 没有 `mount='through-hole'` 且 `metallization=true` 的焊盘 | `not-applicable` note（**不是 error**），msg 说明本项不覆盖 via 环距 |
+| d | 通孔焊盘 `metallization=false` | 逐个 `not-applicable` note，不阻断（非金属化孔无环距要求；**无真实样本**） |
+| d | 通孔焊盘 `metallization` 为 null/缺失 | **阻断**：未获取不得当作非金属化而跳过 |
+| e | 有合法显式阈值 | 对每个金属化通孔焊盘做几何判定（见下），不足则 error |
+| f | 无显式阈值，但 PCB DRC 明确报出 pad annular / ring 类违规 | **阻断**，并引用 DRC 违规条数 |
+| f | 无显式阈值且 DRC 无相关违规 | **阻断**（fail-closed）：P3.2 实测默认 JLCPCB 两层板配置的 DRC groups 里没有环距组，"DRC 通过"不等于环距合格 |
+
+### 环距公式（保守下界）
+
+```text
+环距(mil) = ( min(shapeWidth, shapeHeight) − holeMaxDim ) / 2
+
+holeMaxDim：ROUND      → holeDiameter（直径）
+            RECT       → holeDiameter（方孔边长）
+            SLOT       → max(holeDiameter 槽宽, holeLength 槽长)
+            ROUND_RECT → max(holeDiameter 宽, holeLength 长)
+```
+
+用"最小外形边 × 最大孔维度"是**保守下界**：真实环距只会更大，不会更小，所以判过就不会漏判。
+代价是异形焊盘（长条 SLOT、圆角矩形）可能比真实情况更严格 —— 这是有意的，放宽需要用户改规则。
+
+**只有满足全部前提才做几何判定**，否则一律阻断并写明"无法判定"，不估算：
+`shapeSupported === true`、`holeType ∈ {ROUND, RECT, SLOT, ROUND_RECT}`、`holeDiameter` 为正数、
+`holeOffsetX === 0 && holeOffsetY === 0`（孔必须居中）、无影响几何的 `getError`。
+偏心孔之所以阻断：`(min边 − 孔)/2` 只在孔居中时才是环距，偏心时最小环距出现在偏移方向，
+本层不做偏心肌何计算，也不拿居中公式凑一个数。
+
+### padType 与 metallization 语义
+
+- `padType`：0 NORMAL / 1 TEST（测试点）/ 2 MARK_POINT（标识点）。**1 与 2 不豁免**，照常判定，
+  只在 note（达标）或 finding（不足）里记录 `padType`。豁免只能由用户将来改规则，代码不默认放行。
+- `metallization`：是否金属化孔壁。只有 `true` 参与判定；`false` 记 note 不阻断；
+  `null`/缺失视为未获取 → 阻断。
+
+### finding / note 字段
+
+error finding 附带 `pad`（图元 ID）、`designator`、`net`、`padType`、`ringMil`、`thresholdMil`、
+`thresholdSource`、`holeType`；`geometric-check` note 附带 `source`、`thresholdMil`、`evidence`、
+`confirmedBy`、`platedThroughHolePads`、`nonPlatedPads` 与公式说明。
+
+### 无真实样本、只有 fixture 覆盖的分支
+
+以下分支的字段结构来自 P3.8a/P3.8b 真机采样，但**取值组合没有真机样本**，全部按保守方向处理：
+
+- `metallization=false`（非金属化孔）—— 真机样本全是 `true`
+- `padType=1 / 2`（测试点、标识点）—— 真机样本全是 `0`
+- `SLOT` / `ROUND_RECT` / `RECT`（方孔）孔 —— 真机样本只有 `ROUND 30mil`
+- `POLYGON` 外形（`shapeSupported=false`）—— 真机样本只有 `RECT` 与 `ELLIPSE`
+- 偏心孔（`holeOffsetX/Y ≠ 0`）—— 真机样本偏移均为 0
+- 多页焊盘摘要（>1000 焊盘）导致的 `padSummaryTruncated`
+
+### 上游链路
+
+`req.json electrical_rules.pad_annular_*`（`req.js check` 把守三件套 + 人确认）
+→ `placement.js constraints derive` 传播成 `constraints.electrical.padAnnularMin`
+→ `constraints check`（C035 缺人确认 / C036 值·单位·来源·出处非法）
+→ `flow.js` 在 S4.5 用 `--constraints` 传进本脚本 → E010。
+flow 不复制判据，E010 的 error 通过既有电气门禁汇入 **F025**，阶段停在 S4.5。

@@ -91,8 +91,32 @@
 | `evidence` | 非空出处：用户原话 / 制造厂规格 / 冻结记录 | C034 |
 | `confirmed_by` | 非空人工确认（名字+日期）。Agent 不许自己确认 | C033 |
 
+`padAnnularMin`（E010 通孔焊盘环距）与上面**完全同构**，同样由 `req.json` 的
+`electrical_rules.pad_annular_*` 传播而来，只是错误码不同：
+
+```json
+"electrical": {
+  "padAnnularMin": {
+    "value": 6,
+    "unit": "mil",
+    "source": "frozen",
+    "evidence": "用户 2026-12-16 冻结：制造厂规格通孔焊盘最小环距 6mil",
+    "confirmed_by": "user@2026-12-16"
+  }
+}
+```
+
+| 字段 | 要求 | 违规码 |
+|---|---|---|
+| `value` | 正有限数值，**`null` ≠ `0`** | C036 |
+| `unit` | 必须是 `"mil"` | C036 |
+| `source` | 必须是 `"user"` 或 `"frozen"` | C036 |
+| `evidence` | 非空出处 | C036 |
+| `confirmed_by` | 非空人工确认（与 viaAnnularMin 共用 `req.json` 的同一个字段） | C035 |
+
 整个 `electrical` 字段可以缺省 —— 缺省时 E006 保持 fail-closed（除非有完整 PCB DRC
-环距覆盖证明），这是设计意图，不是遗漏。
+环距覆盖证明），E010 一律 fail-closed（客户端规则配置没有 pad annular 字段，
+DRC 通过不能冒充环距合格）。这是设计意图，不是遗漏。
 
 兼容旧平铺写法 `electrical.viaAnnularMinMil` + `electrical.viaAnnularMinSource`
 （`electrical.js` 同样消费）；平铺写法缺 source 也报 C034。新工程请用上面的对象写法。

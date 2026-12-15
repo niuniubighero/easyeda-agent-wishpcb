@@ -38,7 +38,7 @@ Official skills make an agent **able to work**. This stack makes the work **revi
 | **Non-electrical requirement capture and component freeze** | not addressed structurally | ✅ S1 / S2 |
 | **Placement candidates, four-level constraints, routing-failure feedback into placement** | not addressed structurally (autoLayout is a one-shot GA) | ✅ S3.5 · C/P series |
 | **Mechanical gate** (Z-stack, sides, mating envelope, board-edge connector, board thickness, measured clock/antenna/power constraints) | not addressed structurally | ✅ S4 · M001–M016 |
-| **Electrical acceptance and aesthetic lint** | not addressed structurally | ✅ S4.5 · E001–E009 / A001–A008 |
+| **Electrical acceptance and aesthetic lint** | not addressed structurally | ✅ S4.5 · E001–E010 / A001–A008 |
 | **Cross-deliverable consistency, verdict/ledger, three-document sync** | not addressed structurally | ✅ S5 · R001–R023 |
 | **Stage gates and handoff contract** | ❌ | ✅ F001–F030 |
 | A verdict of "ready to fabricate" | never given | never given (S6 is human sign-off) |
@@ -52,7 +52,7 @@ Dependencies point one way: `pcb-exec` reuses the official `easyeda-cli` detecto
 | `pcb-requirements` | S1 / S2 | Capture non-electrical requirements, structured placement constraints, select parts, freeze critical dimensions | `req.js` · `select.js` · `fetch-price.js` |
 | `pcb-exec` | S3 / S3.5 / S4.5 | Native CLI safety bridge: whitelisted writes, identity guards, verified backup, DRC/netlist/copper/pour readback, run evidence | `exec.js` · X001–X009 |
 | `pcb-placement` | S3.5 | Four-level constraint check, candidate generation, lexicographic scoring, routing-failure → placement proposals | `placement.js` · C001–C050 / P000–P005 |
-| `pcb-layout-rules` | S4 / S4.5 | Mechanical, electrical, and aesthetic gates | `mech.js` M001–M016 · `electrical.js` E001–E009 · `aesthetics.js` A001–A008 |
+| `pcb-layout-rules` | S4 / S4.5 | Mechanical, electrical, and aesthetic gates | `mech.js` M001–M016 · `electrical.js` E001–E010 · `aesthetics.js` A001–A008 |
 | `pcb-design-review` | S5 | Cross-deliverable consistency, version drift, fresh verdicts, P0/P1 ledger, three-document sync | `review.js` · `review-state.js` · `docs-sync.js` · R001–R023 |
 | `pcb-flow` | orchestration | Stage detection, handoff completeness, time-order inversion, skipped stages, native-v2 evidence gates | `flow.js` · F001–F030 |
 
@@ -105,7 +105,7 @@ node tools/bootstrap.js --dry-run                # say what it would do
 | Detect | Installed agents and their directories, Node ≥ 18, git, platform | Zero detected → error plus the candidate list; never guesses a path |
 | Client | Runs the official `easyeda-cli` detector, requires EDA Pro ≥ `4.1.70` | Tells you to install the client; **never downloads it for you** |
 | Official skills | `git clone` into the primary target, then copy to the rest | Retries 3× on transient network; switches TLS backend to openssl |
-| This stack | Installs 6 skills; source regression currently has 366 domain cases + 35 assembler cases, installed roots must be re-verified after bootstrap | Red if any test fails; a partial pass is not "installed" |
+| This stack | Installs 6 skills; source regression currently has 404 domain cases + 35 assembler cases, installed roots must be re-verified after bootstrap | Red if any test fails; a partial pass is not "installed" |
 | LCSC skill | Downloads the official zip → unpacks into every target → writes credentials → `tools/list` self-check | Prints manual steps and goes red (S2 then has no real prices) |
 
 Only this stack, leaving official skills alone: `node tools/install.js [--check | --force | --target …]`
@@ -135,7 +135,7 @@ Precedence is `PCB_SKILLS_DIR` → `--target` → auto-detect, and **an explicit
 falls back** — otherwise "I thought it was installed there" stays invisible forever.
 
 The six skills locate each other by **sibling directory** (`mech.js` looks for `../easyeda-eprj3`),
-so any skills root works. Source regression currently has 366 green cases; installed roots such as `~/.claude/skills` and `~/.codex/skills` must be re-verified after running `tools/bootstrap.js --force`.
+so any skills root works. Source regression currently has 404 green cases; installed roots such as `~/.claude/skills` and `~/.codex/skills` must be re-verified after running `tools/bootstrap.js --force`.
 
 ---
 
@@ -315,7 +315,7 @@ easyeda-agent-wishpcb/
 ├── pcb-requirements/       S1 requirements + S2 selection (scripts/ · references/ · tests/)
 ├── pcb-exec/               S3/S3.5/S4.5 native execution layer · exec.js (X001–X009, run evidence)
 ├── pcb-placement/          S3.5 placement candidates & scoring · placement.js (C/P series)
-├── pcb-layout-rules/       S4/S4.5 gates · mech.js (M001–M016) · electrical.js (E001–E009) · aesthetics.js (A001–A008)
+├── pcb-layout-rules/       S4/S4.5 gates · mech.js (M001–M016) · electrical.js (E001–E010) · aesthetics.js (A001–A008)
 ├── pcb-design-review/      S5 delivery review · review.js / review-state.js / docs-sync.js (R001–R023, read-only)
 ├── pcb-flow/               orchestration · flow.js (F001–F030) + unified test entry tests/all.js
 ├── tools/                  targets.js detection · install.js this stack
@@ -329,7 +329,7 @@ easyeda-agent-wishpcb/
 Regression:
 
 ```bash
-node pcb-flow/tests/all.js        # all 366 cases, 6 suites
+node pcb-flow/tests/all.js        # all 404 cases, 6 suites
 node pcb-flow/tests/all.js mech   # one suite: req | exec | placement | mech | review | flow
 node tools/tests/run.js            # 35 assembler cases (incl. MCP registration backup / rollback)
 ```

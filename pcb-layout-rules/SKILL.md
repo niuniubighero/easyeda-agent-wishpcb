@@ -36,7 +36,7 @@ metadata:
 | 做 | 不做（交给谁） |
 |---|---|
 | 机械干涉、Z 向、双面、包络、沉板、禁布、装配顺序门禁（M001–M016） | 原生写入、备份、DRC/铜/覆铜读回 → `pcb-exec` |
-| 原生证据驱动的电气验收（E001–E009） | 改坐标、改板框、布线、铺铜 → 生成后端 / `pcb-exec` |
+| 原生证据驱动的电气验收（E001–E010） | 改坐标、改板框、布线、铺铜 → 生成后端 / `pcb-exec` |
 | 原理图与 PCB 美观硬错误（A001–A008） | 需求采集、选型 → `pcb-requirements` |
 | 复用 eprj3 的 `drc.pcbGeometry()` 提取机械几何 | 独立评审报告、verdict/ledger、三文档同步 → `pcb-design-review` |
 | 报"本地无证据、必须人工验证"的项 | 能不能打样 → **用户** |
@@ -56,7 +56,7 @@ node $S/mech.js rules          # 16 条机械检查项清单
 node $S/mech.js explain M007   # 某条的判据与修法
 
 node $S/electrical.js check --project <工程> [--evidence <runDir>] [--design design.json] [--stage S3] [--json]
-node $S/electrical.js rules  # E001–E009
+node $S/electrical.js rules  # E001–E010
 
 node $S/aesthetics.js check --project <工程> [--evidence <runDir>] [--design design.json] [--constraints constraints.json] [--json]
 node $S/aesthetics.js rules  # A001–A008
@@ -90,7 +90,7 @@ node $S/aesthetics.js rules  # A001–A008
 | **M015** | error | L0 | `kind=antenna` 的天线净空区被器件、铜或其它对象侵入 | — |
 | **M016** | error | L1 | 电源回路面积、反馈布线、去耦距离缺测量或超限 | — |
 
-电气 E001–E009 见 [`references/electrical-rules.md`](references/electrical-rules.md)。
+电气 E001–E010 见 [`references/electrical-rules.md`](references/electrical-rules.md)。
 美观 A001–A008 见 [`references/aesthetic-rules.md`](references/aesthetic-rules.md)。
 
 ## 工作流程
@@ -185,7 +185,7 @@ exit 1 = 有阻断项，不许交付。
 ## 参考文档
 
 - `references/mech-rules.md` — 机械检查项的完整判据、坐标口径、修复方向
-- `references/electrical-rules.md` — E001–E009 电气验收判据与证据要求
+- `references/electrical-rules.md` — E001–E010 电气验收判据与证据要求
 - `references/aesthetic-rules.md` — A001–A008 美观硬错误与风格警告边界
 - `references/eprj3-gaps.md` — eprj3 DRC 的覆盖边界实测（哪些它管、哪些不管）
 
@@ -196,6 +196,6 @@ node $SKILLS/pcb-layout-rules/tests/run.js
 node $SKILLS/pcb-flow/tests/all.js mech
 ```
 
-M001–M016 每条都有"该抓的抓住"和"不该误报的不报"两类用例；E001–E009 与 A001–A008 也各有正反 fixture。基准板必须 exit 0（基准不干净，后面所有"抓到了"都不可信）。
+M001–M016 每条都有"该抓的抓住"和"不该误报的不报"两类用例；E001–E010 与 A001–A008 也各有正反 fixture。基准板必须 exit 0（基准不干净，后面所有"抓到了"都不可信）。
 
 fixture 用合成 `.epcb2`（`pcb-flow/tests/lib/fixtures.js` 的 `epcb2()`），每个违规都是手工摆出来的。**生成器的文档顺序有讲究**：所有 `COMPONENT`/`ATTR` 必须留在 PCB 文档内，之后才开 `FOOTPRINT` 文档 —— 把 FOOTPRINT 文档紧跟每个器件的 ATTR 之后写，第二个器件的 COMPONENT 会落进上一个 FOOTPRINT 文档，`pcbGeometry` 只解析出 1 个 footprint，所有"额外器件"的违规用例会静默变成空断言。

@@ -348,6 +348,8 @@ const RULE_DOC = {
   C032: 'L1 隔离距离不足（罚分）',
   C033: 'electrical.viaAnnularMin 缺 confirmed_by —— 显式阈值必须由人确认，Agent 不许自己确认',
   C034: 'electrical.viaAnnularMin 的 value/unit/source/evidence 非法（null、0、非 user|frozen 来源都算）',
+  C035: 'electrical.padAnnularMin 缺 confirmed_by —— 通孔焊盘环距阈值必须由人确认，Agent 不许自己确认',
+  C036: 'electrical.padAnnularMin 的 value/unit/source/evidence 非法（null、0、非 user|frozen 来源都算）',
   C040: '一个候选都没生成出来',
   C041: '所有候选都违反 L0',
   C050: '候选落板后预测与实际铜皮不一致',

@@ -109,37 +109,43 @@ function validate(c) {
   }
 
   // 显式电气规则（constraints.electrical，来自 req.electrical_rules 的传播；可缺省）
+  // viaAnnularMin（E006 过孔环距）与 padAnnularMin（E010 通孔焊盘环距）校验完全同构，
+  // 只是错误码不同：via 用 C033/C034，pad 用 C035/C036。
+  const checkAnnular = (container, key, label, codes, reqField) => {
+    const t = container[key];
+    if (t === undefined) return;
+    if (!t || typeof t !== 'object' || Array.isArray(t)) {
+      out.push(f(codes.fields, 'error', `electrical.${key} 必须是对象 {value, unit, source, evidence, confirmed_by}；null ≠ 0，要表达"未提供"请整个删掉该字段`));
+      return;
+    }
+    if (!(typeof t.value === 'number' && Number.isFinite(t.value) && t.value > 0)) {
+      out.push(f(codes.fields, 'error', `electrical.${key}.value 必须是正有限数值（mil），实际 ${JSON.stringify(t.value)}`));
+    }
+    if (t.unit !== 'mil') out.push(f(codes.fields, 'error', `electrical.${key}.unit 必须是 "mil"，实际 ${JSON.stringify(t.unit)}`));
+    if (!['user', 'frozen'].includes(t.source)) {
+      out.push(f(codes.fields, 'error', `electrical.${key}.source 必须是 "user" 或 "frozen"，实际 ${JSON.stringify(t.source)}`, {
+        fix: `回 req.json 的 electrical_rules.${reqField} 补来源，重跑 constraints derive`,
+      }));
+    }
+    if (!t.evidence || (typeof t.evidence === 'string' && !t.evidence.trim())) {
+      out.push(f(codes.fields, 'error', `electrical.${key}.evidence 缺失 —— ${label}阈值必须有可追溯出处（用户原话/制造厂规格/冻结记录）`));
+    }
+    if (!t.confirmed_by || (typeof t.confirmed_by === 'string' && !t.confirmed_by.trim())) {
+      out.push(f(codes.confirm, 'error', `electrical.${key}.confirmed_by 缺失 —— 显式${label}阈值必须由人确认，Agent 不许自己确认`, {
+        fix: '把阈值与出处念给用户，用户回"确认"后在 req.json 写 electrical_rules.confirmed_by，重跑 derive',
+      }));
+    }
+  };
+
   if (c.electrical !== undefined) {
     if (!c.electrical || typeof c.electrical !== 'object' || Array.isArray(c.electrical)) {
       out.push(f('C001', 'error', 'electrical 存在但必须是对象'));
     } else {
-      const vam = c.electrical.viaAnnularMin;
-      if (vam !== undefined) {
-        if (!vam || typeof vam !== 'object' || Array.isArray(vam)) {
-          out.push(f('C034', 'error', 'electrical.viaAnnularMin 必须是对象 {value, unit, source, evidence, confirmed_by}；null ≠ 0，要表达"未提供"请整个删掉该字段'));
-        } else {
-          if (!(typeof vam.value === 'number' && Number.isFinite(vam.value) && vam.value > 0)) {
-            out.push(f('C034', 'error', `electrical.viaAnnularMin.value 必须是正有限数值（mil），实际 ${JSON.stringify(vam.value)}`));
-          }
-          if (vam.unit !== 'mil') out.push(f('C034', 'error', `electrical.viaAnnularMin.unit 必须是 "mil"，实际 ${JSON.stringify(vam.unit)}`));
-          if (!['user', 'frozen'].includes(vam.source)) {
-            out.push(f('C034', 'error', `electrical.viaAnnularMin.source 必须是 "user" 或 "frozen"，实际 ${JSON.stringify(vam.source)}`, {
-              fix: '回 req.json 的 electrical_rules.via_annular_source 补来源，重跑 constraints derive',
-            }));
-          }
-          if (!vam.evidence || (typeof vam.evidence === 'string' && !vam.evidence.trim())) {
-            out.push(f('C034', 'error', 'electrical.viaAnnularMin.evidence 缺失 —— 阈值必须有可追溯出处（用户原话/制造厂规格/冻结记录）'));
-          }
-          if (!vam.confirmed_by || (typeof vam.confirmed_by === 'string' && !vam.confirmed_by.trim())) {
-            out.push(f('C033', 'error', 'electrical.viaAnnularMin.confirmed_by 缺失 —— 显式阈值必须由人确认，Agent 不许自己确认', {
-              fix: '把阈值与出处念给用户，用户回"确认"后在 req.json 写 electrical_rules.confirmed_by，重跑 derive',
-            }));
-          }
-        }
-      }
+      checkAnnular(c.electrical, 'viaAnnularMin', '过孔环距', { confirm: 'C033', fields: 'C034' }, 'via_annular_source');
+      checkAnnular(c.electrical, 'padAnnularMin', '通孔焊盘环距', { confirm: 'C035', fields: 'C036' }, 'pad_annular_source');
       // 旧平铺格式（electrical.viaAnnularMinMil）：electrical.js 同样消费，这里一并校验
       const flat = c.electrical.viaAnnularMinMil;
-      if (flat !== undefined && vam === undefined) {
+      if (flat !== undefined && c.electrical.viaAnnularMin === undefined) {
         if (!(typeof flat === 'number' && Number.isFinite(flat) && flat > 0)) {
           out.push(f('C034', 'error', `electrical.viaAnnularMinMil 必须是正有限数值，实际 ${JSON.stringify(flat)}`));
         }
@@ -287,22 +293,27 @@ function derive(req, opts = {}) {
     c.levels[lv].push({ ...r, confirmed_by: r.confirmed_by || null, source: r.source || 'req.placement' });
   }
 
-  // 显式电气规则传播（req.electrical_rules → constraints.electrical → electrical.js E006）。
+  // 显式电气规则传播（req.electrical_rules → constraints.electrical → electrical.js E006/E010）。
   // 只在阈值非空时传播；null ≠ 0，留空即"未提供"，下游保持 fail-closed。
-  // 三件套（source/evidence/confirmed_by）的完整性由 req.js check 把守，这里原样携带。
+  // 三件套（source/evidence/confirmed_by）的完整性由 req.js check 把守，这里原样携带；
+  // confirmed_by 是两条规则共用的人工确认字段。
   const er = (req && req.electrical_rules) || null;
-  const viaMil = er ? er.via_annular_min_mil : null;
-  if (viaMil !== null && viaMil !== undefined && viaMil !== '') {
-    c.electrical = {
-      viaAnnularMin: {
-        value: Number(viaMil),
+  const propagate = (prefix, key) => {
+    const mil = er ? er[`${prefix}_min_mil`] : null;
+    if (mil === null || mil === undefined || mil === '') return null;
+    return {
+      [key]: {
+        value: Number(mil),
         unit: 'mil',
-        source: er.via_annular_source || null,
-        evidence: er.via_annular_evidence || null,
+        source: er[`${prefix}_source`] || null,
+        evidence: er[`${prefix}_evidence`] || null,
         confirmed_by: er.confirmed_by || null,
       },
     };
-  }
+  };
+  const viaPart = propagate('via_annular', 'viaAnnularMin');
+  const padPart = propagate('pad_annular', 'padAnnularMin');
+  if (viaPart || padPart) c.electrical = Object.assign({}, viaPart, padPart);
 
   // L2 / L3 默认值
   c.levels.L2.push(
