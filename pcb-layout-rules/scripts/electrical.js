@@ -23,7 +23,7 @@ const RULES = {
 const EXPLAIN = {
   E001: '原理图 DRC 是网表正确性的第一道门。warning 策略必须显式配置，缺省不放行。',
   E002: 'PCB_Drc.checkDetailed 可能返回 INCOMPLETE_RESULT；这不是“0 违规”，必须判失败。',
-  E003: 'route-result 必须给出终态与未布线数量。manual-required 不是已完成。',
+  E003: 'route-result 必须给出终态与真实可解析的未布线数量。manual-required / unknown 都不是已完成；飞线计数取自 PCB_Document.getRatlines 的完整分页（权威计数为 total，翻页必须到 hasMore=false），且 getCalculatingRatlineStatus 必须为 active —— 空 items 不等于 0 飞线。',
   E004: '原理图与 PCB 网表必须逐焊盘一致，差异数组长度必须为 0。',
   E005: '用真实铜对象建网连通图：空网络=浮铜，不同网坐标接触=跨网，焊盘分裂成多个连通分量=断路。',
   E006: '过孔环距 = (外径 - 孔径) / 2，必须达到当前设计规则；规则缺失时不得猜默认值。',
@@ -290,11 +290,16 @@ function check(opts) {
   }
 
   // E003
+  // route-result 的 completed 必须带着真实飞线证据：飞线计算 active、翻页未被截断、
+  // 权威计数来源明确且为 0。manual-required / unknown 一律不是完成。
   if (!routeFile) add('E003', '缺 exec/route-result.json，布线状态未获取', '运行 route.apply 或人工布线后重新导出证据');
-  else if (routeFile.status === 'manual-required') add('E003', '布线策略仍为 manual-required，尚未完成布线', '完成人工/辅助布线后重新导出 route-result');
-  else if (routeFile.status !== 'completed') add('E003', `布线终态为 ${routeFile.status || 'unknown'}`, '按 route-result 的失败网络与日志修复后重跑');
-  else if (typeof routeFile.unroutedCount !== 'number') add('E003', 'route-result 缺少 unroutedCount，未布线数量未获取', '读回飞线/未布线网络后重新生成证据');
-  else if (routeFile.unroutedCount > 0) add('E003', `仍有 ${routeFile.unroutedCount} 个未布线网络`, '先跑 placement.js propose 判断是否布局问题，再修布线');
+  else if (routeFile.status === 'manual-required') add('E003', `布线策略仍为 manual-required，尚未完成布线（未布线飞线数 ${typeof routeFile.unroutedCount === 'number' ? routeFile.unroutedCount : '未获取'}）`, '先跑 placement.js propose 判断是否布局问题；完成人工/辅助布线后重新导出 route-result');
+  else if (routeFile.status !== 'completed') add('E003', `布线终态为 ${routeFile.status || 'unknown'}${routeFile.reason ? `：${routeFile.reason}` : ''}`, '按 route-result 的 reason / 失败网络与日志修复后重跑；未获取不得当作 0');
+  else if (typeof routeFile.unroutedCount !== 'number' || !Number.isFinite(routeFile.unroutedCount)) add('E003', 'route-result 缺少可解析的 unroutedCount，未布线数量未获取', '读回飞线（PCB_Document.getRatlines 完整分页 + total）后重新生成证据');
+  else if (routeFile.unroutedCount > 0) add('E003', `仍有 ${routeFile.unroutedCount} 条未布线飞线`, '先跑 placement.js propose 判断是否布局问题，再修布线');
+  else if (routeFile.ratlineCalculatingStatus !== 'active') add('E003', `飞线计算状态为 ${routeFile.ratlineCalculatingStatus === undefined ? '未记录' : (routeFile.ratlineCalculatingStatus === null ? '未获取' : routeFile.ratlineCalculatingStatus)}，0 飞线不可信`, '在客户端开启飞线计算（getCalculatingRatlineStatus 必须为 active）后重新导出 route-result');
+  else if (routeFile.ratlineTruncated === true) add('E003', '飞线分页被截断（hasMore 仍为 true），计数不完整', '提高 ratlineMaxPages/ratlineLimit 后重新导出 route-result');
+  else if (typeof routeFile.unroutedCountSource !== 'string' || !routeFile.unroutedCountSource) add('E003', 'route-result 标记 completed 但没有 unroutedCount 来源（total 或完整翻页的 items）', '重新运行 route.apply，保留 getRatlines 的 total 与分页信息');
 
   // E004
   if (!netlistDiff) add('E004', '缺 exec/netlist-diff.json，网表差异未获取', '运行 pcb-exec readback 生成网表对比');

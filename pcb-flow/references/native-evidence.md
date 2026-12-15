@@ -50,6 +50,37 @@
 
 `flow.js` 必须校验 manifest 哈希与状态。`.wishpcb` 不参与普通交接物扫描，备份文件绝不能被当作权威 PCB。
 
+## route-result.json（schema `pcb-exec/route/2`）
+
+```json
+{
+  "schema": "pcb-exec/route/2",
+  "strategy": "manual-assisted",
+  "status": "completed | manual-required | unknown",
+  "jobId": null,
+  "unroutedCount": 0,
+  "unroutedCountSource": "total | items | items(截断下限)",
+  "ratlineCalculatingStatus": "active",
+  "ratlinePages": 1,
+  "ratlineTotal": 0,
+  "ratlineAccumulated": 0,
+  "ratlineHasMore": false,
+  "ratlineTruncated": false,
+  "ratlineNets": [],
+  "ratlines": [],
+  "reason": null,
+  "note": "..."
+}
+```
+
+计数来自真实飞线读回（`PCB_Document.getRatlines` 完整分页 + `getCalculatingRatlineStatus`），
+不是布线作业的返回值：**作业 `completed` 只说明引擎停了**。`unroutedCount` 无法解析时写 `null`
+并把 `status` 定为 `unknown`，绝不写 0。真实采样与判定规则见
+`pcb-exec/references/ratline-evidence.md`。
+
+`flow.js` 的 F029 只看三件事：文件在不在、`strategy` 与 `--route` 是否一致、`status` 是否
+`completed`。计数与飞线状态是否可信由 `electrical.js` 的 E003 判 —— 本层不复制判据。
+
 ## 写入门禁
 
 写操作只能通过白名单计划执行：

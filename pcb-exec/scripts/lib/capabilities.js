@@ -58,13 +58,16 @@ const REQUIRED = {
     ['PCB_Document', 'getAutoJobStatus'],
     ['PCB_Document', 'getAutoJobLog'],
     ['PCB_Document', 'cancelAutoJob'],
+    // manual-assisted 的终态只能由真实飞线证据推出（2026-12-15 实测：
+    // getRatlines 分页返回 {items,hasMore,nextCursor?,total?}，getCalculatingRatlineStatus 返回 active|inactive）
+    ['PCB_Document', 'getRatlines'],
+    ['PCB_Document', 'getCalculatingRatlineStatus'],
   ],
 };
 
 const OPTIONAL = [
   ['DMT_SelectControl', 'getCurrentDocumentInfo'],
   ['PCB_PrimitiveArc', 'getAll'],
-  ['PCB_Document', 'getRatlines'],
 ];
 
 function classesToQuery() {

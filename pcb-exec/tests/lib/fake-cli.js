@@ -76,6 +76,71 @@ function defaultIdentity() {
   });
 }
 
+/**
+ * route.manual 的默认返回体 —— 逐字段抄自 2026-12-15 的真实只读采样
+ * （lceda-pro 4.1.128.eafc08c8，系统临时目录合成工程 p34-ratline-sample：
+ * 两只 0603 已摆放、无铜，LINK/RETURN 各一条飞线）。
+ * 真实 `getRatlines({})` 返回 `{ items, hasMore, nextCursor?, total }`；
+ * 客户端源码把每一页原样放进 pages[]，判定交给 lib/ratlines.js。
+ * 不许在这里编造字段。
+ */
+function defaultRouteManual() {
+  return envJson('FAKE_CLI_ROUTE_MANUAL', {
+    strategy: 'manual-assisted',
+    apiPresent: { getRatlines: true, getCalculatingRatlineStatus: true },
+    calculatingStatus: 'active',
+    calculatingStatusError: null,
+    limit: 1000,
+    maxPages: 50,
+    pages: [
+      {
+        items: [
+          {
+            primitiveId: 'ratf9ff5b1523137722e7ce30b208f745605fe8',
+            net: 'LINK',
+            startId: 'f9ff5b1523137722e7',
+            endId: 'ce30b208f745605fe8',
+            start: { x: 179.66000000000003, y: 150 },
+            end: { x: 320.34, y: 150 },
+            length: 140.67999999999998,
+            locked: false,
+          },
+          {
+            primitiveId: 'ratf9ff5b1523137722e8ce30b208f745605fe7',
+            net: 'RETURN',
+            startId: 'f9ff5b1523137722e8',
+            endId: 'ce30b208f745605fe7',
+            start: { x: 120.33999999999999, y: 150 },
+            end: { x: 379.66, y: 150 },
+            length: 259.32000000000005,
+            locked: false,
+          },
+        ],
+        hasMore: false,
+        nextCursor: null,
+        total: 2,
+      },
+    ],
+    pageError: null,
+    truncated: false,
+  });
+}
+
+/** 真实采样：已布通工程（p34-ratline-routed）的 getRatlines({}) → items 空、total 0。 */
+function routeManualRouted() {
+  return {
+    strategy: 'manual-assisted',
+    apiPresent: { getRatlines: true, getCalculatingRatlineStatus: true },
+    calculatingStatus: 'active',
+    calculatingStatusError: null,
+    limit: 1000,
+    maxPages: 50,
+    pages: [{ items: [], hasMore: false, nextCursor: null, total: 0 }],
+    pageError: null,
+    truncated: false,
+  };
+}
+
 function defaultValue(op, code) {
   const values = envJson('FAKE_CLI_VALUES', {});
   if (Object.prototype.hasOwnProperty.call(values, op)) return values[op];
@@ -98,7 +163,7 @@ function defaultValue(op, code) {
     case 'route.status': return envJson('FAKE_CLI_ROUTE_STATUS', { jobId: 'job-1', state: 'completed', progress: 100 });
     case 'route.log': return { logs: [], progress: 100, result: null };
     case 'route.cancel': return { canceled: true };
-    case 'route.manual': return { strategy: 'manual-assisted', status: 'manual-required', ratlines: [{ id: 'rat-1' }] };
+    case 'route.manual': return defaultRouteManual();
     case 'project.persistBarrier': return { persisted: true };
     default: return { ok: true };
   }
@@ -175,4 +240,4 @@ function main() {
 }
 
 if (require.main === module) main();
-module.exports = { DOCS, defaultIdentity };
+module.exports = { DOCS, defaultIdentity, defaultRouteManual, routeManualRouted };

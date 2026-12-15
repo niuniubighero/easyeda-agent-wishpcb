@@ -457,11 +457,53 @@ function makeRun(files) {
   return d;
 }
 
+/**
+ * route-result 合格样本 —— 逐字段抄自 2026-12-15 真实只读采样：
+ * 已布通的合成工程里 getCalculatingRatlineStatus() = 'active'，
+ * getRatlines({}) = { items: [], hasMore: false, total: 0 }。
+ */
+function goodRouteResult(over = {}) {
+  return Object.assign({
+    schema: 'pcb-exec/route/2',
+    strategy: 'manual-assisted',
+    status: 'completed',
+    jobId: null,
+    unroutedCount: 0,
+    unroutedCountSource: 'total',
+    ratlineCalculatingStatus: 'active',
+    ratlinePages: 1,
+    ratlineTotal: 0,
+    ratlineAccumulated: 0,
+    ratlineHasMore: false,
+    ratlineTruncated: false,
+    ratlineNets: [],
+    ratlines: [],
+    reason: null,
+    note: '飞线计算 active，getRatlines 完整翻页后权威计数为 0，人工/辅助布线视为完成',
+  }, over);
+}
+
+/** 真实未布通样本：两只 0603 已摆放无铜，LINK/RETURN 各一条飞线，total=2。 */
+function unroutedRouteResult(over = {}) {
+  return goodRouteResult(Object.assign({
+    status: 'manual-required',
+    unroutedCount: 2,
+    ratlineTotal: 2,
+    ratlineAccumulated: 2,
+    ratlineNets: ['LINK', 'RETURN'],
+    ratlines: [
+      { primitiveId: 'ratf9ff5b1523137722e7ce30b208f745605fe8', net: 'LINK', startId: 'f9ff5b1523137722e7', endId: 'ce30b208f745605fe8', start: { x: 179.66000000000003, y: 150 }, end: { x: 320.34, y: 150 }, length: 140.67999999999998, locked: false },
+      { primitiveId: 'ratf9ff5b1523137722e8ce30b208f745605fe7', net: 'RETURN', startId: 'f9ff5b1523137722e8', endId: 'ce30b208f745605fe7', start: { x: 120.33999999999999, y: 150 }, end: { x: 379.66, y: 150 }, length: 259.32000000000005, locked: false },
+    ],
+    note: '仍有 2 条飞线（来源：total）；manual-required 不是完成',
+  }, over));
+}
+
 function goodElectricalFiles(over = {}) {
   return Object.assign({
     'exec/sch-drc.json': { result: [] },
     'exec/pcb-drc.json': { result: { violations: [], complete: true } },
-    'exec/route-result.json': { status: 'completed', unroutedCount: 0 },
+    'exec/route-result.json': goodRouteResult(),
     'exec/netlist-diff.json': { diff: [] },
     'exec/design-rules.json': { viaAnnularMinMil: 5 },
     'exec/copper.json': {
@@ -500,6 +542,62 @@ s.test('electrical：PCB DRC INCOMPLETE_RESULT → E002', () => {
 s.test('electrical：未布线 manual-required → E003', () => {
   const r = runElectrical(goodElectricalFiles({ 'exec/route-result.json': { status: 'manual-required', unroutedCount: 3 } }));
   H.hasCode(r.json.findings, 'E003', '人工未完成不得放行', 'error');
+});
+
+// ---- P3.4：E003 消费真实飞线证据（采样自 lceda-pro 4.1.128 的合成工程）
+s.test('electrical：真实未布通 route-result（total=2）→ E003，并带上飞线数', () => {
+  const r = runElectrical(goodElectricalFiles({ 'exec/route-result.json': unroutedRouteResult() }));
+  H.code(r, 1, '真实 manual-required 必须阻断');
+  const f = H.hasCode(r.json.findings, 'E003', '应报 E003', 'error');
+  H.ok(/2/.test(f.msg), 'E003 消息应带真实飞线数 2');
+});
+
+s.test('electrical：真实已布通 route-result（items 空 + total 0 + active）→ E003 不报', () => {
+  const r = runElectrical(goodElectricalFiles({ 'exec/route-result.json': goodRouteResult() }));
+  H.code(r, 0, `真实完成态不该阻断：${JSON.stringify(r.json.findings)}`);
+  H.noCode(r.json.findings, 'E003', '不应报 E003');
+});
+
+s.test('electrical：status=completed 但飞线计算 inactive → E003（0 飞线不可信）', () => {
+  const r = runElectrical(goodElectricalFiles({ 'exec/route-result.json': goodRouteResult({ ratlineCalculatingStatus: 'inactive' }) }));
+  H.code(r, 1, '飞线没在算就不能信 0');
+  H.hasCode(r.json.findings, 'E003', '应报 E003', 'error');
+});
+
+s.test('electrical：status=completed 但缺飞线计算状态字段 → E003', () => {
+  const route = goodRouteResult();
+  delete route.ratlineCalculatingStatus;
+  const r = runElectrical(goodElectricalFiles({ 'exec/route-result.json': route }));
+  H.code(r, 1, '老 schema 的 completed 缺少飞线证据，不得放行');
+  H.hasCode(r.json.findings, 'E003', '应报 E003', 'error');
+});
+
+s.test('electrical：status=completed 但飞线分页被截断 → E003', () => {
+  const r = runElectrical(goodElectricalFiles({ 'exec/route-result.json': goodRouteResult({ ratlineTruncated: true, ratlineHasMore: true }) }));
+  H.code(r, 1, '翻页没走完的计数不完整');
+  H.hasCode(r.json.findings, 'E003', '应报 E003', 'error');
+});
+
+s.test('electrical：status=completed 但 unroutedCount 不是数值 → E003', () => {
+  const r = runElectrical(goodElectricalFiles({ 'exec/route-result.json': goodRouteResult({ unroutedCount: null }) }));
+  H.code(r, 1, 'null 不得当作 0');
+  H.hasCode(r.json.findings, 'E003', '应报 E003', 'error');
+});
+
+s.test('electrical：status=unknown（飞线无法解析）→ E003', () => {
+  const r = runElectrical(goodElectricalFiles({
+    'exec/route-result.json': goodRouteResult({ status: 'unknown', unroutedCount: null, unroutedCountSource: null, reason: '飞线分页被截断且没读到任何条目，无法判定' }),
+  }));
+  H.code(r, 1, 'unknown 必须阻断');
+  H.hasCode(r.json.findings, 'E003', '应报 E003', 'error');
+});
+
+s.test('electrical：status=completed 但缺计数来源 → E003', () => {
+  const route = goodRouteResult();
+  delete route.unroutedCountSource;
+  const r = runElectrical(goodElectricalFiles({ 'exec/route-result.json': route }));
+  H.code(r, 1, '没有计数来源的 completed 不可信');
+  H.hasCode(r.json.findings, 'E003', '应报 E003', 'error');
 });
 
 s.test('electrical：网表差异 → E004', () => {

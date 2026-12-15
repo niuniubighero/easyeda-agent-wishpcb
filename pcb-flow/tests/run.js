@@ -451,6 +451,32 @@ s.test('有布线失败记录但没有 proposals.json → F019 warn', () => {
 });
 
 // ---------------------------------------------------------------- native-v2
+/**
+ * route-result 合格样本 —— 字段抄自 2026-12-15 的真实只读采样
+ * （lceda-pro 4.1.128.eafc08c8，系统临时目录合成工程）：
+ * getCalculatingRatlineStatus() = 'active'，getRatlines({}) = { items: [], hasMore: false, total: 0 }。
+ */
+function goodRouteResult(over = {}) {
+  return Object.assign({
+    schema: 'pcb-exec/route/2',
+    strategy: 'manual-assisted',
+    status: 'completed',
+    jobId: null,
+    unroutedCount: 0,
+    unroutedCountSource: 'total',
+    ratlineCalculatingStatus: 'active',
+    ratlinePages: 1,
+    ratlineTotal: 0,
+    ratlineAccumulated: 0,
+    ratlineHasMore: false,
+    ratlineTruncated: false,
+    ratlineNets: [],
+    ratlines: [],
+    reason: null,
+    note: '飞线计算 active，getRatlines 完整翻页后权威计数为 0，人工/辅助布线视为完成',
+  }, over);
+}
+
 function goodCopper() {
   return {
     counts: { lines: 1, arcs: 0, vias: 0, pads: 2, components: 1, pours: 0, poured: 0 },
@@ -501,7 +527,7 @@ function makeNativeProject(mutate) {
     'exec/backup.json': { sourceSha256: 'a', backupSha256: 'a' },
     'exec/sch-drc.json': { result: [] },
     'exec/pcb-drc.json': { result: { violations: [], complete: true } },
-    'exec/route-result.json': { strategy: 'manual-assisted', status: 'completed', unroutedCount: 0 },
+    'exec/route-result.json': goodRouteResult(),
     'exec/netlist-diff.json': { diff: [] },
     'exec/design-rules.json': { viaAnnularMinMil: 5 },
     'exec/copper.json': goodCopper(),
@@ -699,6 +725,38 @@ s.test('native：布线未完成 → F029，停在 S4.5', () => {
   const r = nativeStatus((d, runDir) => H.write(path.join(runDir, 'exec', 'route-result.json'), { strategy: 'manual-assisted', status: 'manual-required', unroutedCount: 2 }));
   H.eq(r.json.stage, 'S4.5', '应停在 S4.5');
   H.hasCode(r.json.findings, 'F029', '布线未完成必须拦', 'error');
+});
+
+// ---- P3.4：真实飞线证据下的 F029
+s.test('native：真实未布通 route-result（total=2）→ F029，停在 S4.5', () => {
+  const r = nativeStatus((d, runDir) => H.write(path.join(runDir, 'exec', 'route-result.json'), goodRouteResult({
+    status: 'manual-required',
+    unroutedCount: 2,
+    ratlineTotal: 2,
+    ratlineAccumulated: 2,
+    ratlineNets: ['LINK', 'RETURN'],
+    ratlines: [{ primitiveId: 'ratf9ff5b1523137722e7ce30b208f745605fe8', net: 'LINK', startId: 'f9ff5b1523137722e7', endId: 'ce30b208f745605fe8', start: { x: 179.66000000000003, y: 150 }, end: { x: 320.34, y: 150 }, length: 140.67999999999998, locked: false }],
+    note: '仍有 2 条飞线（来源：total）；manual-required 不是完成',
+  })));
+  H.eq(r.json.stage, 'S4.5', '应停在 S4.5');
+  H.hasCode(r.json.findings, 'F029', '真实飞线未清零必须拦', 'error');
+});
+
+s.test('native：route-result status=unknown（飞线无法解析）→ F029，不放行', () => {
+  const r = nativeStatus((d, runDir) => H.write(path.join(runDir, 'exec', 'route-result.json'), goodRouteResult({
+    status: 'unknown',
+    unroutedCount: null,
+    unroutedCountSource: null,
+    ratlineCalculatingStatus: null,
+    reason: '飞线计算状态未获取，空飞线不可信',
+  })));
+  H.eq(r.json.stage, 'S4.5', '应停在 S4.5');
+  H.hasCode(r.json.findings, 'F029', 'unknown 不得当作完成', 'error');
+});
+
+s.test('native：缺 route-result.json → F029', () => {
+  const r = nativeStatus((d, runDir) => H.rmrf(path.join(runDir, 'exec', 'route-result.json')));
+  H.hasCode(r.json.findings, 'F029', '缺布线证据必须拦', 'error');
 });
 
 s.test('native：显式 auto 与证据策略不一致 → F029', () => {

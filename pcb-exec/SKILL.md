@@ -71,8 +71,20 @@ node $S/exec.js run \
 
 布线策略：
 
-- `manual-assisted`（默认）：只产出人工/辅助布线状态，不假装已布线。
-- `auto`：使用安装版 `startAutoRouting` + `getAutoJobStatus` 作业模型；完成、取消、失败和超时都写回 `exec/route-result.json`。
+- `manual-assisted`（默认）：只读飞线证据，不假装已布线。终态由 `PCB_Document.getCalculatingRatlineStatus()`
+  与 `PCB_Document.getRatlines()` 的**完整分页结果**推出：飞线计算必须 `active`、翻页必须到
+  `hasMore=false`、权威计数取 `total`（无 `total` 才用累计 `items` 条数）。计数 0 → `completed`；
+  计数 > 0 → `manual-required`；`null` / API 不支持 / 未激活画布 / `inactive` / 分页截断 / 结构解析不了
+  → `unknown` 并阻断。**空 `items` 不等于 0 飞线**（实测 `cursor` 越界时 `items:[]` 而 `total` 仍是真实数量）。
+  证据字段与真实采样见 `references/ratline-evidence.md`。
+- `auto`：使用安装版 `startAutoRouting` + `getAutoJobStatus` 作业模型；完成、取消、失败和超时都写回
+  `exec/route-result.json`。作业 `completed` 只说明引擎停了 —— `unroutedCount` 同样来自真实飞线读回，
+  仍有飞线时写 `manual-required`，读不到时写 `unknown`，都不放行。
+
+`exec/route-result.json` 为 schema `pcb-exec/route/2`：`status` / `unroutedCount` /
+`unroutedCountSource` / `ratlineCalculatingStatus` / `ratlinePages` / `ratlineTotal` /
+`ratlineAccumulated` / `ratlineTruncated` / `ratlineNets` / `ratlines`（原样样本，最多 50 条）/ `reason`。
+读取失败也照样落盘并追加 `readError`，`status` 保持 `unknown`，run 不得标 `passed`，且不自动重放。
 
 ## 证据布局
 
@@ -101,10 +113,16 @@ node $S/exec.js run \
 
 `pcb-flow` 只读 `current.json` 指向的 run；`.wishpcb` 不参与普通交接物扫描。
 
+## 参考文档
+
+- `references/ratline-evidence.md` — 飞线证据契约：`getRatlines` / `getCalculatingRatlineStatus`
+  的真实签名、2026-12-15 只读采样原文、`route-result.json`（schema `pcb-exec/route/2`）字段，
+  以及 manual-assisted 判 `completed` 的唯一合法路径。
+
 ## 测试
 
 ```bash
-node pcb-exec/tests/run.js                 # 假 CLI，21 个安全回归
+node pcb-exec/tests/run.js                 # 假 CLI，42 个安全回归（含真实飞线结构 fixture）
 node pcb-exec/tests/live-smoke.js          # 默认 dry-run，不启动客户端
 node pcb-exec/tests/live-smoke.js --allow-real-client --cli <detected-exe>
 ```

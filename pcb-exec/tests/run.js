@@ -246,41 +246,297 @@ s.test('连续写操作：每个 operation 记录自己的 before/after 哈希',
   } finally { H.rmrf(p); }
 });
 
-s.test('route auto：作业完成后写 route-result、DRC、netlist、copper', () => {
+// ---------------------------------------------------------------- route.apply
+// 下面所有 route.manual fixture 都抄自 2026-12-15 的真实只读采样
+// （lceda-pro 4.1.128.eafc08c8 + 系统临时目录合成工程），字段名与真实
+// getRatlines / getCalculatingRatlineStatus 返回一致，不许编造。
+const FAKE_MOD = require('./lib/fake-cli');
+
+/** 真实采样：已布通工程 getRatlines({}) → { items: [], hasMore: false, total: 0 } */
+const RATLINES_ROUTED = FAKE_MOD.routeManualRouted();
+
+/** 真实采样：未布通工程 getRatlines({}) → 2 条飞线，total=2 */
+const RATLINES_UNROUTED = FAKE_MOD.defaultRouteManual();
+
+function manualEnv(payload) {
+  return { 'route.manual': payload };
+}
+
+function routePlan(p, over = {}) {
+  return writePlan(p, Object.assign({ operations: [{ opId: 'route', op: 'route.apply' }] }, over));
+}
+
+function readRoute(r) {
+  return readJson(path.join(r.json.runDir, 'exec', 'route-result.json'));
+}
+
+s.test('route auto：作业完成且真实飞线为 0 → completed，unroutedCount 来自 total', () => {
   const p = makeProject('route');
   try {
-    const plan = writePlan(p, { strategy: 'auto', operations: [{ opId: 'route', op: 'route.apply', args: { pollIntervalMs: 1, timeoutMs: 100 } }] });
-    const env = baseEnv(p, { FAKE_CLI_EFFECTS: JSON.stringify({ 'route.start': { file: 'pcb/board.epcb2', content: 'ROUTED\n' } }) });
+    const plan = routePlan(p, { strategy: 'auto', operations: [{ opId: 'route', op: 'route.apply', args: { pollIntervalMs: 1, timeoutMs: 100 } }] });
+    const env = baseEnv(p, {
+      FAKE_CLI_EFFECTS: JSON.stringify({ 'route.start': { file: 'pcb/board.epcb2', content: 'ROUTED\n' } }),
+      FAKE_CLI_VALUES: JSON.stringify(manualEnv(RATLINES_ROUTED)),
+    });
     const r = runExec(['run', '--plan', plan, '--project', p, '--session', 'cli-1', '--allow-write', ...fakeArgs()], env);
     H.code(r, 0, `自动布线应通过：${JSON.stringify(r.json.findings)}`);
-    const route = readJson(path.join(r.json.runDir, 'exec', 'route-result.json'));
+    const route = readRoute(r);
     H.eq(route.status, 'completed', '应记录完成态');
+    H.eq(route.unroutedCount, 0, 'unroutedCount 必须是真实计数的 0');
+    H.eq(route.unroutedCountSource, 'total', '计数来源必须是 getRatlines 的 total');
+    H.eq(route.ratlineCalculatingStatus, 'active', '必须记录飞线计算状态');
     H.ok(fs.existsSync(path.join(r.json.runDir, 'exec', 'pcb-drc.json')), '应写 PCB DRC');
     H.ok(fs.existsSync(path.join(r.json.runDir, 'exec', 'netlist-diff.json')), '应写网表差异');
   } finally { H.rmrf(p); }
 });
 
-s.test('route manual-assisted：仍有飞线时明确未完成，不假装已布线', () => {
-  const p = makeProject('route-manual');
+s.test('route auto：作业 completed 但真实飞线仍在 → 不得伪装完成', () => {
+  const p = makeProject('route-auto-leftover');
   try {
-    const plan = writePlan(p, { operations: [{ opId: 'route', op: 'route.apply' }] });
-    const r = runExec(['run', '--plan', plan, '--project', p, '--session', 'cli-1', '--allow-write', ...fakeArgs()], baseEnv(p));
-    H.code(r, 1, '未完成人工布线必须阻断');
-    const route = readJson(path.join(r.json.runDir, 'exec', 'route-result.json'));
-    H.eq(route.status, 'manual-required', '必须明确人工状态');
-    H.eq(route.unroutedCount, 1, '应记录未布线对象数');
+    const plan = routePlan(p, { strategy: 'auto', operations: [{ opId: 'route', op: 'route.apply', args: { pollIntervalMs: 1, timeoutMs: 100 } }] });
+    const env = baseEnv(p, { FAKE_CLI_EFFECTS: JSON.stringify({ 'route.start': { file: 'pcb/board.epcb2', content: 'ROUTED\n' } }) });
+    const r = runExec(['run', '--plan', plan, '--project', p, '--session', 'cli-1', '--allow-write', ...fakeArgs()], env);
+    H.code(r, 1, '引擎停了不等于布通，必须阻断');
+    const route = readRoute(r);
+    H.eq(route.status, 'manual-required', '作业完成但仍有飞线 → manual-required');
+    H.eq(route.unroutedCount, 2, '未布线数必须来自真实 total');
   } finally { H.rmrf(p); }
 });
 
-s.test('route manual-assisted：飞线为 0 时可标记完成', () => {
+s.test('route manual-assisted：真实未布通样本 → manual-required，unroutedCount=total=2', () => {
+  const p = makeProject('route-manual');
+  try {
+    const plan = routePlan(p);
+    const r = runExec(['run', '--plan', plan, '--project', p, '--session', 'cli-1', '--allow-write', ...fakeArgs()], baseEnv(p));
+    H.code(r, 1, '未完成人工布线必须阻断');
+    const route = readRoute(r);
+    H.eq(route.status, 'manual-required', '必须明确人工状态');
+    H.eq(route.unroutedCount, 2, '应记录真实未布线飞线数（total=2）');
+    H.eq(route.unroutedCountSource, 'total', '计数来源必须是 total');
+    H.eq(route.ratlineCalculatingStatus, 'active', '应记录飞线计算状态');
+    H.eq(route.ratlineTotal, 2, '应保留客户端 total');
+    H.eq(route.ratlineAccumulated, 2, '应保留累计翻页条数');
+    H.ok(route.ratlineNets.includes('LINK') && route.ratlineNets.includes('RETURN'), '应记录未布线网络名');
+    H.eq(route.ratlines.length, 2, '应保留飞线明细样本');
+    H.eq(route.ratlines[0].primitiveId, 'ratf9ff5b1523137722e7ce30b208f745605fe8', '明细必须来自真实采样');
+  } finally { H.rmrf(p); }
+});
+
+s.test('route manual-assisted：真实已布通样本（items 空 + total 0）→ completed', () => {
   const p = makeProject('route-manual-done');
   try {
-    const plan = writePlan(p, { operations: [{ opId: 'route', op: 'route.apply' }] });
-    const env = baseEnv(p, { FAKE_CLI_VALUES: JSON.stringify({ 'route.manual': { strategy: 'manual-assisted', ratlines: [] } }) });
+    const plan = routePlan(p);
+    const env = baseEnv(p, { FAKE_CLI_VALUES: JSON.stringify(manualEnv(RATLINES_ROUTED)) });
     const r = runExec(['run', '--plan', plan, '--project', p, '--session', 'cli-1', '--allow-write', ...fakeArgs()], env);
     H.code(r, 0, `飞线为 0 应通过：${JSON.stringify(r.json.findings)}`);
-    const route = readJson(path.join(r.json.runDir, 'exec', 'route-result.json'));
+    const route = readRoute(r);
     H.eq(route.status, 'completed', '应标记完成');
+    H.eq(route.unroutedCount, 0, '完成时 unroutedCount 必须是数值 0');
+  } finally { H.rmrf(p); }
+});
+
+s.test('route manual-assisted：真实分页样本（limit=1 两页）→ 计数取 total，不重复累加', () => {
+  const p = makeProject('route-manual-paged');
+  try {
+    const page1 = RATLINES_UNROUTED.pages[0].items[0];
+    const page2 = RATLINES_UNROUTED.pages[0].items[1];
+    const payload = Object.assign({}, RATLINES_UNROUTED, {
+      limit: 1,
+      pages: [
+        { items: [page1], hasMore: true, nextCursor: '1', total: 2 },
+        { items: [page2], hasMore: false, nextCursor: null, total: 2 },
+      ],
+    });
+    const plan = routePlan(p);
+    const env = baseEnv(p, { FAKE_CLI_VALUES: JSON.stringify(manualEnv(payload)) });
+    const r = runExec(['run', '--plan', plan, '--project', p, '--session', 'cli-1', '--allow-write', ...fakeArgs()], env);
+    H.code(r, 1, '仍有飞线必须阻断');
+    const route = readRoute(r);
+    H.eq(route.status, 'manual-required', '分页读完仍是 manual-required');
+    H.eq(route.unroutedCount, 2, '两页各 1 条，权威计数取 total=2');
+    H.eq(route.ratlinePages, 2, '应记录翻了两页');
+  } finally { H.rmrf(p); }
+});
+
+s.test('route manual-assisted：cursor 越界样本（items 空但 total=2）→ 不得判 completed', () => {
+  const p = makeProject('route-manual-cursor-trap');
+  try {
+    // 真实采样：getRatlines({limit:1,cursor:'99'}) → { items: [], hasMore: false, total: 2 }
+    const payload = Object.assign({}, RATLINES_UNROUTED, {
+      limit: 1,
+      pages: [{ items: [], hasMore: false, nextCursor: null, total: 2 }],
+    });
+    const plan = routePlan(p);
+    const env = baseEnv(p, { FAKE_CLI_VALUES: JSON.stringify(manualEnv(payload)) });
+    const r = runExec(['run', '--plan', plan, '--project', p, '--session', 'cli-1', '--allow-write', ...fakeArgs()], env);
+    H.code(r, 1, '空 items 不等于 0 飞线，必须阻断');
+    const route = readRoute(r);
+    H.eq(route.status, 'manual-required', '空 items + total=2 只能判 manual-required');
+    H.eq(route.unroutedCount, 2, '计数必须取 total');
+    H.ok(/total=2/.test(route.reason || ''), 'reason 应说明 items 与 total 的矛盾');
+  } finally { H.rmrf(p); }
+});
+
+s.test('route manual-assisted：飞线结果为 null → unknown 并阻断，不当 0', () => {
+  const p = makeProject('route-manual-null');
+  try {
+    const plan = routePlan(p);
+    const env = baseEnv(p, { FAKE_CLI_VALUES: JSON.stringify(manualEnv(null)) });
+    const r = runExec(['run', '--plan', plan, '--project', p, '--session', 'cli-1', '--allow-write', ...fakeArgs()], env);
+    H.code(r, 1, '读不到飞线必须阻断');
+    const route = readRoute(r);
+    H.eq(route.status, 'unknown', '应判 unknown');
+    H.eq(route.unroutedCount, null, 'unknown 时 unroutedCount 必须是 null，不得写 0');
+  } finally { H.rmrf(p); }
+});
+
+s.test('route manual-assisted：客户端不支持 getRatlines → unknown 并阻断', () => {
+  const p = makeProject('route-manual-unsupported');
+  try {
+    const payload = Object.assign({}, RATLINES_UNROUTED, {
+      apiPresent: { getRatlines: false, getCalculatingRatlineStatus: false },
+      calculatingStatus: null,
+      pages: [],
+    });
+    const plan = routePlan(p);
+    const env = baseEnv(p, { FAKE_CLI_VALUES: JSON.stringify(manualEnv(payload)) });
+    const r = runExec(['run', '--plan', plan, '--project', p, '--session', 'cli-1', '--allow-write', ...fakeArgs()], env);
+    H.code(r, 1, 'API 不支持不得当作已布通');
+    const route = readRoute(r);
+    H.eq(route.status, 'unknown', '应判 unknown');
+    H.ok(/getRatlines/.test(route.reason || ''), 'reason 应点名缺失的 API');
+  } finally { H.rmrf(p); }
+});
+
+s.test('route manual-assisted：真实 UNSUPPORTED 错误（画布未激活）→ unknown 并阻断', () => {
+  const p = makeProject('route-manual-no-canvas');
+  try {
+    // 真实采样：未 openDocument 时 getRatlines 抛
+    // UNSUPPORTED「扩展 API 不可用（extensionApi.PCB_Document.getRatlines）：Error: 指定的主题消息在对应的画布内没有相关订阅」
+    const payload = Object.assign({}, RATLINES_UNROUTED, {
+      calculatingStatus: null,
+      calculatingStatusError: { code: 'TypeError', message: "Cannot read properties of null (reading 'status')" },
+      pages: [],
+      pageError: { code: 'UNSUPPORTED', message: '扩展 API 不可用（extensionApi.PCB_Document.getRatlines）：Error: 指定的主题消息在对应的画布内没有相关订阅', pageIndex: 0, cursor: null },
+    });
+    const plan = routePlan(p);
+    const env = baseEnv(p, { FAKE_CLI_VALUES: JSON.stringify(manualEnv(payload)) });
+    const r = runExec(['run', '--plan', plan, '--project', p, '--session', 'cli-1', '--allow-write', ...fakeArgs()], env);
+    H.code(r, 1, '画布未激活导致的失败不得当作 0 飞线');
+    const route = readRoute(r);
+    H.eq(route.status, 'unknown', '应判 unknown');
+    H.eq(route.unroutedCount, null, 'unknown 时不得写数值');
+  } finally { H.rmrf(p); }
+});
+
+s.test('route manual-assisted：飞线计算 inactive → unknown，空飞线不可信', () => {
+  const p = makeProject('route-manual-inactive');
+  try {
+    const payload = Object.assign({}, RATLINES_ROUTED, { calculatingStatus: 'inactive' });
+    const plan = routePlan(p);
+    const env = baseEnv(p, { FAKE_CLI_VALUES: JSON.stringify(manualEnv(payload)) });
+    const r = runExec(['run', '--plan', plan, '--project', p, '--session', 'cli-1', '--allow-write', ...fakeArgs()], env);
+    H.code(r, 1, '飞线没在算时不得判完成');
+    const route = readRoute(r);
+    H.eq(route.status, 'unknown', '应判 unknown');
+    H.eq(route.ratlineCalculatingStatus, 'inactive', '应如实记录 inactive');
+  } finally { H.rmrf(p); }
+});
+
+s.test('route manual-assisted：分页被截断（hasMore 仍为 true）→ 不得判 completed', () => {
+  const p = makeProject('route-manual-truncated');
+  try {
+    const payload = Object.assign({}, RATLINES_UNROUTED, {
+      limit: 1,
+      truncated: true,
+      pages: [{ items: [RATLINES_UNROUTED.pages[0].items[0]], hasMore: true, nextCursor: null, total: 2 }],
+    });
+    const plan = routePlan(p);
+    const env = baseEnv(p, { FAKE_CLI_VALUES: JSON.stringify(manualEnv(payload)) });
+    const r = runExec(['run', '--plan', plan, '--project', p, '--session', 'cli-1', '--allow-write', ...fakeArgs()], env);
+    H.code(r, 1, '翻页没走完不得判完成');
+    const route = readRoute(r);
+    H.eq(route.status, 'manual-required', '已知至少还有飞线 → manual-required');
+    H.eq(route.ratlineTruncated, true, '应记录截断');
+    H.eq(route.unroutedCount, 2, '计数取 total');
+  } finally { H.rmrf(p); }
+});
+
+s.test('route manual-assisted：分页之间 total 不一致 → unknown', () => {
+  const p = makeProject('route-manual-total-mismatch');
+  try {
+    const payload = Object.assign({}, RATLINES_UNROUTED, {
+      limit: 1,
+      pages: [
+        { items: [RATLINES_UNROUTED.pages[0].items[0]], hasMore: true, nextCursor: '1', total: 2 },
+        { items: [RATLINES_UNROUTED.pages[0].items[1]], hasMore: false, nextCursor: null, total: 5 },
+      ],
+    });
+    const plan = routePlan(p);
+    const env = baseEnv(p, { FAKE_CLI_VALUES: JSON.stringify(manualEnv(payload)) });
+    const r = runExec(['run', '--plan', plan, '--project', p, '--session', 'cli-1', '--allow-write', ...fakeArgs()], env);
+    H.code(r, 1, '自相矛盾的计数不得放行');
+    H.eq(readRoute(r).status, 'unknown', '应判 unknown');
+  } finally { H.rmrf(p); }
+});
+
+s.test('route manual-assisted：客户端没有 total 但完整翻页 0 条 → completed（来源标 items）', () => {
+  const p = makeProject('route-manual-no-total');
+  try {
+    const payload = Object.assign({}, RATLINES_ROUTED, {
+      pages: [{ items: [], hasMore: false, nextCursor: null, total: null }],
+    });
+    const plan = routePlan(p);
+    const env = baseEnv(p, { FAKE_CLI_VALUES: JSON.stringify(manualEnv(payload)) });
+    const r = runExec(['run', '--plan', plan, '--project', p, '--session', 'cli-1', '--allow-write', ...fakeArgs()], env);
+    H.code(r, 0, `完整翻页 0 条应通过：${JSON.stringify(r.json.findings)}`);
+    const route = readRoute(r);
+    H.eq(route.status, 'completed', '应判完成');
+    H.eq(route.unroutedCountSource, 'items', '没有 total 时计数来源是累计 items');
+  } finally { H.rmrf(p); }
+});
+
+s.test('route manual-assisted：飞线结构缺 items/hasMore → unknown，不得猜', () => {
+  const p = makeProject('route-manual-unparseable');
+  try {
+    const payload = Object.assign({}, RATLINES_UNROUTED, { pages: [{ total: 0 }] });
+    const plan = routePlan(p);
+    const env = baseEnv(p, { FAKE_CLI_VALUES: JSON.stringify(manualEnv(payload)) });
+    const r = runExec(['run', '--plan', plan, '--project', p, '--session', 'cli-1', '--allow-write', ...fakeArgs()], env);
+    H.code(r, 1, '结构解析不了必须阻断');
+    H.eq(readRoute(r).status, 'unknown', '应判 unknown');
+  } finally { H.rmrf(p); }
+});
+
+s.test('route manual-assisted：net 过滤结果的 total 不得当全局计数（真实样本 total=1）', () => {
+  const p = makeProject('route-manual-net-filter');
+  try {
+    // 真实采样：getRatlines({net:'LINK'}) → { items:[1], hasMore:false, total:1 }
+    const payload = Object.assign({}, RATLINES_UNROUTED, {
+      pages: [{ items: [RATLINES_UNROUTED.pages[0].items[0]], hasMore: false, nextCursor: null, total: 1 }],
+    });
+    const plan = routePlan(p);
+    const env = baseEnv(p, { FAKE_CLI_VALUES: JSON.stringify(manualEnv(payload)) });
+    const r = runExec(['run', '--plan', plan, '--project', p, '--session', 'cli-1', '--allow-write', ...fakeArgs()], env);
+    H.code(r, 1, '过滤后仍有飞线必须阻断');
+    H.eq(readRoute(r).unroutedCount, 1, '过滤样本的计数只能是 1，绝不外推成 0');
+  } finally { H.rmrf(p); }
+});
+
+s.test('route manual-assisted：飞线读取超时 → unknown，不自动重放副作用', () => {
+  const p = makeProject('route-manual-timeout');
+  try {
+    const plan = routePlan(p);
+    const env = baseEnv(p, { FAKE_CLI_TIMEOUT_OPS: 'route.manual' });
+    const r = runExec(['run', '--plan', plan, '--project', p, '--session', 'cli-1', '--allow-write', ...fakeArgs()], env);
+    H.code(r, 1, '超时必须阻断');
+    const route = readRoute(r);
+    H.eq(route.status, 'unknown', '超时时状态必须保持 unknown');
+    H.eq(route.unroutedCount, null, '超时不得写 0');
+    H.eq(route.readError.timeout, true, '应如实记录超时');
+    H.eq(route.readError.code, 'X005', '超时必须映射为 X005/UNKNOWN，不得当业务失败');
+    const manifest = readJson(path.join(r.json.runDir, 'manifest.json'));
+    H.ok(manifest.status !== 'passed', '超时不得把 run 标成 passed');
   } finally { H.rmrf(p); }
 });
 
