@@ -14,6 +14,7 @@
  */
 const clientRoute = require('../client/route');
 const ratlines = require('../lib/ratlines');
+const padGeometry = require('../lib/pad-geometry');
 
 const TERMINAL = new Set(['completed', 'canceled', 'failed']);
 const SCHEMA = 'pcb-exec/route/2';
@@ -160,8 +161,11 @@ module.exports = {
       h.writeEvidence('exec/pcb-drc.json', { schema: 'pcb-exec/pcb-drc/1', result: rb.value.pcbDrc || null });
       if (rb.value.netlistDiff) h.writeEvidence('exec/netlist-diff.json', { schema: 'pcb-exec/netlist-diff/1', diff: rb.value.netlistDiff });
       if (rb.value.copper) {
-        h.writeEvidence('exec/copper.json', { schema: 'pcb-exec/copper/1', ...rb.value.copper });
-        h.writeEvidence('exec/pour.json', { schema: 'pcb-exec/pour/1', borders: rb.value.copper.pours, poured: rb.value.copper.poured, pouredCount: rb.value.copper.counts.poured });
+        // 与 ops/pcb.js、ops/readback.js 一致：写证据前统一规范化焊盘几何，
+        // 否则 auto 路径会产出没有 mount/holeDiameter 的 copper.json（旧结构假绿）。
+        const copper = padGeometry.normalizeCopper(rb.value.copper);
+        h.writeEvidence('exec/copper.json', { schema: 'pcb-exec/copper/1', ...copper });
+        h.writeEvidence('exec/pour.json', { schema: 'pcb-exec/pour/1', borders: copper.pours, poured: copper.poured, pouredCount: copper.counts.poured });
       }
       if (autoStatus !== 'completed') {
         return {

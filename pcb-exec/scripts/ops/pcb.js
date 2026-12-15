@@ -2,6 +2,7 @@
 /** pcb.js — PCB 导入、几何 dump 与布局应用。 */
 const fs = require('fs');
 const clientLayout = require('../client/layout');
+const padGeometry = require('../lib/pad-geometry');
 
 function readLayout(ctx, h, args) {
   if (args.layout) return { ok: true, layout: args.layout, fileName: args.fileName || 'inline-layout.json' };
@@ -27,7 +28,8 @@ module.exports = {
       if (!save.ok) return { ok: false, findings: save.findings };
       const rb = await h.readback(ctx, ['netlist', 'copper'], { pcbUuid: act.doc.uuid, netlistFormat: args.netlistFormat || 'Protel2' });
       if (!rb.ok) return { ok: false, findings: rb.findings };
-      h.writeEvidence('exec/copper.json', { schema: 'pcb-exec/copper/1', ...rb.value.copper });
+      const copper = padGeometry.normalizeCopper(rb.value.copper);
+      h.writeEvidence('exec/copper.json', { schema: 'pcb-exec/copper/1', ...copper });
       return { ok: true, findings: [] };
     },
   },
@@ -40,9 +42,10 @@ module.exports = {
       if (!act.ok) return { ok: false, findings: act.findings };
       const rb = await h.readback(ctx, ['copper'], { pcbUuid: act.doc.uuid });
       if (!rb.ok) return { ok: false, findings: rb.findings };
-      const dump = { schema: 'pcb-exec/pcb-dump/1', pcb: act.doc, ...rb.value.copper };
+      const copper = padGeometry.normalizeCopper(rb.value.copper);
+      const dump = { schema: 'pcb-exec/pcb-dump/1', pcb: act.doc, ...copper };
       h.writeEvidence('exec/pcb-dump.json', dump);
-      h.writeEvidence('exec/copper.json', { schema: 'pcb-exec/copper/1', ...rb.value.copper });
+      h.writeEvidence('exec/copper.json', { schema: 'pcb-exec/copper/1', ...copper });
       return { ok: true, findings: [] };
     },
   },
@@ -60,8 +63,9 @@ module.exports = {
       if (!save.ok) return { ok: false, findings: save.findings };
       const rb = await h.readback(ctx, ['copper'], { pcbUuid: act.doc.uuid });
       if (!rb.ok) return { ok: false, findings: rb.findings };
-      h.writeEvidence('exec/pcb-dump.json', { schema: 'pcb-exec/pcb-dump/1', pcb: act.doc, ...rb.value.copper });
-      h.writeEvidence('exec/copper.json', { schema: 'pcb-exec/copper/1', ...rb.value.copper });
+      const copper2 = padGeometry.normalizeCopper(rb.value.copper);
+      h.writeEvidence('exec/pcb-dump.json', { schema: 'pcb-exec/pcb-dump/1', pcb: act.doc, ...copper2 });
+      h.writeEvidence('exec/copper.json', { schema: 'pcb-exec/copper/1', ...copper2 });
       return { ok: true, findings: [] };
     },
   },

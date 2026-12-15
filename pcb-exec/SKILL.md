@@ -119,6 +119,10 @@ node $S/exec.js run \
 - `references/ratline-evidence.md` — 飞线证据契约：`getRatlines` / `getCalculatingRatlineStatus`
   的真实签名、2026-12-15 只读采样原文、`route-result.json`（schema `pcb-exec/route/2`）字段，
   以及 manual-assisted 判 `completed` 的唯一合法路径。
+- `references/pad-geometry-evidence.md` — 焊盘几何证据契约：`getState_Pad` / `getState_Hole` /
+  `getState_Metallization` / `getState_PadType` 与 `findPrimitives({types:['ComponentPad']})` 的真实签名、
+  2026-12-15 只读采样原文（4 个焊盘：2 个 SMD + 2 个 through-hole）、`copper.json` 的 pads 字段、
+  `mount` 只按 `hole` 判定（不看 layer）的规则、`copper/1` 兼容性判断，以及 E010 尚未启用的说明。
 - `references/board-outline-evidence.md` — 板框几何证据契约：板框层 `BOARD_OUTLINE=11`、
   `findPrimitives` + `Polyline.getState_Polygon` 的真实组合（Region 的 API 取不到板框）、
   2026-12-15 只读采样原文、坐标系与线宽交叉校验规则、`board-outline.json`
@@ -127,7 +131,7 @@ node $S/exec.js run \
 ## 测试
 
 ```bash
-node pcb-exec/tests/run.js                 # 假 CLI，58 个安全回归（含真实飞线结构 fixture）
+node pcb-exec/tests/run.js                 # 假 CLI，74 个安全回归（含真实飞线结构 fixture）
 node pcb-exec/tests/live-smoke.js          # 默认 dry-run，不启动客户端
 node pcb-exec/tests/live-smoke.js --allow-real-client --cli <detected-exe>
 ```

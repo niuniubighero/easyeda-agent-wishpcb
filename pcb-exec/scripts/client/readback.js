@@ -1,5 +1,7 @@
 'use strict';
 /** readback — DRC、网表、铜对象与铺铜读回。 */
+const { PAD_SUMMARY_PAGE_LIMIT } = require('../lib/pad-geometry');
+
 module.exports.source = (args = {}) => `/* op:readback */
 try {
   const call = async (p) => {
@@ -56,6 +58,56 @@ try {
     const poured = arr(await call(eda.pcb_PrimitivePoured.getAll()));
     const arcs = eda.pcb_PrimitiveArc && typeof eda.pcb_PrimitiveArc.getAll === 'function' ? arr(await call(eda.pcb_PrimitiveArc.getAll())) : [];
 
+    // 焊盘 bbox / 位号摘要：findPrimitives 的焊盘类型名是 **ComponentPad**（实测 types:['Pad'] 返回 0 条）。
+    // 分页 limit 1..1000；hasMore=true 却拿不到可前进游标、或撞到页数上限，都显式标截断。
+    const SUM_PAGE_LIMIT = ${PAD_SUMMARY_PAGE_LIMIT};
+    let padSummaries = [];
+    let padSummaryError = null;
+    let padSummaryTruncated = false;
+    if (eda.pcb_Primitive && typeof eda.pcb_Primitive.findPrimitives === 'function') {
+      let cursor = null;
+      for (let page = 0; page < SUM_PAGE_LIMIT; page += 1) {
+        const q = { types: ['ComponentPad'], limit: 1000 };
+        if (cursor) q.cursor = cursor;
+        let res = null;
+        try {
+          res = await call(eda.pcb_Primitive.findPrimitives(q));
+        } catch (e) {
+          padSummaryError = { code: e.code || e.name || 'CLIENT_ERROR', message: String(e && e.message || e) };
+          break;
+        }
+        if (!res || typeof res !== 'object' || !Array.isArray(res.items)) {
+          padSummaryError = { code: 'UNPARSEABLE', message: 'findPrimitives(ComponentPad) 返回结构无法解析', page };
+          break;
+        }
+        padSummaries.push(...res.items);
+        if (res.hasMore !== true) break;
+        if (res.nextCursor === undefined || res.nextCursor === null) { padSummaryTruncated = true; break; }
+        const next = String(res.nextCursor);
+        if (next === cursor) { padSummaryTruncated = true; break; }
+        cursor = next;
+        if (page === SUM_PAGE_LIMIT - 1) padSummaryTruncated = true;
+      }
+    } else {
+      padSummaryError = { code: 'UNSUPPORTED', message: '当前安装版没有 PCB_Primitive.findPrimitives，焊盘 bbox/位号摘要不可用' };
+    }
+
+    // 摘要不可用时退回逐个 getPrimitivesBBox（只在退化路径上付这个代价）
+    let padBBoxes = [];
+    if ((!padSummaries.length || padSummaryError || padSummaryTruncated)
+      && eda.pcb_Primitive && typeof eda.pcb_Primitive.getPrimitivesBBox === 'function') {
+      for (const o of pads) {
+        const pid = st(o, 'getState_PrimitiveId');
+        if (typeof pid !== 'string') continue;
+        try {
+          const bb = await call(eda.pcb_Primitive.getPrimitivesBBox([pid]));
+          padBBoxes.push({ id: pid, bbox: bb || null });
+        } catch (e) {
+          padBBoxes.push({ id: pid, bbox: null, error: { code: e.code || e.name || 'CLIENT_ERROR', message: String(e && e.message || e) } });
+        }
+      }
+    }
+
     out.copper = {
       counts: { lines: lines.length, arcs: arcs.length, vias: vias.length, pads: pads.length, components: components.length, pours: pours.length, poured: poured.length },
       lines: lines.map((o) => ({
@@ -71,6 +123,12 @@ try {
       pads: pads.map((o) => ({
         id: st(o, 'getState_PrimitiveId'), net: st(o, 'getState_Net'), layer: st(o, 'getState_Layer'),
         number: st(o, 'getState_PadNumber'), x: st(o, 'getState_X'), y: st(o, 'getState_Y'), rotation: st(o, 'getState_Rotation'),
+        // P3.8a：真实 pad 几何（原样透传 getter 结果，规范化在 lib/pad-geometry.js）
+        pad: st(o, 'getState_Pad'), hole: st(o, 'getState_Hole'),
+        holeOffsetX: st(o, 'getState_HoleOffsetX'), holeOffsetY: st(o, 'getState_HoleOffsetY'),
+        holeRotation: st(o, 'getState_HoleRotation'), metallization: st(o, 'getState_Metallization'),
+        padType: st(o, 'getState_PadType'), specialPad: st(o, 'getState_SpecialPad'),
+        locked: st(o, 'getState_PrimitiveLock'),
       })),
       components: components.map((o) => ({
         id: st(o, 'getState_PrimitiveId'), designator: st(o, 'getState_Designator'), layer: st(o, 'getState_Layer'),
@@ -88,6 +146,10 @@ try {
           fills: arr(fills).map((f) => ({ id: st(f, 'getState_PrimitiveId'), type: st(f, 'getState_PrimitiveType') })),
         };
       }),
+      padSummaries,
+      padSummaryError,
+      padSummaryTruncated,
+      padBBoxes,
     };
   }
 

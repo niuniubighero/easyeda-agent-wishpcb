@@ -73,6 +73,14 @@ groups:
 
 实际 groups 中没有 `annular`、`Pad Hole Ring`、`Hole Ring`、`Via Ring`、`环距` 或 `孔环` 相关名称。因此当前配置下不能用 PCB DRC group 证明环距规则已覆盖；E006 在存在过孔且无显式阈值时保持 fail-closed。不得把 `Physical Error` 猜测为环距检查组。
 
+**E010 前置证据已具备（2026-12-15，P3.8a）：** `exec/copper.json` 的 `pads[]` 现在带真实焊盘几何
+（`padShape` / `shapeKind` / `shapeWidth` / `shapeHeight` / `hole` / `holeType` / `holeDiameter` /
+`holeLength` / `metallization` / `mount` / `bbox`），`mount` 由 `getState_Hole()` 是否为 null 判定
+（**不看 layer**：实测 through-hole 焊盘 layer=12、SMD 是 layer=1，但 layer 只是层归属）。
+through-hole pad annular 所需的输入齐了，但 **E010 本阶段未启用**，E006 的覆盖边界不变。
+将来实现 E010 时必须把 `mount='unknown'`（旧证据没有 hole 字段）当"未获取"阻断，不得当成 SMD 跳过。
+字段契约见 `pcb-exec/references/pad-geometry-evidence.md`。
+
 **覆盖边界：** E006 当前仅覆盖 via 环距，不覆盖 through-hole pad annular；缺 `exec/copper.json`、缺 `copper.vias` 数组、缺过孔几何字段或缺规则/DRC 覆盖证据时，不得假装通过。`copper.vias=[]` 只能证明当前 via 环距检查不适用，不能证明 through-hole pad annular 合格。
 
 ### 2026-12-15 真实飞线采样（E003 的证据来源）

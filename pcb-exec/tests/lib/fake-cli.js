@@ -169,6 +169,48 @@ function defaultBoardOutline() {
   });
 }
 
+/**
+ * copper 分组的默认返回体 —— 焊盘几何逐字段抄自 2026-12-15 的真实只读采样
+ * （lceda-pro 4.1.128.eafc08c8，系统临时目录合成工程 p38-pad-geometry：
+ * R1 = 0603 SMD 两焊盘，J1 = 自定义两脚 through-hole，钻孔 ROUND 30mil）。
+ * padSummaries 抄自 findPrimitives({types:['ComponentPad']})（注意类型名不是 'Pad'）。
+ * 不许在这里编造字段。
+ */
+function defaultCopper() {
+  const smd = (id, number, net, x) => ({
+    id, net, layer: 1, number, x, y: 175, rotation: 0,
+    pad: ['RECT', 31.8, 34, 0], hole: null,
+    holeOffsetX: 0, holeOffsetY: 0, holeRotation: 0,
+    metallization: true, padType: 0, specialPad: [], locked: false,
+  });
+  const th = (id, number, net, x) => ({
+    id, net, layer: 12, number, x, y: 175, rotation: 0,
+    pad: ['ELLIPSE', 60, 60], hole: ['ROUND', 30],
+    holeOffsetX: 0, holeOffsetY: 0, holeRotation: 90,
+    metallization: true, padType: 0, specialPad: [], locked: false,
+  });
+  const pads = [
+    smd('7d9b2f925fd4b0d4e7', '2', 'NET_B', 179.7),
+    smd('7d9b2f925fd4b0d4e8', '1', 'NET_A', 120.3),
+    th('395b1cdf6640e99be1', '1', 'NET_A', 300),
+    th('395b1cdf6640e99be2', '2', 'NET_B', 400),
+  ];
+  const padSummaries = [
+    { primitiveId: '395b1cdf6640e99be1', type: 'ComponentPad', layerId: 12, net: 'NET_A', bbox: { left: 270, right: 330, top: 205, bottom: 145 }, locked: false, componentId: '395b1cdf6640e99b', designator: 'J1' },
+    { primitiveId: '395b1cdf6640e99be2', type: 'ComponentPad', layerId: 12, net: 'NET_B', bbox: { left: 370, right: 430, top: 205, bottom: 145 }, locked: false, componentId: '395b1cdf6640e99b', designator: 'J1' },
+    { primitiveId: '7d9b2f925fd4b0d4e7', type: 'ComponentPad', layerId: 1, net: 'NET_B', bbox: { left: 163.7845, right: 195.5355, top: 192.008, bottom: 157.99200000000002 }, locked: false, componentId: '7d9b2f925fd4b0d4', designator: 'R1' },
+    { primitiveId: '7d9b2f925fd4b0d4e8', type: 'ComponentPad', layerId: 1, net: 'NET_A', bbox: { left: 104.46449999999999, right: 136.2155, top: 192.008, bottom: 157.99200000000002 }, locked: false, componentId: '7d9b2f925fd4b0d4', designator: 'R1' },
+  ];
+  return envJson('FAKE_CLI_COPPER', {
+    counts: { lines: 0, arcs: 0, vias: 0, pads: pads.length, components: 0, pours: 0, poured: 0 },
+    lines: [], arcs: [], vias: [], pads, components: [], pours: [], poured: [],
+    padSummaries,
+    padSummaryError: null,
+    padSummaryTruncated: false,
+    padBBoxes: [],
+  });
+}
+
 function defaultValue(op, code) {
   const values = envJson('FAKE_CLI_VALUES', {});
   if (Object.prototype.hasOwnProperty.call(values, op)) return values[op];
@@ -184,7 +226,7 @@ function defaultValue(op, code) {
         pcbDrc: { violations: [], complete: true },
         netlist: { format: 'Protel2', sch: 'SCH', pcb: 'PCB' },
         netlistDiff: [],
-        copper: { counts: { lines: 1, arcs: 0, vias: 0, pads: 1, components: 1, pours: 0, poured: 0 }, lines: [], arcs: [], vias: [], pads: [], components: [], pours: [], poured: [] },
+        copper: defaultCopper(),
       };
       if (/boardOutline/.test(groupsRaw)) rb.boardOutline = defaultBoardOutline();
       return rb;
@@ -273,4 +315,4 @@ function main() {
 }
 
 if (require.main === module) main();
-module.exports = { DOCS, defaultIdentity, defaultRouteManual, routeManualRouted, defaultBoardOutline };
+module.exports = { DOCS, defaultIdentity, defaultRouteManual, routeManualRouted, defaultBoardOutline, defaultCopper };

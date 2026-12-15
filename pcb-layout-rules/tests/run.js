@@ -1155,6 +1155,40 @@ s.test('aesthetics：无 board-outline 也无 dump.outline 时回退 copper.boar
   H.eq(f.outlineSource, 'exec/copper.json#boardOutline', '应标明回退来源');
 });
 
+s.test('aesthetics：旧版 copper.json（无 pad 几何字段）→ A005 仍按 x/y 判定，兼容不破', () => {
+  // P3.8a 之前导出的 copper.json 里 pads 只有 id/net/layer/number/x/y/rotation。
+  // 追加字段是可选的：旧证据不得因为缺 mount/hole/bbox 而改变 A005 结论。
+  const legacyCopper = {
+    boardOutline: { x1: 0, y1: 0, x2: 500, y2: 350 },
+    counts: { lines: 0, arcs: 0, vias: 0, pads: 2, components: 1, pours: 0, poured: 0 },
+    lines: [], arcs: [], vias: [],
+    pads: [
+      { id: 'P1', net: 'NET_A', layer: 1, number: '1', x: 5, y: 175, rotation: 0 },
+      { id: 'P2', net: 'NET_B', layer: 12, number: '2', x: 250, y: 175, rotation: 0 },
+    ],
+    components: [{ id: 'C1', designator: 'R1', x: 250, y: 175, rotation: 0 }],
+    pours: [], poured: [],
+  };
+  const files = aestheticFilesWithBoard({ 'exec/copper.json': legacyCopper });
+  delete files['exec/board-outline.json'];
+  const r = runAesthetics(files);
+  const a5 = r.json.findings.filter((f) => f.code === 'A005');
+  H.eq(a5.length, 1, `旧证据只该报出真正贴边的那一个焊盘：${JSON.stringify(a5)}`);
+  H.ok(/\(5,175\)/.test(a5[0].msg), '应点名 x=5 的焊盘');
+  H.ok(!a5.some((f) => /250,175/.test(f.msg)), '板中央的焊盘不该被误报');
+});
+
+s.test('electrical：旧版 copper.json（无 pad 几何字段）→ E005/E006 结论不变', () => {
+  // 追加 pad 几何不得改变既有电气判定：旧结构照样能跑完 E005/E006。
+  const legacy = goodElectricalFiles();
+  legacy['exec/copper.json'].pads = [{ id: 'P1', net: 'N1', layer: 1, number: '1', x: 0, y: 0, rotation: 0 }, { id: 'P2', net: 'N1', layer: 1, number: '2', x: 10, y: 0, rotation: 0 }];
+  const r = runElectrical(legacy);
+  H.noCode(r.json.findings, 'E005', '同网两焊盘不该报浮铜/断路');
+  H.noCode(r.json.findings, 'E006', 'vias=[] 时 E006 应为 not-applicable 而非 error');
+  const note = (r.json.notes || []).find((n) => n.code === 'E006');
+  H.ok(!!note && note.status === 'not-applicable', '旧证据下 E006 语义不变');
+});
+
 s.test('aesthetics：丝印压焊盘 → A006', () => {
   const files = goodAestheticFiles({ 'exec/silkscreen.json': { items: [{ ref: 'J1', text: 'J1 PIN1 +', bbox: { x1: 45, y1: 45, x2: 55, y2: 55 }, heightMil: 40, lineWidthMil: 6, layer: 'top', pin1: true, polarity: true }] } });
   H.hasCode(runAesthetics(files).json.findings, 'A006', '丝印压焊盘必须拦', 'error');

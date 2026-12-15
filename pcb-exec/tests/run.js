@@ -303,6 +303,51 @@ s.test('route auto：作业 completed 但真实飞线仍在 → 不得伪装完�
   } finally { H.rmrf(p); }
 });
 
+s.test('route auto：completed 后 copper.json 也走统一焊盘规范化（不得写旧结构）', () => {
+  const p = makeProject('route-auto-copper-normalized');
+  try {
+    const plan = routePlan(p, { strategy: 'auto', operations: [{ opId: 'route', op: 'route.apply', args: { pollIntervalMs: 1, timeoutMs: 100 } }] });
+    const env = baseEnv(p, {
+      FAKE_CLI_EFFECTS: JSON.stringify({ 'route.start': { file: 'pcb/board.epcb2', content: 'ROUTED\n' } }),
+      FAKE_CLI_VALUES: JSON.stringify(manualEnv(RATLINES_ROUTED)),
+    });
+    const r = runExec(['run', '--plan', plan, '--project', p, '--session', 'cli-1', '--allow-write', ...fakeArgs()], env);
+    H.code(r, 0, `自动布线应通过：${JSON.stringify(r.json.findings)}`);
+
+    const copper = readJson(path.join(r.json.runDir, 'exec', 'copper.json'));
+    H.eq(copper.schema, 'pcb-exec/copper/1', 'schema 必须保持 /1（只追加可选字段）');
+    H.ok(copper.padGeometry, 'auto 路径也必须写 padGeometry 汇总');
+    H.eq(copper.padGeometry.normalized, true, '必须标记已规范化');
+    H.eq(copper.padGeometry.padsThroughHole, 2, '真实样本里 2 个通孔焊盘');
+    H.eq(copper.padGeometry.padsSmd, 2, '真实样本里 2 个 SMD 焊盘');
+    H.eq(copper.padGeometry.padsMountUnknown, 0, '真实样本不该有 unknown');
+
+    const smd = copper.pads.find((x) => x.id === '7d9b2f925fd4b0d4e7');
+    const th = copper.pads.find((x) => x.id === '395b1cdf6640e99be1');
+    H.ok(!!smd && !!th, '两个真实焊盘都必须在证据里');
+    H.eq(smd.mount, 'smd', 'SMD 判定必须正确（hole=null）');
+    H.eq(smd.holeDiameter, null, 'SMD 孔径必须是 null，不是 0');
+    H.eq(th.mount, 'through-hole', '通孔判定必须正确');
+    H.eq(th.holeDiameter, 30, '通孔孔径来自真实采样');
+    H.ok(th.bbox && th.bbox.left === 270, 'bbox 必须来自 ComponentPad 摘要');
+    H.eq(th.designator, 'J1', '位号必须来自摘要');
+    for (const pad of copper.pads) H.ok('mount' in pad, '每个焊盘都必须有 mount 字段');
+
+    H.eq(copper.padSummaries, undefined, '原始摘要数组不得进证据文件');
+    H.eq(copper.padBBoxes, undefined, '原始 bbox 回退数组不得进证据文件');
+
+    const pourFile = path.join(r.json.runDir, 'exec', 'pour.json');
+    H.ok(fs.existsSync(pourFile), 'pour.json 仍必须写出');
+    const pour = readJson(pourFile);
+    H.eq(pour.schema, 'pcb-exec/pour/1', 'pour schema 不变');
+    H.eq(pour.pouredCount, copper.counts.poured, 'pouredCount 必须与规范化后的 counts 一致');
+    H.ok(Array.isArray(pour.borders) && Array.isArray(pour.poured), 'pour 的 borders/poured 必须仍是数组');
+
+    const dumpExists = fs.existsSync(path.join(r.json.runDir, 'exec', 'pcb-dump.json'));
+    H.eq(dumpExists, false, 'auto 路径本就不写 pcb-dump.json（保持原行为）');
+  } finally { H.rmrf(p); }
+});
+
 s.test('route manual-assisted：真实未布通样本 → manual-required，unroutedCount=total=2', () => {
   const p = makeProject('route-manual');
   try {
@@ -851,24 +896,27 @@ s.test('pcb.exportEvidence：客户端报分页截断 → board-outline.json ava
  * 被编译的字符串是本仓库自己的 client/readback.js 模板，入参是测试常量，不含外部输入。
  * 用子进程是因为共享 harness 的 runAll 是同步的，不能直接跑 async 用例。
  */
-function runReadbackSourceSync(pages, groups = ['boardOutline']) {
+function runReadbackSourceSync(pages, groups = ['boardOutline'], opts = {}) {
   const modPath = path.join(H.SKILLS, 'pcb-exec', 'scripts', 'client', 'readback.js');
-  const code = [
-    `const readback = require(${JSON.stringify(modPath)});`,
+  const defaultStub = [
     'const pages = JSON.parse(process.env.P37A_PAGES);',
-    'const groups = JSON.parse(process.env.P37A_GROUPS);',
     'let i = 0;',
     'const eda = {',
     '  pcb_Primitive: { findPrimitives: async () => { const raw = pages[Math.min(i, pages.length - 1)]; i += 1; const p = raw.nextCursor === "auto" ? Object.assign({}, raw, { nextCursor: String(i) }) : raw; return { ok: true, value: p }; } },',
     '  pcb_PrimitivePolyline: { get: async () => ({ ok: true, value: null }) },',
     '};',
+  ].join('\n');
+  const code = [
+    `const readback = require(${JSON.stringify(modPath)});`,
+    'const groups = JSON.parse(process.env.P37A_GROUPS);',
+    opts.stub || defaultStub,
     'const src = readback.source({ groups });',
     "const fn = new Function('eda', 'return (async () => {' + src + '})();');",
     'fn(eda).then((v) => process.stdout.write(JSON.stringify(v)), (e) => process.stdout.write(JSON.stringify({ __error: String((e && e.message) || e) })));',
   ].join('\n');
   const r = cp.spawnSync(process.execPath, ['-e', code], {
     encoding: 'utf8',
-    env: Object.assign({}, process.env, { P37A_PAGES: JSON.stringify(pages), P37A_GROUPS: JSON.stringify(groups) }),
+    env: Object.assign({}, process.env, { P37A_PAGES: JSON.stringify(pages), P37A_GROUPS: JSON.stringify(groups) }, opts.env || {}),
   });
   H.eq(r.status, 0, `子进程应正常退出：${r.stderr}`);
   return JSON.parse(r.stdout);
@@ -909,6 +957,267 @@ s.test('readback 源码：正常两页读完 → 不标截断，图元累计', (
   H.eq(out.boardOutline.truncated, false, '读完不得标截断');
   H.eq(out.boardOutline.pagesRead, 2, '应记录两页');
   H.eq(out.boardOutline.primitives.length, 2, '两页图元都要累计');
+});
+
+// ---- P3.8a：真实 pad 几何导出
+const PAD_GEOM = require('../scripts/lib/pad-geometry');
+const FAKE_COPPER = FAKE_MOD.defaultCopper();
+const SMD_RAW = FAKE_COPPER.pads[0];   // R1.2：layer 1、pad ['RECT',31.8,34,0]、hole null
+const TH_RAW = FAKE_COPPER.pads[2];    // J1.1：layer 12、pad ['ELLIPSE',60,60]、hole ['ROUND',30]
+const TH_SUMMARY = FAKE_COPPER.padSummaries[0];
+
+s.test('pad 几何：真实 SMD 样本 → mount=smd，hole/holeDiameter 均为 null（不是 0）', () => {
+  const p = PAD_GEOM.normalizePad(SMD_RAW, { summary: FAKE_COPPER.padSummaries[2] });
+  H.eq(p.mount, 'smd', 'hole=null 必须判 SMD');
+  H.eq(p.hole, null, 'hole 原样保留 null');
+  H.eq(p.holeDiameter, null, 'SMD 的 holeDiameter 必须是 null，不得写成 0');
+  H.eq(p.holeType, null, 'SMD 没有孔类型');
+  H.eq(p.shapeKind, 'RECT', '外形种类来自 getState_Pad');
+  H.eq(p.shapeWidth, 31.8, '外形宽必须来自真实 getter');
+  H.eq(p.shapeHeight, 34, '外形高必须来自真实 getter');
+  H.eq(p.shapeSupported, true, 'RECT 外形应受支持');
+  H.eq(p.metallization, true, '金属化状态原样保留');
+  H.eq(p.padType, 0, '焊盘类型原样保留');
+  H.eq(p.designator, 'R1', '位号来自 ComponentPad 摘要');
+  H.ok(p.bbox && p.bbox.left === 163.7845 && p.bbox.right === 195.5355, `bbox 必须来自真实摘要：${JSON.stringify(p.bbox)}`);
+  H.eq(p.bbox.source, 'findPrimitives:ComponentPad', 'bbox 来源必须写明');
+  H.eq(p.getError, null, '真实样本不该有 getter 错误');
+});
+
+s.test('pad 几何：真实 through-hole 样本 → mount=through-hole，孔径 30mil', () => {
+  const p = PAD_GEOM.normalizePad(TH_RAW, { summary: TH_SUMMARY });
+  H.eq(p.mount, 'through-hole', 'hole 是数组必须判 through-hole');
+  H.eq(p.layer, 12, '真实通孔焊盘 layer=12（MULTI），但判定不看 layer');
+  H.eq(p.holeType, 'ROUND', '孔类型来自 getState_Hole 元组首元素');
+  H.eq(p.holeDiameter, 30, '孔径必须来自真实 getter');
+  H.eq(p.holeLength, null, 'ROUND 孔没有槽长');
+  H.eq(p.holeRotation, 90, '孔旋转角原样保留');
+  H.eq(p.shapeKind, 'ELLIPSE', '外形种类');
+  H.eq(p.shapeWidth, 60, '外形尺寸');
+  H.ok(JSON.stringify(p.hole) === JSON.stringify(['ROUND', 30]), 'hole 原始元组必须保留');
+  H.ok(p.bbox && p.bbox.left === 270 && p.bbox.top === 205, `bbox 必须来自真实摘要：${JSON.stringify(p.bbox)}`);
+  H.eq(p.designator, 'J1', '位号来自摘要');
+  H.eq(p.getError, null, '真实样本不该有 getter 错误');
+});
+
+s.test('pad 几何：SMD/through-hole 只按 hole 判定，不按 layer 猜', () => {
+  // 底层 SMD（layer=2, hole=null）仍必须是 smd
+  const bottomSmd = PAD_GEOM.normalizePad(Object.assign({}, SMD_RAW, { layer: 2 }), {});
+  H.eq(bottomSmd.mount, 'smd', 'layer=2 且 hole=null 仍是 SMD');
+  // 顶层带孔（layer=1, hole=['ROUND',20]）仍必须是 through-hole
+  const topTh = PAD_GEOM.normalizePad(Object.assign({}, TH_RAW, { layer: 1, hole: ['ROUND', 20] }), {});
+  H.eq(topTh.mount, 'through-hole', 'layer=1 但有孔仍是 through-hole');
+  H.eq(topTh.holeDiameter, 20, '孔径按真实值');
+});
+
+s.test('pad 几何：孔径 0 / 负数 / 非数值 → holeDiameter=null + getError，绝不当 0 或当无孔', () => {
+  for (const hole of [['ROUND', 0], ['ROUND', -5], ['ROUND', '30'], ['ROUND']]) {
+    const p = PAD_GEOM.normalizePad(Object.assign({}, TH_RAW, { hole }), {});
+    H.eq(p.holeDiameter, null, `非法孔径 ${JSON.stringify(hole)} 不得给出数值`);
+    H.eq(p.mount, 'through-hole', '有孔元组仍算 through-hole');
+    H.ok(p.getError && p.getError.getState_Hole, `应记录 getError：${JSON.stringify(hole)}`);
+  }
+});
+
+s.test('pad 几何：未知孔类型 → holeType/holeDiameter 为 null + getError，不猜尺寸', () => {
+  for (const hole of [['OVAL', 30], ['ROUND_HEX', 30, 30], [30]]) {
+    const p = PAD_GEOM.normalizePad(Object.assign({}, TH_RAW, { hole }), {});
+    H.eq(p.holeType, null, `未知孔类型 ${JSON.stringify(hole)} 不得给出类型`);
+    H.eq(p.holeDiameter, null, `未知孔类型不得给出孔径：${JSON.stringify(hole)}`);
+    H.eq(p.mount, 'through-hole', '有孔元组仍算 through-hole');
+    H.ok(p.getError && p.getError.getState_Hole, `应记录 getError：${JSON.stringify(hole)}`);
+  }
+  // hole 根本不是数组（既不是 null 也不是元组）→ 连安装方式都判不了
+  const weird = PAD_GEOM.normalizePad(Object.assign({}, TH_RAW, { hole: 'ROUND' }), {});
+  H.eq(weird.mount, 'unknown', 'hole 非数组非 null 时必须 unknown');
+  H.eq(weird.holeDiameter, null, '不得给出孔径');
+  H.ok(weird.getError && weird.getError.getState_Hole, '应记录 getError');
+});
+
+s.test('pad 几何：SLOT / ROUND_RECT 孔按元组语义取尺寸', () => {
+  const slot = PAD_GEOM.normalizePad(Object.assign({}, TH_RAW, { hole: ['SLOT', 20, 60] }), {});
+  H.eq(slot.holeType, 'SLOT', 'SLOT 类型');
+  H.eq(slot.holeDiameter, 20, 'SLOT 的 diameter 是槽宽');
+  H.eq(slot.holeLength, 60, 'SLOT 的 length 是槽长');
+  const rr = PAD_GEOM.normalizePad(Object.assign({}, TH_RAW, { hole: ['ROUND_RECT', 30, 50, 5] }), {});
+  H.eq(rr.holeType, 'ROUND_RECT', 'ROUND_RECT 类型');
+  H.eq(rr.holeDiameter, 30, '宽');
+  H.eq(rr.holeLength, 50, '长');
+  H.eq(rr.holeCornerRadius, 5, '圆角半径');
+});
+
+s.test('pad 几何：getState_Hole 读取失败或缺失 → mount=unknown，不得默认 SMD', () => {
+  const errored = PAD_GEOM.normalizePad(Object.assign({}, TH_RAW, { hole: { __error: 'getState_Hole is not a function' } }), {});
+  H.eq(errored.mount, 'unknown', 'getter 报错时必须 unknown');
+  H.eq(errored.holeDiameter, null, '不得给出孔径');
+  H.ok(errored.getError && errored.getError.getState_Hole, '应记录 getError');
+
+  const legacy = PAD_GEOM.normalizePad({ id: 'p1', net: 'N1', layer: 1, number: '1', x: 10, y: 10, rotation: 0 }, {});
+  H.eq(legacy.mount, 'unknown', '旧 copper.json 没有 hole 字段时必须 unknown，不得当成 SMD');
+  H.ok(legacy.getError && legacy.getError.getState_Hole, '应说明无法区分 SMD/through-hole');
+  H.eq(legacy.id, 'p1', '旧字段必须原样保留');
+  H.eq(legacy.x, 10, '旧字段必须原样保留');
+});
+
+s.test('pad 几何：外形不支持（POLYGON）→ shapeSupported=false，原始 padShape 保留', () => {
+  const p = PAD_GEOM.normalizePad(Object.assign({}, SMD_RAW, { pad: ['POLYGON', ['R', 0, 0, 10, 10, 0, 0]] }), {});
+  H.eq(p.shapeKind, 'POLYGON', '外形种类原样记录');
+  H.eq(p.shapeSupported, false, 'POLYGON 不做尺寸推导');
+  H.eq(p.shapeWidth, null, '不得猜宽高');
+  H.ok(JSON.stringify(p.padShape) === JSON.stringify(['POLYGON', ['R', 0, 0, 10, 10, 0, 0]]), '原始外形必须保留');
+  H.ok(p.getError && p.getError.getState_Pad, '应记录不支持原因');
+});
+
+s.test('pad 几何：getter 抛错（__error）逐项落 getError，不崩溃', () => {
+  const p = PAD_GEOM.normalizePad({
+    id: 'p1', net: 'N1', layer: { __error: 'boom' }, number: '1',
+    x: { __error: 'boom' }, y: 10, rotation: 0,
+    pad: { __error: 'boom' }, hole: null, metallization: { __error: 'boom' },
+  }, {});
+  H.eq(p.layer, null, '报错字段必须置 null');
+  H.eq(p.x, null, '报错字段必须置 null');
+  H.eq(p.shapeKind, null, '外形报错不得留值');
+  H.eq(p.metallization, null, '金属化报错不得留值');
+  H.eq(p.mount, 'smd', 'hole=null 仍判 SMD');
+  H.ok(p.getError && p.getError.getState_Layer && p.getError.getState_X && p.getError.getState_Pad && p.getError.getState_Metallization, '每个报错的 getter 都要记录');
+  const notObj = PAD_GEOM.normalizePad(null, {});
+  H.eq(notObj.id, null, 'null 焊盘不得崩溃');
+  H.eq(notObj.mount, 'unknown', 'null 焊盘必须 unknown');
+});
+
+s.test('pad 几何：缺 ComponentPad 摘要 → bbox null + getError，不用坐标冒充 bbox', () => {
+  const p = PAD_GEOM.normalizePad(TH_RAW, {});
+  H.eq(p.bbox, null, '没有摘要就没有 bbox');
+  H.eq(p.designator, null, '没有摘要就没有位号');
+  H.ok(p.getError && p.getError.bbox, '应记录 bbox 缺失');
+  const fb = PAD_GEOM.normalizePad(TH_RAW, { bboxFallback: { minX: 270, minY: 145, maxX: 330, maxY: 205 } });
+  H.ok(fb.bbox && fb.bbox.left === 270 && fb.bbox.top === 205, 'getPrimitivesBBox 回退可用');
+  H.eq(fb.bbox.source, 'getPrimitivesBBox', '回退来源必须写明');
+});
+
+s.test('pad 几何：normalizeCopper 保留原有字段与 counts，并给出统计', () => {
+  const copper = PAD_GEOM.normalizeCopper(JSON.parse(JSON.stringify(FAKE_COPPER)));
+  H.eq(copper.counts.pads, 4, 'counts 必须保持真实值');
+  H.eq(copper.pads.length, 4, '焊盘数不变');
+  H.eq(copper.padGeometry.padsThroughHole, 2, '统计 2 个通孔焊盘');
+  H.eq(copper.padGeometry.padsSmd, 2, '统计 2 个 SMD 焊盘');
+  H.eq(copper.padGeometry.padsMountUnknown, 0, '无 unknown');
+  H.eq(copper.padGeometry.padsMissingBBox, 0, '摘要齐全时无缺 bbox');
+  H.eq(copper.padGeometry.summaryCount, 4, '摘要条数');
+  H.eq(copper.padSummaries, undefined, '原始摘要数组不进证据');
+  H.eq(copper.padGeometry.normalized, true, '必须标记已规范化');
+  // 原有字段名与语义保持不变（copper/1 兼容）
+  const p0 = copper.pads[0];
+  for (const k of ['id', 'net', 'layer', 'number', 'x', 'y', 'rotation']) {
+    H.ok(k in p0, `原有字段 ${k} 必须保留`);
+  }
+});
+
+s.test('pcb.dump：真实焊盘几何落进 copper.json 与 pcb-dump.json', () => {
+  const p = makeProject('dump-pad-geometry');
+  try {
+    const plan = writePlan(p, { operations: [{ opId: 'dump', op: 'pcb.dump' }] });
+    const r = runExec(['run', '--plan', plan, '--project', p, '--session', 'cli-1', ...fakeArgs()], baseEnv(p));
+    H.code(r, 0, `只读 dump 应通过：${JSON.stringify(r.json.findings)}`);
+    const copper = readJson(path.join(r.json.runDir, 'exec', 'copper.json'));
+    H.eq(copper.schema, 'pcb-exec/copper/1', 'schema 保持 /1（仅追加可选字段）');
+    const th = copper.pads.find((x) => x.mount === 'through-hole');
+    const smd = copper.pads.find((x) => x.mount === 'smd');
+    H.ok(!!th && !!smd, '必须同时导出 through-hole 与 SMD');
+    H.eq(th.holeDiameter, 30, '通孔孔径来自真实采样');
+    H.eq(smd.holeDiameter, null, 'SMD 孔径必须是 null');
+    H.eq(copper.padGeometry.padsThroughHole, 2, '统计写入证据');
+    const dump = readJson(path.join(r.json.runDir, 'exec', 'pcb-dump.json'));
+    H.eq(dump.pads.length, 4, 'dump 里也要有规范化后的焊盘');
+    H.ok(dump.pads.some((x) => x.mount === 'through-hole'), 'dump 同样带 mount 判定');
+  } finally { H.rmrf(p); }
+});
+
+s.test('pcb.exportEvidence：copper+boardOutline 组合导出三份证据', () => {
+  const p = makeProject('export-copper-bo-combo');
+  try {
+    const plan = writePlan(p, { operations: [{ opId: 'both', op: 'pcb.exportEvidence', args: { groups: ['copper', 'boardOutline'] } }] });
+    const r = runExec(['run', '--plan', plan, '--project', p, '--session', 'cli-1', ...fakeArgs()], baseEnv(p));
+    H.code(r, 0, `组合导出应通过：${JSON.stringify(r.json.findings)}`);
+    const dir = r.json.runDir;
+    H.ok(fs.existsSync(path.join(dir, 'exec', 'copper.json')), '应写 copper.json');
+    H.ok(fs.existsSync(path.join(dir, 'exec', 'board-outline.json')), '应写 board-outline.json');
+    const dump = readJson(path.join(dir, 'exec', 'pcb-dump.json'));
+    H.ok(dump.outline && dump.outline.x2 === 500 && dump.outline.y2 === 350, 'dump 应带板框');
+    H.ok(dump.pads.some((x) => x.mount === 'through-hole'), 'dump 应带焊盘几何');
+    const bo = readJson(path.join(dir, 'exec', 'board-outline.json'));
+    H.eq(bo.available, true, '板框应可用');
+    const copper = readJson(path.join(dir, 'exec', 'copper.json'));
+    H.eq(copper.padGeometry.padsSmd, 2, 'copper 应带焊盘统计');
+  } finally { H.rmrf(p); }
+});
+
+s.test('pcb.exportEvidence：焊盘摘要不可用 → bbox 缺失被如实记录，不影响导出', () => {
+  const p = makeProject('export-pad-summary-missing');
+  try {
+    const copper = JSON.parse(JSON.stringify(FAKE_COPPER));
+    copper.padSummaries = [];
+    copper.padSummaryError = { code: 'UNSUPPORTED', message: '当前安装版没有 PCB_Primitive.findPrimitives，焊盘 bbox/位号摘要不可用' };
+    const plan = writePlan(p, { operations: [{ opId: 'copper', op: 'pcb.exportEvidence', args: { groups: ['copper'] } }] });
+    const env = baseEnv(p, { FAKE_CLI_VALUES: JSON.stringify({ readback: { groups: ['copper'], copper } }) });
+    const r = runExec(['run', '--plan', plan, '--project', p, '--session', 'cli-1', ...fakeArgs()], env);
+    H.code(r, 0, `摘要不可用不该让只读导出失败：${JSON.stringify(r.json.findings)}`);
+    const out = readJson(path.join(r.json.runDir, 'exec', 'copper.json'));
+    H.eq(out.padGeometry.summaryError.code, 'UNSUPPORTED', '摘要错误必须如实落盘');
+    H.eq(out.padGeometry.padsMissingBBox, 4, '缺 bbox 的焊盘数必须如实统计');
+    H.eq(out.pads[0].bbox, null, '没有摘要就没有 bbox，不得用坐标伪造');
+    H.eq(out.pads[0].getError.bbox !== undefined, true, '应记录 bbox 缺失原因');
+    H.eq(out.pads[2].mount, 'through-hole', '几何判定不受摘要缺失影响');
+  } finally { H.rmrf(p); }
+});
+
+s.test('readback 源码：copper 分组真的取到焊盘几何 getter（客户端映射不被绕过）', () => {
+  // 桩 eda 的焊盘对象只暴露 getState_*，值抄自 2026-12-15 真实采样；
+  // 若 client/readback.js 退回旧映射（不取 pad/hole/metallization 等），本用例会红。
+  const rawPads = [
+    { primitiveId: '7d9b2f925fd4b0d4e7', layer: 1, padNumber: '2', net: 'NET_B', x: 179.7, y: 175, rotation: 0, pad: ['RECT', 31.8, 34, 0], hole: null, holeOffsetX: 0, holeOffsetY: 0, holeRotation: 0, metallization: true, padType: 0, specialPad: [], locked: false },
+    { primitiveId: '395b1cdf6640e99be1', layer: 12, padNumber: '1', net: 'NET_A', x: 300, y: 175, rotation: 0, pad: ['ELLIPSE', 60, 60], hole: ['ROUND', 30], holeOffsetX: 0, holeOffsetY: 0, holeRotation: 90, metallization: true, padType: 0, specialPad: [], locked: false },
+  ];
+  const summaries = rawPads.map((r) => ({ primitiveId: r.primitiveId, type: 'ComponentPad', layerId: r.layer, net: r.net, bbox: { left: r.x - 30, right: r.x + 30, top: r.y + 30, bottom: r.y - 30 }, locked: false, componentId: 'comp-1', designator: r.layer === 12 ? 'J1' : 'R1' }));
+  const stub = [
+    'const raw = JSON.parse(process.env.P38A_PADS);',
+    'const sums = JSON.parse(process.env.P38A_SUMMARIES);',
+    'const mk = (r) => ({',
+    '  getState_PrimitiveId: () => r.primitiveId, getState_Net: () => r.net, getState_Layer: () => r.layer,',
+    '  getState_PadNumber: () => r.padNumber, getState_X: () => r.x, getState_Y: () => r.y, getState_Rotation: () => r.rotation,',
+    '  getState_Pad: () => r.pad, getState_Hole: () => r.hole,',
+    '  getState_HoleOffsetX: () => r.holeOffsetX, getState_HoleOffsetY: () => r.holeOffsetY, getState_HoleRotation: () => r.holeRotation,',
+    '  getState_Metallization: () => r.metallization, getState_PadType: () => r.padType,',
+    '  getState_SpecialPad: () => r.specialPad, getState_PrimitiveLock: () => r.locked,',
+    '});',
+    'const empty = async () => ({ ok: true, value: [] });',
+    'const eda = {',
+    '  pcb_PrimitiveLine: { getAll: empty }, pcb_PrimitiveVia: { getAll: empty },',
+    '  pcb_PrimitiveComponent: { getAll: empty }, pcb_PrimitivePour: { getAll: empty }, pcb_PrimitivePoured: { getAll: empty },',
+    '  pcb_PrimitivePad: { getAll: async () => ({ ok: true, value: raw.map(mk) }) },',
+    '  pcb_Primitive: {',
+    '    findPrimitives: async (o) => (o && Array.isArray(o.types) && o.types.includes("ComponentPad")',
+    '      ? { ok: true, value: { items: sums, hasMore: false, total: sums.length } }',
+    '      : { ok: true, value: { items: [], hasMore: false, total: 0 } }),',
+    '    getPrimitivesBBox: async () => ({ ok: true, value: null }),',
+    '  },',
+    '};',
+  ].join('\n');
+  const out = runReadbackSourceSync([], ['copper'], { stub, env: { P38A_PADS: JSON.stringify(rawPads), P38A_SUMMARIES: JSON.stringify(summaries) } });
+  H.ok(out.copper, '应返回 copper 分组');
+  H.eq(out.copper.counts.pads, 2, '焊盘计数来自真实 getter');
+  const smd = out.copper.pads.find((p) => p.id === '7d9b2f925fd4b0d4e7');
+  const th = out.copper.pads.find((p) => p.id === '395b1cdf6640e99be1');
+  H.ok(JSON.stringify(smd.pad) === JSON.stringify(['RECT', 31.8, 34, 0]), '客户端必须原样透传 getState_Pad');
+  H.eq(smd.hole, null, 'SMD 的 hole 必须是 null');
+  H.eq(smd.metallization, true, '必须透传 getState_Metallization');
+  H.eq(smd.padType, 0, '必须透传 getState_PadType');
+  H.eq(smd.locked, false, '必须透传 getState_PrimitiveLock');
+  H.ok(JSON.stringify(th.hole) === JSON.stringify(['ROUND', 30]), '通孔必须透传 getState_Hole 元组');
+  H.eq(th.holeRotation, 90, '必须透传 getState_HoleRotation');
+  H.eq(out.copper.padSummaries.length, 2, 'ComponentPad 摘要必须带回');
+  H.eq(out.copper.padSummaryError, null, '摘要可用时不该有错误');
+  H.eq(out.copper.padSummaryTruncated, false, '一页读完不该标截断');
 });
 
 s.test('planner：非法 readback group → X009', () => {
