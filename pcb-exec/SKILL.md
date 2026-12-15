@@ -31,7 +31,7 @@ metadata:
 ## 铁律
 
 1. **唯一写入口**：`exec.js run --plan ... --allow-write`。计划含写操作而没传 `--allow-write` 时只做 dry-run，不启动客户端、不写工程；**纯只读计划不需要 `--allow-write` 也会真实执行并落证据**（例如 `strategy=manual-assisted` 的 `route.apply`）。
-2. **白名单操作**：`sch.exportEvidence`、`pcb.importChanges`、`pcb.dump`、`layout.apply`、`route.apply`、`pcb.rebuildPour`、`pcb.exportEvidence`、`project.export`。**白名单不等于全是写操作**：`route.apply` 的 effect 由策略决定 —— `manual-assisted` 是只读飞线证据导出（无备份是正常的），`auto` 才是写操作（必须备份、保存、读回与磁盘哈希证据）；`pcb.importChanges` / `layout.apply` / `pcb.rebuildPour` 恒为写。每个操作的实际 effect 由 `planner.effectOf` 判定并写进 `manifest.plan.operations[].effect`，下游 `pcb-flow` 直接读它，不许按操作名再猜一套。读回类操作的 capability 按 `args.groups` 动态检查：只请求 `copper` 时不会因为缺少 `designRules` / `pcbDrc` / `boardOutline` API 而被误拦。`pcb.exportEvidence` 的 group 现有 `pcbDrc` / `netlist` / `copper` / `designRules` / `boardOutline`；请求 `boardOutline` 会写 `exec/board-outline.json`（只读，不需要 `--allow-write`）。
+2. **白名单操作**：`sch.exportEvidence`、`pcb.importChanges`、`pcb.dump`、`layout.apply`、`route.apply`、`pcb.rebuildPour`、`pcb.exportEvidence`、`project.export`。**白名单不等于全是写操作**：`route.apply` 的 effect 由策略决定 —— `manual-assisted` 是只读飞线证据导出（无备份是正常的），`auto` 才是写操作（必须备份、保存、读回与磁盘哈希证据）；`pcb.importChanges` / `layout.apply` / `pcb.rebuildPour` 恒为写。每个操作的实际 effect 由 `planner.effectOf` 判定并写进 `manifest.plan.operations[].effect`，下游 `pcb-flow` 直接读它，不许按操作名再猜一套。读回类操作的 capability 按 `args.groups` 动态检查：只请求 `copper` 时不会因为缺少 `designRules` / `pcbDrc` / `boardOutline` API 而被误拦。`pcb.exportEvidence` 的 group 现有 `pcbDrc` / `netlist` / `copper` / `designRules` / `boardOutline` / `silkscreen`；请求 `boardOutline` 会写 `exec/board-outline.json`，请求 `silkscreen` 会写 `exec/silkscreen.json`（都是只读，不需要 `--allow-write`）。
 3. **不接受任意 JavaScript**：客户端代码只能来自 `scripts/client/*.js` 注册模板。
 4. **save=true 不等于落盘**：必须等待稳定并复核磁盘哈希。
 5. **超时是未知，不是失败可重试**：标 `UNKNOWN`，先读回，人工确认。
@@ -110,6 +110,7 @@ node $S/exec.js run \
       pour.json
       route-result.json
       board-outline.json
+      silkscreen.json
 ```
 
 `pcb-flow` 只读 `current.json` 指向的 run；`.wishpcb` 不参与普通交接物扫描。
@@ -123,6 +124,10 @@ node $S/exec.js run \
   `getState_Metallization` / `getState_PadType` 与 `findPrimitives({types:['ComponentPad']})` 的真实签名、
   2026-12-15 只读采样原文（4 个焊盘：2 个 SMD + 2 个 through-hole）、`copper.json` 的 pads 字段、
   `mount` 只按 `hole` 判定（不看 layer）的规则、`copper/1` 兼容性判断，以及 E010 尚未启用的说明。
+- `references/silkscreen-evidence.md` — 丝印证据契约：位号丝印是 **Attribute 图元**（不是 String）、
+  顶/底丝印层号 3/4、`findPrimitives({types:['String','Attribute']})` 的 bbox 与权威归属、
+  2026-12-16 只读采样原文、不可见属性与退化 bbox 两个坑、`silkscreen.json`
+  （schema `pcb-exec/silkscreen/1`）字段，以及 A006/A007/A008 的消费方式与 pin1 无权威来源的说明。
 - `references/board-outline-evidence.md` — 板框几何证据契约：板框层 `BOARD_OUTLINE=11`、
   `findPrimitives` + `Polyline.getState_Polygon` 的真实组合（Region 的 API 取不到板框）、
   2026-12-15 只读采样原文、坐标系与线宽交叉校验规则、`board-outline.json`
@@ -131,7 +136,7 @@ node $S/exec.js run \
 ## 测试
 
 ```bash
-node pcb-exec/tests/run.js                 # 假 CLI，78 个安全回归（含真实飞线结构 fixture）
+node pcb-exec/tests/run.js                 # 假 CLI，89 个安全回归（含真实飞线结构 fixture）
 node pcb-exec/tests/live-smoke.js          # 默认 dry-run，不启动客户端
 node pcb-exec/tests/live-smoke.js --allow-real-client --cli <detected-exe>
 ```

@@ -865,6 +865,51 @@ s.test('native S4.5：constraints 提供 padAnnularMin 但环距不足 → E010 
   H.ok(/E010/.test(f.msg), `F025 消息应点名 E010，实际「${f.msg}」`);
 });
 
+s.test('native：新 schema 丝印证据压焊盘 → A006 汇入 F026', () => {
+  const r = nativeStatus((d, runDir) => {
+    // 抄自 2026-12-16 真机采样的 silkscreen.json 结构（schema pcb-exec/silkscreen/1）
+    H.write(path.join(runDir, 'exec', 'silkscreen.json'), {
+      schema: 'pcb-exec/silkscreen/1',
+      source: 'PCB_PrimitiveAttribute.getAll + PCB_PrimitiveString.getAll + PCB_Primitive.findPrimitives',
+      units: 'mil',
+      coordinateSystem: 'cartesian-y-up',
+      available: true,
+      notAvailable: null,
+      truncated: false,
+      reason: null,
+      summary: { itemCount: 1, attributeCount: 3, stringCount: 0, hiddenAttributeCount: 2, topItemCount: 1, bottomItemCount: 0, itemsMissingBBox: 0, itemsWithGetError: 0 },
+      items: [{
+        id: '9c355d9254f3db89e16', kind: 'attribute', text: 'R1', ref: 'R1', componentId: '9c355d9254f3db89',
+        layerId: 3, layer: 'top', mirror: false, mirrored: false, reverse: false,
+        heightMil: 45, lineWidthMil: 6, rotation: 90, alignMode: 3, x: 50, y: 50,
+        bbox: { x1: 40, y1: 40, x2: 70, y2: 70, source: 'findPrimitives' },
+        pin1: null, polarity: null, key: 'Designator', valueVisible: true, getError: null,
+      }],
+      exportedAt: '2026-12-16T00:00:00Z',
+    });
+  });
+  H.code(r, 1, '丝印压焊盘必须阻断');
+  H.hasCode(r.json.findings, 'F026', '应映射为 F026', 'error');
+  H.eq(r.json.stage, 'S4.5', '应停在 S4.5');
+});
+
+s.test('native：丝印证据 available=false → A006/A007/A008 阻断并汇入 F026', () => {
+  const r = nativeStatus((d, runDir) => {
+    H.write(path.join(runDir, 'exec', 'silkscreen.json'), {
+      schema: 'pcb-exec/silkscreen/1',
+      source: 'PCB_PrimitiveAttribute.getAll + PCB_PrimitiveString.getAll + PCB_Primitive.findPrimitives',
+      units: 'mil',
+      available: false,
+      notAvailable: 'silkscreen',
+      reason: 'pcb_PrimitiveAttribute.getAll 失败：UNSUPPORTED 扩展 API 不可用',
+      summary: null,
+      items: [],
+    });
+  });
+  H.code(r, 1, '丝印证据不可用必须阻断');
+  H.hasCode(r.json.findings, 'F026', '应映射为 F026', 'error');
+});
+
 s.test('native：--native 但缺 current → F021', () => {
   const d = proj({ 'req.json': F.goodReq(), 'selection.lock.json': F.goodLock({ items: [] }), 'design.json': { version: '1.0.0' } });
   const fake = F.fakeScripts(H.mkTmp('fake-native-missing'));

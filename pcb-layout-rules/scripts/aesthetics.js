@@ -34,6 +34,55 @@ function outlineRectOk(r) {
   return !!r && [r.x1, r.y1, r.x2, r.y2].every((n) => typeof n === 'number' && Number.isFinite(n)) && r.x2 > r.x1 && r.y2 > r.y1;
 }
 
+function finNum(n) {
+  return typeof n === 'number' && Number.isFinite(n);
+}
+
+/**
+ * 焊盘真实外形矩形（mil，Cartesian）。三级来源，全部拿不到就返回 null（调用方阻断）：
+ *   1. `bbox`：findPrimitives({types:['ComponentPad']}) 摘要，客户端权威
+ *   2. `shapeWidth`/`shapeHeight` + `x`/`y`/`rotation`：自行算旋转后的 AABB
+ *      （0/90/180/270 时是精确值；任意角度是外接上界，偏保守）
+ *   3. 旧字段 `width`/`height` + `x`/`y`：必须是真实数值，**不再用 `|| 20` 假默认**
+ */
+function padOutlineRect(p) {
+  if (!p || typeof p !== 'object') return null;
+  const b = p.bbox;
+  if (b && typeof b === 'object' && [b.left, b.right, b.top, b.bottom].every(finNum) && b.right > b.left && b.top > b.bottom) {
+    return { x1: b.left, y1: b.bottom, x2: b.right, y2: b.top, source: b.source || 'copper.pads[].bbox' };
+  }
+  if (finNum(p.x) && finNum(p.y)) {
+    const w = finNum(p.shapeWidth) ? p.shapeWidth : (finNum(p.width) ? p.width : null);
+    const h = finNum(p.shapeHeight) ? p.shapeHeight : (finNum(p.height) ? p.height : null);
+    if (w !== null && h !== null && w > 0 && h > 0) {
+      const rot = finNum(p.rotation) ? p.rotation : 0;
+      const rad = (rot * Math.PI) / 180;
+      const cos = Math.abs(Math.cos(rad));
+      const sin = Math.abs(Math.sin(rad));
+      const halfW = (w * cos + h * sin) / 2;
+      const halfH = (w * sin + h * cos) / 2;
+      return {
+        x1: p.x - halfW, y1: p.y - halfH, x2: p.x + halfW, y2: p.y + halfH,
+        source: finNum(p.shapeWidth) ? 'shapeWidth/shapeHeight+rotation' : 'legacy width/height',
+      };
+    }
+  }
+  return null;
+}
+
+/**
+ * 丝印项的 bbox。新 schema 的 bbox 来自 findPrimitives 摘要或 getPrimitivesBBox；
+ * 退化 bbox（0,0,0,0，不可见属性的典型值）不算可用 —— 否则会在原点制造假重叠。
+ */
+function silkItemBBox(t) {
+  if (!t || typeof t !== 'object') return null;
+  const b = t.bbox;
+  if (!b || typeof b !== 'object') return null;
+  if (![b.x1, b.y1, b.x2, b.y2].every(finNum)) return null;
+  if (b.x2 <= b.x1 || b.y2 <= b.y1) return null;
+  return b;
+}
+
 function bboxOf(points) {
   const xs = points.map((p) => p.x); const ys = points.map((p) => p.y);
   return { x1: Math.min(...xs), y1: Math.min(...ys), x2: Math.max(...xs), y2: Math.max(...ys) };
@@ -54,7 +103,30 @@ function check(opts) {
   const texts = execDir ? readJsonSafe(path.join(execDir, 'sch-texts.json')) : null;
   const copper = execDir ? readJsonSafe(path.join(execDir, 'copper.json')) : null;
   const dump = execDir ? readJsonSafe(path.join(execDir, 'pcb-dump.json')) : null;
-  const silk = execDir ? readJsonSafe(path.join(execDir, 'silkscreen.json')) : null;
+  // 丝印证据：优先新 schema `pcb-exec/silkscreen/1`（真实 Attribute/String 图元 + bbox +
+  // 字高/线宽/镜像/归属）。文件存在就必须自证可用：损坏、available=false、units 不是 mil、
+  // items 不是数组、未知 schema 一律按"缺证据"阻断 A006/A007/A008，不退回旧结构、不猜。
+  // 没有 schema 字段的旧 silkscreen.json 仍按旧结构消费（向后兼容，行为不变）。
+  const silkFile = execDir ? path.join(execDir, 'silkscreen.json') : null;
+  const silkExists = !!(silkFile && fs.existsSync(silkFile));
+  const silkRaw = silkExists ? readJsonSafe(silkFile) : null;
+  let silk = null;
+  let silkProblem = null;
+  let silkSchema = null;
+  if (silkExists) {
+    if (!silkRaw || typeof silkRaw !== 'object') silkProblem = 'exec/silkscreen.json 损坏或不是对象';
+    else if (silkRaw.schema === 'pcb-exec/silkscreen/1') {
+      silkSchema = silkRaw.schema;
+      if (silkRaw.available !== true) silkProblem = `丝印证据不可用：${silkRaw.reason || silkRaw.notAvailable || '未说明原因'}`;
+      else if (silkRaw.units !== 'mil') silkProblem = `silkscreen.json 的 units=${JSON.stringify(silkRaw.units)}，必须是 "mil"`;
+      else if (!Array.isArray(silkRaw.items)) silkProblem = 'silkscreen.json 的 items 不是数组';
+      else silk = silkRaw;
+    } else if (typeof silkRaw.schema === 'string') {
+      silkProblem = `不认识的 silkscreen schema ${JSON.stringify(silkRaw.schema)}，只支持 pcb-exec/silkscreen/1`;
+    } else {
+      silk = silkRaw; // 旧结构（无 schema）：保持既有消费方式
+    }
+  }
   // 板框证据优先级：exec/board-outline.json → exec/pcb-dump.json#outline → exec/copper.json#boardOutline。
   // board-outline.json 一旦存在就必须自证可用（available/units/source/outline 齐全），
   // 损坏或字段缺失直接判 A005，不许悄悄退到旧来源，更不许用 design.json 的宽高猜原点。
@@ -166,34 +238,70 @@ function check(opts) {
   const parts = (design && (design.parts || (design.schematic && design.schematic.parts))) || [];
   const refs = new Set(parts.map((p) => String(p.id || p.ref)).filter(Boolean));
   if (!silk) {
-    add('A006', '缺丝印证据（exec/silkscreen.json）', '导出丝印文本与几何后再判归属/压焊盘');
-    add('A007', '缺丝印证据，无法判断可读性', '导出字高、线宽与方向');
-    add('A008', '缺丝印证据，无法判断接口标识', '导出连接器位号、极性与 1 脚标识');
+    const why = silkProblem ? `（${silkProblem}）` : '';
+    add('A006', `缺丝印证据（exec/silkscreen.json）${why}`, '运行 pcb.exportEvidence --groups silkscreen 导出真实丝印文本与几何后再判归属/压焊盘');
+    add('A007', `缺丝印证据，无法判断可读性${why}`, '导出字高（getState_FontSize）、线宽（getState_LineWidth）与镜像/层');
+    add('A008', `缺丝印证据，无法判断接口标识${why}`, '导出连接器位号、极性与 1 脚标识');
   } else {
     const items = silk.items || silk;
     const pads = (copper && copper.pads) || [];
     const minH = Number(aesCfg.silkMinHeightMil || 32);
     const minW = Number(aesCfg.silkMinLineWidthMil || 5);
-    for (let i = 0; i < items.length; i += 1) {
-      const t = items[i];
-      if (!t.bbox) { add('A006', `丝印 ${t.text || i} 缺 bbox`, '导出完整包围盒'); continue; }
-      if (t.ref && refs.size && !refs.has(String(t.ref))) add('A006', `丝印引用不存在的位号 ${t.ref}`, '修正丝印归属');
-      if (outline && (t.bbox.x1 < outline.x1 || t.bbox.y1 < outline.y1 || t.bbox.x2 > outline.x2 || t.bbox.y2 > outline.y2)) add('A006', `丝印「${t.text || t.ref}」越出板框`, '内移丝印');
-      for (const p of pads) {
-        const pr = { x1: p.x - (p.width || 20) / 2, y1: p.y - (p.height || 20) / 2, x2: p.x + (p.width || 20) / 2, y2: p.y + (p.height || 20) / 2 };
-        if (rectsOverlap(t.bbox, pr)) { add('A006', `丝印「${t.text || t.ref}」压到焊盘 ${p.id || `${p.ref || ''}.${p.number || ''}`}`, '移动丝印，禁止压焊盘'); break; }
-      }
-      for (let j = i + 1; j < items.length; j += 1) {
-        if (items[j].bbox && rectsOverlap(t.bbox, items[j].bbox)) add('A006', `丝印「${t.text || i}」与「${items[j].text || j}」重叠`, '调整丝印位置');
-      }
-      if (typeof t.heightMil !== 'number' || typeof t.lineWidthMil !== 'number') add('A007', `丝印「${t.text || t.ref}」缺字高/线宽`, '导出可读性参数');
-      else {
-        if (t.heightMil < minH) add('A007', `丝印「${t.text || t.ref}」字高 ${t.heightMil}mil 小于 ${minH}mil`, '加大字高');
-        if (t.lineWidthMil < minW) add('A007', `丝印「${t.text || t.ref}」线宽 ${t.lineWidthMil}mil 小于 ${minW}mil`, '加大线宽');
-        if (t.mirrored && t.layer !== 'bottom') add('A007', `丝印「${t.text || t.ref}」镜像与层不匹配`, '修正正面/背面镜像');
+    // 焊盘真实外形：优先 copper.pads[].bbox（findPrimitives 摘要，权威），
+    // 其次 shapeWidth/shapeHeight + x/y/rotation 自行算旋转后的 AABB，
+    // 再次旧字段的 width/height（必须是真实数值）。三者都没有 → 判"无法判定"并阻断，
+    // **不再用 p.width || 20 这种假默认值**（假默认会让压焊盘漏判）。
+    const padRects = [];
+    const unparsablePads = [];
+    for (const p of pads) {
+      const r = padOutlineRect(p);
+      if (r) padRects.push({ pad: p, rect: r });
+      else unparsablePads.push(p);
+    }
+    if (items.length && unparsablePads.length) {
+      for (const p of unparsablePads) {
+        add('A006', `焊盘 ${p.id || `${p.designator || p.ref || ''}.${p.number || ''}`} 外形不可用（缺 bbox 且缺 shapeWidth/shapeHeight/width），无法判定丝印是否压焊盘`,
+          '重新导出 copper 证据（pcb.exportEvidence --groups copper），确保焊盘带 bbox 或 shapeWidth/shapeHeight',
+          { pad: p.id || null, designator: p.designator || null });
       }
     }
+    for (let i = 0; i < items.length; i += 1) {
+      const t = items[i];
+      const tbox = silkItemBBox(t);
+      if (!tbox) { add('A006', `丝印 ${t.text || t.ref || i} 缺可用 bbox`, '导出完整包围盒（findPrimitives 摘要或 getPrimitivesBBox）；退化 bbox(0,0,0,0) 不算'); continue; }
+      if (t.ref && refs.size && !refs.has(String(t.ref))) add('A006', `丝印引用不存在的位号 ${t.ref}`, '修正丝印归属');
+      if (outline && (tbox.x1 < outline.x1 || tbox.y1 < outline.y1 || tbox.x2 > outline.x2 || tbox.y2 > outline.y2)) add('A006', `丝印「${t.text || t.ref}」越出板框`, '内移丝印', { outlineSource });
+      for (const { pad, rect } of padRects) {
+        if (rectsOverlap(tbox, rect)) {
+          add('A006', `丝印「${t.text || t.ref}」压到焊盘 ${pad.id || `${pad.designator || pad.ref || ''}.${pad.number || ''}`}`, '移动丝印，禁止压焊盘',
+            { pad: pad.id || null, designator: pad.designator || null, padRectSource: rect.source });
+          break;
+        }
+      }
+      for (let j = i + 1; j < items.length; j += 1) {
+        const ob = silkItemBBox(items[j]);
+        if (ob && rectsOverlap(tbox, ob)) add('A006', `丝印「${t.text || t.ref || i}」与「${items[j].text || items[j].ref || j}」重叠`, '调整丝印位置');
+      }
+      // A007：字高/线宽必须来自真实 getter；null / 非数值 / getError 一律按"未获取"阻断，不得当达标
+      const h = t.heightMil;
+      const w = t.lineWidthMil;
+      const hErr = t.getError && t.getError.fontSize;
+      const wErr = t.getError && t.getError.lineWidth;
+      if (typeof h !== 'number' || !Number.isFinite(h) || hErr) {
+        add('A007', `丝印「${t.text || t.ref || i}」字高未获取${hErr ? `（${hErr}）` : ''}，不得当作达标`, '重新导出丝印证据，确保 getState_FontSize 有值');
+      } else if (h < minH) {
+        add('A007', `丝印「${t.text || t.ref || i}」字高 ${h}mil 小于 ${minH}mil`, '加大字高');
+      }
+      if (typeof w !== 'number' || !Number.isFinite(w) || wErr) {
+        add('A007', `丝印「${t.text || t.ref || i}」线宽未获取${wErr ? `（${wErr}）` : ''}，不得当作达标`, '重新导出丝印证据，确保 getState_LineWidth 有值');
+      } else if (w < minW) {
+        add('A007', `丝印「${t.text || t.ref || i}」线宽 ${w}mil 小于 ${minW}mil`, '加大线宽');
+      }
+      if (t.mirrored && t.layer !== 'bottom') add('A007', `丝印「${t.text || t.ref || i}」镜像与层不匹配`, '修正正面/背面镜像');
+    }
 
+    // A008：客户端没有 pin1 / 极性的权威字段（实测丝印项的 pin1/polarity 只能为 null），
+    // 因此仍按现状消费 design.json 的连接器清单 + 丝印文本匹配，不伪造 pin1 证据。
     const connectors = parts.filter((p) => /connector|接口|usb|type-c/i.test(`${p.role || ''} ${p.value || ''} ${p.ic || ''}`));
     for (const c of connectors) {
       const ref = String(c.id || c.ref);
@@ -202,7 +310,7 @@ function check(opts) {
       const hasPolarity = related.some((t) => /\+|-|vbus|gnd|pol/i.test(String(t.text || '')) || t.polarity === true);
       if (!related.length) add('A008', `接口 ${ref} 没有任何丝印标识`, '补位号、引脚编号、极性或 1 脚标识');
       else {
-        if (!hasPin1) add('A008', `接口 ${ref} 缺 1 脚标识`, '补 1 脚标记');
+        if (!hasPin1) add('A008', `接口 ${ref} 缺 1 脚标识（丝印侧 pin1 证据未获取，当前只能靠丝印文本判断）`, '补 1 脚标记');
         if (!hasPolarity) add('A008', `接口 ${ref} 缺极性/引脚编号标识`, '补极性、引脚编号或接口名称');
       }
     }

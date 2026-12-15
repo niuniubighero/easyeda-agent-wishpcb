@@ -1289,6 +1289,255 @@ s.test('pcb.dump：证据里 units=mil，器件带 ref/rot/padIds/footprintName'
   } finally { H.rmrf(p); }
 });
 
+// ---- P3.9：丝印证据导出（fixture 抄自 2026-12-16 真机只读采样）
+const SILK = require('../scripts/lib/silkscreen');
+const FAKE_SILK = FAKE_MOD.defaultSilkscreen();
+
+s.test('pcb.exportEvidence：groups=silkscreen → 导出真实结构 exec/silkscreen.json', () => {
+  const p = makeProject('export-silkscreen');
+  try {
+    const plan = writePlan(p, { operations: [{ opId: 'silk', op: 'pcb.exportEvidence', args: { groups: ['silkscreen'] } }] });
+    const r = runExec(['run', '--plan', plan, '--project', p, '--session', 'cli-1', ...fakeArgs()], baseEnv(p));
+    H.code(r, 0, `丝印导出应通过：${JSON.stringify(r.json.findings)}`);
+    const s = readJson(path.join(r.json.runDir, 'exec', 'silkscreen.json'));
+    H.eq(s.schema, 'pcb-exec/silkscreen/1', 'schema 必须固定');
+    H.eq(s.available, true, '真实样本应判可用');
+    H.eq(s.units, 'mil', '单位必须写明 mil');
+    H.eq(s.coordinateSystem, 'cartesian-y-up', '必须标明坐标系');
+    H.ok(/PrimitiveAttribute/.test(s.source) && /findPrimitives/.test(s.source), 'source 必须写明真实 API');
+    H.ok(typeof s.exportedAt === 'string' && s.exportedAt.length > 0, '必须带 exportedAt');
+    H.eq(s.summary.attributeCount, 6, '真实采样有 6 条属性图元');
+    H.eq(s.summary.stringCount, 0, '真实采样没有独立文本图元');
+    H.eq(s.summary.hiddenAttributeCount, 4, 'Footprint/Device 四条不可见属性必须被剔除');
+    H.eq(s.summary.itemCount, 2, '只有两条 Designator 是真丝印');
+    H.eq(s.summary.topItemCount, 2, 'layer 3 = 顶层丝印');
+    H.eq(s.summary.bottomItemCount, 0, '本工程没有底层丝印');
+    H.eq(s.summary.itemsMissingBBox, 0, '真实样本 bbox 齐全');
+    H.eq(s.summary.itemsWithGetError, 0, '真实样本没有 getter 错误');
+
+    const r1 = s.items.find((i) => i.text === 'R1');
+    const j1 = s.items.find((i) => i.text === 'J1');
+    H.ok(!!r1 && !!j1, '两条位号丝印都要在');
+    H.eq(r1.id, '9c355d9254f3db89e16', 'id 来自真实采样');
+    H.eq(r1.kind, 'attribute', '位号丝印是 Attribute 图元，不是 String');
+    H.eq(r1.key, 'Designator', '应记录属性 key');
+    H.eq(r1.ref, 'R1', '归属位号来自摘要 designator');
+    H.eq(r1.componentId, '9c355d9254f3db89', '归属器件 ID 来自摘要 componentId');
+    H.eq(r1.layer, 'top', 'layerId 3 → top');
+    H.eq(r1.layerId, 3, 'layerId 原样保留');
+    H.eq(r1.heightMil, 45, '字高来自 getState_FontSize');
+    H.eq(r1.lineWidthMil, 6, '线宽来自 getState_LineWidth');
+    H.eq(r1.rotation, 90, '旋转原样保留');
+    H.eq(r1.mirror, false, '镜像原样保留');
+    H.eq(r1.mirrored, false, 'A007 沿用的 mirrored 别名同值');
+    H.ok(r1.bbox && r1.bbox.x1 === 105 && r1.bbox.y1 === 175 && r1.bbox.x2 === 150 && r1.bbox.y2 === 216,
+      `bbox 必须由 left/bottom/right/top 正确转换：${JSON.stringify(r1.bbox)}`);
+    H.eq(r1.bbox.source, 'findPrimitives', 'bbox 来源必须写明');
+    H.eq(r1.pin1, null, '客户端没有 pin1 权威字段，必须写 null');
+    H.eq(r1.polarity, null, '客户端没有极性权威字段，必须写 null');
+    H.eq(r1.getError, null, '真实样本不该有 getError');
+    H.ok(!!j1 && j1.bbox.x1 === 255 && j1.bbox.y2 === 211.1, 'J1 的 bbox 同样来自真实摘要');
+  } finally { H.rmrf(p); }
+});
+
+s.test('pcb.exportEvidence：groups=copper 时不因缺丝印能力阻断（group-aware）', () => {
+  const p = makeProject('export-copper-no-silk-caps');
+  try {
+    const plan = writePlan(p, { operations: [{ opId: 'copper', op: 'pcb.exportEvidence', args: { groups: ['copper'] } }] });
+    const env = baseEnv(p, { FAKE_CLI_DOC_MISSING: 'PCB_PrimitiveAttribute' });
+    const r = runExec(['run', '--plan', plan, '--project', p, '--session', 'cli-1', ...fakeArgs()], env);
+    H.code(r, 0, `只导出 copper 不该被丝印能力误拦：${JSON.stringify(r.json.findings)}`);
+    H.ok(fs.existsSync(path.join(r.json.runDir, 'exec', 'copper.json')), '应导出 copper');
+    H.eq(fs.existsSync(path.join(r.json.runDir, 'exec', 'silkscreen.json')), false, '未请求 silkscreen 时不该导出');
+  } finally { H.rmrf(p); }
+});
+
+s.test('丝印判定：Attribute/String getAll 失败 → available=false，不当作"没有丝印"', () => {
+  const a = SILK.normalize(Object.assign({}, FAKE_SILK, { attributeError: { code: 'UNSUPPORTED', message: '扩展 API 不可用' } }));
+  H.eq(a.available, false, 'Attribute 读取失败必须不可用');
+  H.ok(/PrimitiveAttribute/.test(a.reason || ''), 'reason 应点名失败的 API');
+  H.eq(a.items.length, 0, '不可用时不得给出条目');
+  const b = SILK.normalize(Object.assign({}, FAKE_SILK, { stringError: { code: 'CLIENT_ERROR', message: 'boom' } }));
+  H.eq(b.available, false, 'String 读取失败同样不可用');
+  H.eq(SILK.normalize(null).available, false, 'null 不得当可用');
+});
+
+s.test('丝印判定：摘要分页截断 → available=false + truncated，reason 带 TRUNCATED', () => {
+  const s = SILK.normalize(Object.assign({}, FAKE_SILK, { summaryTruncated: true }));
+  H.eq(s.available, false, '截断必须不可用');
+  H.eq(s.truncated, true, '必须标 truncated');
+  H.ok(/TRUNCATED/.test(s.reason || ''), 'reason 必须带 TRUNCATED');
+});
+
+s.test('丝印判定：不可见属性被剔除，且退化 bbox(0,0,0,0) 不算可用', () => {
+  const s = SILK.normalize(FAKE_SILK);
+  H.eq(s.items.length, 2, '6 条属性里只有 2 条 valueVisible=true');
+  H.ok(!s.items.some((i) => i.key === 'Footprint' || i.key === 'Device'), '不可见属性不得混进丝印条目');
+  // 把一条可见属性的摘要 bbox 换成退化值 → bbox 必须判不可用
+  const payload = JSON.parse(JSON.stringify(FAKE_SILK));
+  const target = payload.summaries.find((x) => x.primitiveId === '9c355d9254f3db89e16');
+  target.bbox = { left: 0, right: 0, top: 0, bottom: 0 };
+  const s2 = SILK.normalize(payload);
+  const item = s2.items.find((i) => i.id === '9c355d9254f3db89e16');
+  H.eq(item.bbox, null, '退化 bbox 不得当作可用');
+  H.ok(item.getError && item.getError.bbox, '应记录 bbox 缺失原因');
+  H.eq(s2.summary.itemsMissingBBox, 1, '统计必须如实');
+});
+
+s.test('丝印判定：字高/线宽/旋转 getter 报错 → 字段 null + getError，不填默认值', () => {
+  const payload = JSON.parse(JSON.stringify(FAKE_SILK));
+  const designator = payload.attributes.find((a) => a.key === 'Designator' && a.value === 'R1');
+  designator.fontSize = { __error: 'getState_FontSize is not a function' };
+  designator.lineWidth = { __error: 'boom' };
+  designator.rotation = undefined;
+  const s = SILK.normalize(payload);
+  const item = s.items.find((i) => i.text === 'R1');
+  H.eq(item.heightMil, null, '字高读取失败必须 null');
+  H.eq(item.lineWidthMil, null, '线宽读取失败必须 null');
+  H.eq(item.rotation, null, '旋转缺失必须 null');
+  H.ok(item.getError.fontSize && item.getError.lineWidth && item.getError.rotation, '每项失败都要记录');
+  H.eq(s.summary.itemsWithGetError, 1, '统计必须如实');
+});
+
+s.test('丝印判定：String 图元无父图元 → ref 写 null，不用坐标邻近猜归属', () => {
+  const payload = JSON.parse(JSON.stringify(FAKE_SILK));
+  payload.strings = [{
+    kind: 'string', id: 'str-1', primitiveType: 'String', layer: 3, x: 100, y: 100, rotation: 0,
+    mirror: false, reverse: false, fontSize: 40, lineWidth: 5, alignMode: 1, fontFamily: 'default',
+    expansion: 0, locked: false, parentPrimitiveId: null, key: null, value: null,
+    keyVisible: null, valueVisible: null, text: 'J1 PIN1 +',
+  }];
+  payload.summaries.push({ primitiveId: 'str-1', type: 'String', layerId: 3, net: '', bbox: { left: 90, right: 140, top: 120, bottom: 90 }, locked: false });
+  const s = SILK.normalize(payload);
+  const item = s.items.find((i) => i.id === 'str-1');
+  H.ok(!!item, 'String 图元应进条目');
+  H.eq(item.kind, 'string', 'kind 应为 string');
+  H.eq(item.text, 'J1 PIN1 +', '文本来自 getState_Text');
+  H.eq(item.ref, null, '摘要没给 designator 时归属必须是 null');
+  H.eq(item.componentId, null, '不得凭坐标猜器件');
+  H.ok(item.bbox && item.bbox.x1 === 90 && item.bbox.y2 === 120, 'bbox 正常转换');
+  H.eq(s.summary.stringCount, 1, '统计应含 String');
+});
+
+s.test('丝印判定：非丝印层图元不计入 items，底层丝印标 bottom', () => {
+  const payload = JSON.parse(JSON.stringify(FAKE_SILK));
+  payload.attributes.push(Object.assign({}, payload.attributes[1], { id: 'attr-copper-layer', layer: 1 }));
+  payload.attributes.push(Object.assign({}, payload.attributes[1], { id: 'attr-bottom', layer: 4, value: 'R1', mirror: true }));
+  payload.summaries.push({ primitiveId: 'attr-bottom', type: 'Attribute', layerId: 4, net: '', bbox: { left: 105, right: 150, top: 216, bottom: 175 }, locked: false, componentId: '9c355d9254f3db89', designator: 'R1' });
+  const s = SILK.normalize(payload);
+  H.eq(s.summary.offSilkLayerCount, 1, '铜层上的属性不算丝印');
+  H.ok(!s.items.some((i) => i.id === 'attr-copper-layer'), '非丝印层不得进 items');
+  const bottom = s.items.find((i) => i.id === 'attr-bottom');
+  H.ok(!!bottom, '底层丝印应进 items');
+  H.eq(bottom.layer, 'bottom', 'layerId 4 → bottom');
+  H.eq(bottom.mirror, true, '镜像状态原样保留');
+  H.eq(s.summary.bottomItemCount, 1, '统计应含底层');
+});
+
+s.test('readback 源码：silkscreen 分组真的调用 Attribute/String getAll 与 findPrimitives(types,layers)', () => {
+  // 桩 eda 只暴露真实 API 名；若 client/readback.js 漏取某个来源或过滤条件写错，本用例会红。
+  const attrs = [
+    { kind: 'attribute', id: 'a1', primitiveType: 'Attribute', layer: 3, x: 150, y: 175, rotation: 90, mirror: false, reverse: false, fontSize: 45, lineWidth: 6, alignMode: 3, fontFamily: 'default', expansion: 0, locked: false, parentPrimitiveId: 'c1', key: 'Designator', value: 'R1', keyVisible: false, valueVisible: true, text: null },
+  ];
+  const summaries = [{ primitiveId: 'a1', type: 'Attribute', layerId: 3, net: '', bbox: { left: 105, right: 150, top: 216, bottom: 175 }, locked: false, componentId: 'c1', designator: 'R1' }];
+  const stub = [
+    'const attrs = JSON.parse(process.env.P39_ATTRS).map((a) => {',
+    '  const map = { id:"getState_PrimitiveId", primitiveType:"getState_PrimitiveType", layer:"getState_Layer", x:"getState_X", y:"getState_Y", rotation:"getState_Rotation", mirror:"getState_Mirror", reverse:"getState_Reverse", fontSize:"getState_FontSize", lineWidth:"getState_LineWidth", alignMode:"getState_AlignMode", fontFamily:"getState_FontFamily", expansion:"getState_Expansion", locked:"getState_PrimitiveLock", parentPrimitiveId:"getState_ParentPrimitiveId", key:"getState_Key", value:"getState_Value", keyVisible:"getState_KeyVisible", valueVisible:"getState_ValueVisible" };',
+    '  const o = {}; for (const [k, v] of Object.entries(a)) if (map[k]) o[map[k]] = () => v; return o;',
+    '});',
+    'const summaries = JSON.parse(process.env.P39_SUMMARIES);',
+    'const calls = [];',
+    'const eda = {',
+    '  pcb_PrimitiveAttribute: { getAll: async () => { calls.push("attribute.getAll"); return { ok: true, value: attrs }; } },',
+    '  pcb_PrimitiveString: { getAll: async () => { calls.push("string.getAll"); return { ok: true, value: [] }; } },',
+    '  pcb_Primitive: {',
+    '    findPrimitives: async (o) => { calls.push("findPrimitives types=" + JSON.stringify(o.types) + " layers=" + JSON.stringify(o.layers) + " limit=" + o.limit); return { ok: true, value: { items: summaries, hasMore: false, total: summaries.length } }; },',
+    '    getPrimitivesBBox: async () => ({ ok: true, value: null }),',
+    '  },',
+    '};',
+    'global.__P39_CALLS = calls;',
+    'const __resultHook = (v) => { v.__calls = calls; return v; };',
+  ].join('\n');
+  // runReadbackSourceSync 直接把源码返回值打印出来；这里改为在子进程内附加 calls
+  const modPath = path.join(H.SKILLS, 'pcb-exec', 'scripts', 'client', 'readback.js');
+  const code = [
+    `const readback = require(${JSON.stringify(modPath)});`,
+    'const groups = JSON.parse(process.env.P37A_GROUPS);',
+    stub,
+    'const src = readback.source({ groups });',
+    "const fn = new Function('eda', 'return (async () => {' + src + '})();');",
+    'fn(eda).then((v) => { v.__calls = global.__P39_CALLS; process.stdout.write(JSON.stringify(v)); }, (e) => process.stdout.write(JSON.stringify({ __error: String((e && e.message) || e) })));',
+  ].join('\n');
+  const res = cp.spawnSync(process.execPath, ['-e', code], {
+    encoding: 'utf8',
+    env: Object.assign({}, process.env, {
+      P37A_GROUPS: JSON.stringify(['silkscreen']),
+      P39_ATTRS: JSON.stringify(attrs),
+      P39_SUMMARIES: JSON.stringify(summaries),
+    }),
+  });
+  H.eq(res.status, 0, `子进程应正常退出：${res.stderr}`);
+  const out = JSON.parse(res.stdout);
+  H.ok(out.silkscreen, '应返回 silkscreen 分组');
+  const calls = out.__calls || [];
+  H.ok(calls.includes('attribute.getAll'), '必须调用 pcb_PrimitiveAttribute.getAll');
+  H.ok(calls.includes('string.getAll'), '必须调用 pcb_PrimitiveString.getAll');
+  const findCall = calls.find((c) => c.startsWith('findPrimitives'));
+  H.ok(!!findCall, '必须调用 findPrimitives 取 bbox/归属摘要');
+  H.ok(/types=\["String","Attribute"\]/.test(findCall), `types 必须同时含 String 与 Attribute，实际 ${findCall}`);
+  H.ok(/layers=\[3,4\]/.test(findCall), `layers 必须是顶/底丝印层 [3,4]，实际 ${findCall}`);
+  H.ok(/limit=1000/.test(findCall), `limit 必须在 1..1000 内，实际 ${findCall}`);
+  H.eq(out.silkscreen.attributes.length, 1, '属性图元应原样带回');
+  H.eq(out.silkscreen.attributes[0].valueVisible, true, '可见性字段必须带回（规范化层据此剔除不可见属性）');
+  H.eq(out.silkscreen.summaries.length, 1, '摘要应带回');
+  H.eq(out.silkscreen.summaryTruncated, false, '一页读完不该标截断');
+  const normalized = SILK.normalize(out.silkscreen);
+  H.eq(normalized.available, true, '桩数据应能规范化为可用');
+  H.eq(normalized.items[0].ref, 'R1', '归属位号应来自摘要');
+  H.ok(normalized.items[0].bbox && normalized.items[0].bbox.x1 === 105, 'bbox 应来自摘要');
+});
+
+s.test('readback 源码：丝印摘要 hasMore=true 却无游标 → 标 truncated', () => {
+  const modPath = path.join(H.SKILLS, 'pcb-exec', 'scripts', 'client', 'readback.js');
+  const code = [
+    `const readback = require(${JSON.stringify(modPath)});`,
+    'let i = 0;',
+    'const eda = {',
+    '  pcb_PrimitiveAttribute: { getAll: async () => ({ ok: true, value: [] }) },',
+    '  pcb_PrimitiveString: { getAll: async () => ({ ok: true, value: [] }) },',
+    '  pcb_Primitive: {',
+    '    findPrimitives: async () => { i += 1; return { ok: true, value: { items: [{ primitiveId: "s" + i, type: "Attribute", layerId: 3, net: "", bbox: { left: 0, right: 1, top: 1, bottom: 0 }, locked: false }], hasMore: true, total: 9999 } }; },',
+    '    getPrimitivesBBox: async () => ({ ok: true, value: null }),',
+    '  },',
+    '};',
+    "const fn = new Function('eda', 'return (async () => {' + readback.source({ groups: ['silkscreen'] }) + '})();');",
+    'fn(eda).then((v) => process.stdout.write(JSON.stringify(v)), (e) => process.stdout.write(JSON.stringify({ __error: String((e && e.message) || e) })));',
+  ].join('\n');
+  const res = cp.spawnSync(process.execPath, ['-e', code], { encoding: 'utf8' });
+  H.eq(res.status, 0, `子进程应正常退出：${res.stderr}`);
+  const out = JSON.parse(res.stdout);
+  H.eq(out.silkscreen.summaryTruncated, true, 'hasMore=true 却无 nextCursor 必须标截断');
+  const s = SILK.normalize(out.silkscreen);
+  H.eq(s.available, false, '截断的丝印证据不得判可用');
+  H.ok(/TRUNCATED/.test(s.reason || ''), 'reason 必须带 TRUNCATED');
+});
+
+s.test('pcb.exportEvidence：客户端报 attributeError → silkscreen.json available=false', () => {
+  const p = makeProject('export-silk-unavailable');
+  try {
+    const payload = Object.assign({}, FAKE_SILK, { attributeError: { code: 'UNSUPPORTED', message: '扩展 API 不可用（extensionApi.PCB_PrimitiveAttribute.getAll）' }, attributes: [] });
+    const plan = writePlan(p, { operations: [{ opId: 'silk', op: 'pcb.exportEvidence', args: { groups: ['silkscreen'] } }] });
+    const env = baseEnv(p, { FAKE_CLI_VALUES: JSON.stringify({ readback: { groups: ['silkscreen'], silkscreen: payload } }) });
+    const r = runExec(['run', '--plan', plan, '--project', p, '--session', 'cli-1', ...fakeArgs()], env);
+    H.code(r, 0, `只读导出本身应完成：${JSON.stringify(r.json.findings)}`);
+    const s = readJson(path.join(r.json.runDir, 'exec', 'silkscreen.json'));
+    H.eq(s.available, false, 'API 不可用必须如实标不可用');
+    H.eq(s.notAvailable, 'silkscreen', 'notAvailable 必须点名');
+    H.ok(/UNSUPPORTED/.test(s.reason || ''), 'reason 应带真实错误码');
+    H.eq(s.items.length, 0, '不可用时不得伪造条目');
+  } finally { H.rmrf(p); }
+});
+
 s.test('planner：非法 readback group → X009', () => {
   const p = makeProject('bad-group');
   try {

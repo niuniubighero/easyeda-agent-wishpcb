@@ -232,6 +232,120 @@ try {
     };
   }
 
+  if (groups.has('silkscreen')) {
+    // 丝印层：EPCB_LayerId.TOP_SILKSCREEN=3 / BOTTOM_SILKSCREEN=4（doc api 查询所得）。
+    // 2026-12-16 实测：位号丝印是 **Attribute** 图元（key='Designator'、valueVisible=true），
+    // 不是 String；findPrimitives 的 type 名 'Attribute' 有效（'Pad' 无效那个坑不适用于此）。
+    // 同一器件还有 Footprint / Device 两个 Attribute，valueVisible=false 且 bbox 全 0，
+    // 属于"存在但不打印"，必须在规范化层剔除，否则 A006 会拿 (0,0,0,0) 判重叠。
+    const SILK_LAYERS = [3, 4];
+    const st2 = (o, n) => { try { return typeof o[n] === 'function' ? o[n]() : undefined; } catch (e) { return { __error: String(e && e.message || e) }; } };
+
+    let strings = [];
+    let stringError = null;
+    try {
+      strings = arr(await call(eda.pcb_PrimitiveString.getAll()));
+    } catch (e) {
+      stringError = { code: e.code || e.name || 'CLIENT_ERROR', message: String(e && e.message || e) };
+    }
+
+    let attributes = [];
+    let attributeError = null;
+    try {
+      attributes = arr(await call(eda.pcb_PrimitiveAttribute.getAll()));
+    } catch (e) {
+      attributeError = { code: e.code || e.name || 'CLIENT_ERROR', message: String(e && e.message || e) };
+    }
+
+    // 摘要（bbox + componentId + designator 的权威来源）；分页硬规则同 boardOutline：
+    // 撞页上限 / hasMore 无游标 / 游标不前进 → 显式 truncated，绝不静默截断。
+    const SILK_PAGE_LIMIT = 50;
+    let summaries = [];
+    let summaryError = null;
+    let summaryTruncated = false;
+    if (eda.pcb_Primitive && typeof eda.pcb_Primitive.findPrimitives === 'function') {
+      let cursor = null;
+      for (let page = 0; page < SILK_PAGE_LIMIT; page += 1) {
+        const q = { types: ['String', 'Attribute'], layers: SILK_LAYERS, limit: 1000 };
+        if (cursor) q.cursor = cursor;
+        let res = null;
+        try {
+          res = await call(eda.pcb_Primitive.findPrimitives(q));
+        } catch (e) {
+          summaryError = { code: e.code || e.name || 'CLIENT_ERROR', message: String(e && e.message || e) };
+          break;
+        }
+        if (!res || typeof res !== 'object' || !Array.isArray(res.items)) {
+          summaryError = { code: 'UNPARSEABLE', message: 'findPrimitives(String|Attribute) 返回结构无法解析', page };
+          break;
+        }
+        summaries.push(...res.items);
+        if (res.hasMore !== true) break;
+        if (res.nextCursor === undefined || res.nextCursor === null) { summaryTruncated = true; break; }
+        const next = String(res.nextCursor);
+        if (next === cursor) { summaryTruncated = true; break; }
+        cursor = next;
+        if (page === SILK_PAGE_LIMIT - 1) summaryTruncated = true;
+      }
+    } else {
+      summaryError = { code: 'UNSUPPORTED', message: '当前安装版没有 PCB_Primitive.findPrimitives，丝印 bbox/归属摘要不可用' };
+    }
+
+    // 摘要不可用时，bbox 退回逐个 getPrimitivesBBox
+    let silkBBoxes = [];
+    if ((!summaries.length || summaryError || summaryTruncated)
+      && eda.pcb_Primitive && typeof eda.pcb_Primitive.getPrimitivesBBox === 'function') {
+      const all = [...attributes.map((o) => st2(o, 'getState_PrimitiveId')), ...strings.map((o) => st2(o, 'getState_PrimitiveId'))];
+      for (const id of all) {
+        if (typeof id !== 'string') continue;
+        try {
+          silkBBoxes.push({ id, bbox: await call(eda.pcb_Primitive.getPrimitivesBBox([id])) });
+        } catch (e) {
+          silkBBoxes.push({ id, bbox: null, error: { code: e.code || e.name || 'CLIENT_ERROR', message: String(e && e.message || e) } });
+        }
+      }
+    }
+
+    const mapText = (o, kind) => ({
+      kind,
+      id: st2(o, 'getState_PrimitiveId'),
+      primitiveType: st2(o, 'getState_PrimitiveType'),
+      layer: st2(o, 'getState_Layer'),
+      x: st2(o, 'getState_X'),
+      y: st2(o, 'getState_Y'),
+      rotation: st2(o, 'getState_Rotation'),
+      mirror: st2(o, 'getState_Mirror'),
+      reverse: st2(o, 'getState_Reverse'),
+      fontSize: st2(o, 'getState_FontSize'),
+      lineWidth: st2(o, 'getState_LineWidth'),
+      alignMode: st2(o, 'getState_AlignMode'),
+      fontFamily: st2(o, 'getState_FontFamily'),
+      expansion: st2(o, 'getState_Expansion'),
+      locked: st2(o, 'getState_PrimitiveLock'),
+      // Attribute 专有：父图元（权威归属）与 key/value 可见性
+      parentPrimitiveId: kind === 'attribute' ? st2(o, 'getState_ParentPrimitiveId') : null,
+      key: kind === 'attribute' ? st2(o, 'getState_Key') : null,
+      value: kind === 'attribute' ? st2(o, 'getState_Value') : null,
+      keyVisible: kind === 'attribute' ? st2(o, 'getState_KeyVisible') : null,
+      valueVisible: kind === 'attribute' ? st2(o, 'getState_ValueVisible') : null,
+      // String 专有：文本本体
+      text: kind === 'string' ? st2(o, 'getState_Text') : null,
+    });
+
+    out.silkscreen = {
+      layerIds: SILK_LAYERS,
+      source: 'PCB_PrimitiveAttribute.getAll + PCB_PrimitiveString.getAll + PCB_Primitive.findPrimitives',
+      attributes: attributes.map((o) => mapText(o, 'attribute')),
+      strings: strings.map((o) => mapText(o, 'string')),
+      stringError,
+      attributeError,
+      summaries,
+      summaryError,
+      summaryTruncated,
+      silkBBoxes,
+    };
+  }
+
   return out;
 } catch (e) {
   return { ok: false, error: { code: e.code || e.name || 'CLIENT_ERROR', message: String(e && e.message || e) } };

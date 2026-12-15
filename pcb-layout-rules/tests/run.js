@@ -1476,6 +1476,218 @@ s.test('E010：混合板（SMD + 金属化通孔 + 非金属化通孔）只对�
   H.eq((r.json.notes || []).filter((n) => n.code === 'E010' && n.scope === 'non-plated-hole').length, 1, '非金属化孔记一条 note');
 });
 
+// ---- P3.9：A006/A007/A008 消费真实丝印证据（fixture 抄自 2026-12-16 真机采样）
+/** 真实采样的一条位号丝印（R1 的 Designator 属性，layer 3、fontSize 45、lineWidth 6、rotation 90）。 */
+function realSilkItem(over = {}) {
+  return Object.assign({
+    id: '9c355d9254f3db89e16',
+    kind: 'attribute',
+    text: 'R1',
+    ref: 'R1',
+    componentId: '9c355d9254f3db89',
+    layerId: 3,
+    layer: 'top',
+    mirror: false,
+    mirrored: false,
+    reverse: false,
+    heightMil: 45,
+    lineWidthMil: 6,
+    rotation: 90,
+    alignMode: 3,
+    x: 150,
+    y: 175,
+    bbox: { x1: 105, y1: 175, x2: 150, y2: 216, source: 'findPrimitives' },
+    pin1: null,
+    polarity: null,
+    key: 'Designator',
+    valueVisible: true,
+    getError: null,
+  }, over);
+}
+
+/** 真实采样的 exec/silkscreen.json（schema pcb-exec/silkscreen/1）。 */
+function realSilkEvidence(items, over = {}) {
+  return Object.assign({
+    schema: 'pcb-exec/silkscreen/1',
+    source: 'PCB_PrimitiveAttribute.getAll + PCB_PrimitiveString.getAll + PCB_Primitive.findPrimitives',
+    units: 'mil',
+    coordinateSystem: 'cartesian-y-up',
+    available: true,
+    notAvailable: null,
+    truncated: false,
+    reason: null,
+    summary: {
+      itemCount: items.length, attributeCount: 6, stringCount: 0, hiddenAttributeCount: 4,
+      offSilkLayerCount: 0, topItemCount: items.length, bottomItemCount: 0,
+      itemsMissingBBox: 0, itemsMissingText: 0, itemsMissingRef: 0, itemsWithGetError: 0,
+      summaryCount: 6, summaryError: null, summaryTruncated: false,
+    },
+    items,
+    exportedAt: '2026-12-16T00:00:00Z',
+  }, over);
+}
+
+/** 真实采样的 copper（R1 两只 SMD 焊盘，bbox 来自 findPrimitives:ComponentPad）。 */
+function realCopperForSilk(padsOver = {}) {
+  const pad = (id, net, x, bboxX1, bboxX2, over = {}) => Object.assign({
+    id, net, layer: 1, number: '1', x, y: 175, rotation: 0,
+    padShape: ['RECT', 31.8, 34, 0], shapeKind: 'RECT', shapeWidth: 31.8, shapeHeight: 34, shapeRound: 0,
+    shapeSupported: true, hole: null, mount: 'smd', holeType: null, holeDiameter: null,
+    metallization: true, padType: 0, locked: false,
+    bbox: { left: bboxX1, right: bboxX2, top: 192.008, bottom: 157.992, source: 'findPrimitives:ComponentPad' },
+    designator: 'R1', componentId: '9c355d9254f3db89', getError: null,
+  }, over);
+  return {
+    boardOutline: { x1: 0, y1: 0, x2: 500, y2: 350 },
+    counts: { lines: 0, arcs: 0, vias: 0, pads: 2, components: 1, pours: 0, poured: 0 },
+    lines: [], arcs: [], vias: [],
+    pads: [
+      pad('pad-left', 'NET_A', 120.3, 104.46449999999999, 136.2155),
+      pad('pad-right', 'NET_B', 179.7, 163.7845, 195.5355),
+    ],
+    components: [{ id: '9c355d9254f3db89', designator: 'R1', layer: 1, x: 150, y: 175, rotation: 0 }],
+    pours: [], poured: [],
+    ...padsOver,
+  };
+}
+
+/** 把板框放大到真实的 500×350，避免 A005 干扰 A006/A007 断言。 */
+function silkFiles(silk, copper) {
+  const files = goodAestheticFiles({
+    'exec/silkscreen.json': silk,
+    'exec/copper.json': copper || realCopperForSilk(),
+    'exec/pcb-dump.json': { outline: { x1: 0, y1: 0, x2: 500, y2: 350 }, components: [{ designator: 'R1', x: 150, y: 175, rotation: 0 }] },
+  });
+  files.constraints = { aesthetics: { gridMil: 25, edgeClearanceMil: 20, silkMinHeightMil: 32, silkMinLineWidthMil: 5 } };
+  return files;
+}
+
+s.test('A006：真实丝印 bbox 压到真实焊盘 bbox → 阻断并标明 padRectSource', () => {
+  // 真实采样里 R1 位号丝印 bbox(105,175)-(150,216) 与左焊盘 bbox(104.46,157.99)-(136.21,192.01) 确实重叠
+  const r = runAesthetics(silkFiles(realSilkEvidence([realSilkItem()])));
+  const f = H.hasCode(r.json.findings, 'A006', '真实压焊盘必须拦', 'error');
+  H.ok(/压到焊盘/.test(f.msg), `应报压焊盘，实际「${f.msg}」`);
+  H.eq(f.pad, 'pad-left', '应点名被压的焊盘');
+  H.eq(f.padRectSource, 'findPrimitives:ComponentPad', '焊盘外形必须来自真实 bbox');
+});
+
+s.test('A006：丝印避开焊盘 → 不报压焊盘', () => {
+  const away = realSilkItem({ x: 400, y: 300, bbox: { x1: 380, y1: 280, x2: 420, y2: 320, source: 'findPrimitives' } });
+  const r = runAesthetics(silkFiles(realSilkEvidence([away])));
+  H.ok(!r.json.findings.some((f) => f.code === 'A006' && /压到焊盘/.test(f.msg)),
+    `不该报压焊盘：${JSON.stringify(r.json.findings.filter((f) => f.code === 'A006'))}`);
+});
+
+s.test('A006：焊盘无 bbox 时用 shapeWidth/shapeHeight + rotation 算外形（shape 路径）', () => {
+  const copper = realCopperForSilk();
+  copper.pads = copper.pads.map((p) => {
+    const q = Object.assign({}, p);
+    delete q.bbox;
+    return q;
+  });
+  // 焊盘 60×30、旋转 90° → AABB 变成 30×60，中心 (120,175)：x 105..135、y 145..205
+  copper.pads[0] = Object.assign(copper.pads[0], { x: 120, y: 175, rotation: 90, shapeWidth: 60, shapeHeight: 30 });
+  copper.pads[1] = Object.assign(copper.pads[1], { x: 400, y: 175, rotation: 0, shapeWidth: 30, shapeHeight: 30 });
+  const r = runAesthetics(silkFiles(realSilkEvidence([realSilkItem()]), copper));
+  const f = H.hasCode(r.json.findings, 'A006', 'shape 路径也应判出压焊盘', 'error');
+  H.eq(f.padRectSource, 'shapeWidth/shapeHeight+rotation', '应标明外形来自 shape 推导');
+});
+
+s.test('A006：焊盘外形完全不可用 → 阻断"无法判定"，不用 width||20 假默认', () => {
+  const copper = realCopperForSilk();
+  copper.pads = copper.pads.map((p) => {
+    const q = Object.assign({}, p);
+    delete q.bbox; delete q.shapeWidth; delete q.shapeHeight; delete q.width; delete q.height;
+    return q;
+  });
+  const r = runAesthetics(silkFiles(realSilkEvidence([realSilkItem()]), copper));
+  const hits = r.json.findings.filter((f) => f.code === 'A006' && /外形不可用/.test(f.msg));
+  H.eq(hits.length, 2, `两只焊盘都应报"无法判定"，实际 ${JSON.stringify(r.json.findings.filter((f) => f.code === 'A006'))}`);
+});
+
+s.test('A007：真实字高 45/线宽 6 达标 → 不报；阈值抬高到 50/8 → 按真实值报', () => {
+  const ok = runAesthetics(silkFiles(realSilkEvidence([realSilkItem()])));
+  H.ok(!ok.json.findings.some((f) => f.code === 'A007'), `真实值达标不该报 A007：${JSON.stringify(ok.json.findings.filter((f) => f.code === 'A007'))}`);
+
+  const files = silkFiles(realSilkEvidence([realSilkItem()]));
+  files.constraints = { aesthetics: { gridMil: 25, edgeClearanceMil: 20, silkMinHeightMil: 50, silkMinLineWidthMil: 8 } };
+  const strict = runAesthetics(files);
+  const msgs = strict.json.findings.filter((f) => f.code === 'A007').map((f) => f.msg);
+  H.ok(msgs.some((m) => /字高 45mil 小于 50mil/.test(m)), `应按真实字高判定：${JSON.stringify(msgs)}`);
+  H.ok(msgs.some((m) => /线宽 6mil 小于 8mil/.test(m)), `应按真实线宽判定：${JSON.stringify(msgs)}`);
+});
+
+s.test('A007：heightMil/lineWidthMil 为 null 或带 getError → 按"未获取"阻断，不当达标', () => {
+  const nullish = realSilkItem({ heightMil: null, lineWidthMil: null, getError: { fontSize: 'getState_FontSize is not a function', lineWidth: 'boom' } });
+  const r = runAesthetics(silkFiles(realSilkEvidence([nullish], { summary: { itemsWithGetError: 1 } })));
+  const msgs = r.json.findings.filter((f) => f.code === 'A007').map((f) => f.msg);
+  H.ok(msgs.some((m) => /字高未获取/.test(m)), `字高未获取必须阻断：${JSON.stringify(msgs)}`);
+  H.ok(msgs.some((m) => /线宽未获取/.test(m)), `线宽未获取必须阻断：${JSON.stringify(msgs)}`);
+});
+
+s.test('A006/A007/A008：silkscreen.json available=false / 损坏 / 字段非法 → 一律阻断', () => {
+  const cases = [
+    ['available=false', realSilkEvidence([realSilkItem()], { available: false, notAvailable: 'silkscreen', items: [], reason: 'pcb_PrimitiveAttribute.getAll 失败：UNSUPPORTED' })],
+    ['units 非法', realSilkEvidence([realSilkItem()], { units: 'mm' })],
+    ['items 非数组', realSilkEvidence([realSilkItem()], { items: {} })],
+    ['未知 schema', realSilkEvidence([realSilkItem()], { schema: 'pcb-exec/silkscreen/9' })],
+  ];
+  for (const [name, silk] of cases) {
+    const r = runAesthetics(silkFiles(silk));
+    for (const code of ['A006', 'A007', 'A008']) {
+      H.hasCode(r.json.findings, code, `${name} 时 ${code} 必须阻断`, 'error');
+    }
+    const f = r.json.findings.find((x) => x.code === 'A006');
+    H.ok(/silkscreen\.json/.test(f.msg) || /丝印证据不可用/.test(f.msg) || /schema/.test(f.msg), `${name}：消息应说明证据问题，实际「${f.msg}」`);
+  }
+  const corrupt = goodAestheticFiles({ 'exec/silkscreen.json': '{ not json' });
+  const rc = runAesthetics(corrupt);
+  H.hasCode(rc.json.findings, 'A006', '损坏文件必须阻断', 'error');
+  H.ok(/损坏/.test(rc.json.findings.find((f) => f.code === 'A006').msg), '消息应说明损坏');
+});
+
+s.test('A006：缺 exec/silkscreen.json → 保持缺证据阻断（语义未变）', () => {
+  const files = goodAestheticFiles();
+  delete files['exec/silkscreen.json'];
+  const r = runAesthetics(files);
+  for (const code of ['A006', 'A007', 'A008']) H.hasCode(r.json.findings, code, `缺丝印证据必须报 ${code}`, 'error');
+});
+
+s.test('A006/A007：旧结构 silkscreen.json（无 schema）仍按旧语义消费', () => {
+  const legacy = {
+    items: [
+      { ref: 'J1', text: 'J1 PIN1 +', bbox: { x1: 20, y1: 20, x2: 30, y2: 30 }, heightMil: 40, lineWidthMil: 6, layer: 'top', pin1: true, polarity: true },
+    ],
+  };
+  const files = goodAestheticFiles({ 'exec/silkscreen.json': legacy });
+  const r = runAesthetics(files);
+  H.noCode(r.json.findings, 'A006', '旧结构的合法丝印不该报 A006');
+  H.noCode(r.json.findings, 'A007', '旧结构的字高/线宽达标不该报 A007');
+  H.noCode(r.json.findings, 'A008', '旧结构带 pin1/polarity 时不该报 A008');
+});
+
+s.test('A006：退化 bbox(0,0,0,0) 的丝印项不算可用，也不在原点制造假重叠', () => {
+  const a = realSilkItem({ id: 'silk-a', bbox: { x1: 0, y1: 0, x2: 0, y2: 0, source: 'findPrimitives' } });
+  const b = realSilkItem({ id: 'silk-b', text: 'J1', ref: 'J1', bbox: { x1: 0, y1: 0, x2: 0, y2: 0, source: 'findPrimitives' } });
+  const r = runAesthetics(silkFiles(realSilkEvidence([a, b])));
+  const missing = r.json.findings.filter((f) => f.code === 'A006' && /缺可用 bbox/.test(f.msg));
+  H.eq(missing.length, 2, '两条退化 bbox 都要报缺 bbox');
+  H.ok(!r.json.findings.some((f) => f.code === 'A006' && /重叠/.test(f.msg)), '退化 bbox 不得互相判重叠');
+});
+
+s.test('A008：连接器只有位号丝印（真实证据 pin1/polarity 为 null）→ 仍报缺 1 脚标识', () => {
+  const j1 = realSilkItem({ id: 'silk-j1', text: 'J1', ref: 'J1', bbox: { x1: 255, y1: 175, x2: 300, y2: 211.1, source: 'findPrimitives' } });
+  const r = runAesthetics(silkFiles(realSilkEvidence([j1])));
+  const f = H.hasCode(r.json.findings, 'A008', '真实证据没有 pin1 字段时必须报缺 1 脚', 'error');
+  H.ok(/1 脚标识/.test(f.msg) && /丝印侧 pin1 证据未获取/.test(f.msg), `应说明丝印侧 pin1 证据未获取，实际「${f.msg}」`);
+});
+
+s.test('A008：丝印文本含 PIN1 与极性 → 不报', () => {
+  const j1 = realSilkItem({ id: 'silk-j1', kind: 'string', text: 'J1 PIN1 +', ref: null, key: null, bbox: { x1: 255, y1: 175, x2: 320, y2: 211.1, source: 'findPrimitives' } });
+  const r = runAesthetics(silkFiles(realSilkEvidence([j1])));
+  H.noCode(r.json.findings, 'A008', '文本已含 PIN1 与极性时不该报 A008');
+});
+
 s.test('aesthetics：丝印压焊盘 → A006', () => {
   const files = goodAestheticFiles({ 'exec/silkscreen.json': { items: [{ ref: 'J1', text: 'J1 PIN1 +', bbox: { x1: 45, y1: 45, x2: 55, y2: 55 }, heightMil: 40, lineWidthMil: 6, layer: 'top', pin1: true, polarity: true }] } });
   H.hasCode(runAesthetics(files).json.findings, 'A006', '丝印压焊盘必须拦', 'error');

@@ -15,7 +15,7 @@ const STRATEGIES = ['manual-assisted', 'auto'];
 const READBACK_GROUPS = {
   'sch.exportEvidence': ['schDrc', 'netlist'],
   'pcb.dump': ['copper'],
-  'pcb.exportEvidence': ['pcbDrc', 'netlist', 'copper', 'designRules', 'boardOutline'],
+  'pcb.exportEvidence': ['pcbDrc', 'netlist', 'copper', 'designRules', 'boardOutline', 'silkscreen'],
 };
 
 const GROUP_CAPS = {
@@ -25,6 +25,7 @@ const GROUP_CAPS = {
   copper: ['copper'],
   designRules: ['designRules'],
   boardOutline: ['boardOutline'],
+  silkscreen: ['silkscreen'],
 };
 
 const OPERATIONS = {

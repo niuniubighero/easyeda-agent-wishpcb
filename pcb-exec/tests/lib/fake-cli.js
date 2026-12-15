@@ -219,6 +219,72 @@ function defaultCopper() {
   });
 }
 
+/**
+ * silkscreen 分组的默认返回体 —— 逐字段抄自 2026-12-16 的真实只读采样
+ * （lceda-pro 4.1.128.eafc08c8，系统临时目录合成工程 p39-silkscreen：
+ * R1 = 0603 贴片、J1 = 自定义两脚通孔，板框 500×350mil）。
+ * 实测：位号丝印是 Attribute 图元（key='Designator'、valueVisible=true），
+ * String 图元 0 条；每只器件另有 Footprint / Device 两条 valueVisible=false 的属性，
+ * 其 x/y 与 bbox 全为 0（存在但不打印）。不许在这里编造字段。
+ */
+function defaultSilkscreen() {
+  const attr = (id, key, value, valueVisible, x, y, parent, footprintValue) => ({
+    kind: 'attribute',
+    id,
+    primitiveType: 'Attribute',
+    layer: 3,
+    x,
+    y,
+    rotation: 90,
+    mirror: false,
+    reverse: false,
+    fontSize: 45,
+    lineWidth: 6,
+    alignMode: 3,
+    fontFamily: 'default',
+    expansion: 0,
+    locked: false,
+    parentPrimitiveId: parent,
+    key,
+    value: value,
+    keyVisible: false,
+    valueVisible,
+    text: null,
+  });
+  const attributes = [
+    attr('9c355d9254f3db89e15', 'Footprint', 'R0603', false, 0, 0, '9c355d9254f3db89'),
+    attr('9c355d9254f3db89e16', 'Designator', 'R1', true, 150, 175, '9c355d9254f3db89'),
+    attr('9c355d9254f3db89e0', 'Device', 'R0603', false, 0, 0, '9c355d9254f3db89'),
+    attr('21b598866e2765228828120f144e439f', 'Footprint', 'TH2', false, 0, 0, '21b598866e276522'),
+    attr('21b598866e276522082197a3c4c29f6e', 'Designator', 'J1', true, 300, 175, '21b598866e276522'),
+    attr('21b598866e276522e0', 'Device', 'TH2', false, 0, 0, '21b598866e276522'),
+  ];
+  const sum = (primitiveId, bbox, componentId, designator) => ({
+    primitiveId, type: 'Attribute', layerId: 3, net: '', bbox, locked: false, componentId, designator,
+  });
+  const zero = { left: 0, right: 0, top: 0, bottom: 0 };
+  const summaries = [
+    sum('21b598866e276522082197a3c4c29f6e', { left: 255, right: 300, top: 211.1, bottom: 175 }, '21b598866e276522', 'J1'),
+    sum('21b598866e2765228828120f144e439f', zero, '21b598866e276522', 'J1'),
+    sum('21b598866e276522e0', zero, '21b598866e276522', 'J1'),
+    sum('9c355d9254f3db89e0', zero, '9c355d9254f3db89', 'R1'),
+    sum('9c355d9254f3db89e15', zero, '9c355d9254f3db89', 'R1'),
+    sum('9c355d9254f3db89e16', { left: 105, right: 150, top: 216, bottom: 175 }, '9c355d9254f3db89', 'R1'),
+  ];
+  return envJson('FAKE_CLI_SILKSCREEN', {
+    layerIds: [3, 4],
+    source: 'PCB_PrimitiveAttribute.getAll + PCB_PrimitiveString.getAll + PCB_Primitive.findPrimitives',
+    attributes,
+    strings: [],
+    stringError: null,
+    attributeError: null,
+    summaries,
+    summaryError: null,
+    summaryTruncated: false,
+    silkBBoxes: [],
+  });
+}
+
 function defaultValue(op, code) {
   const values = envJson('FAKE_CLI_VALUES', {});
   if (Object.prototype.hasOwnProperty.call(values, op)) return values[op];
@@ -237,6 +303,7 @@ function defaultValue(op, code) {
         copper: defaultCopper(),
       };
       if (/boardOutline/.test(groupsRaw)) rb.boardOutline = defaultBoardOutline();
+      if (/silkscreen/.test(groupsRaw)) rb.silkscreen = defaultSilkscreen();
       return rb;
     }
     case 'pcb.importChanges': return { imported: true };
@@ -323,4 +390,4 @@ function main() {
 }
 
 if (require.main === module) main();
-module.exports = { DOCS, defaultIdentity, defaultRouteManual, routeManualRouted, defaultBoardOutline, defaultCopper };
+module.exports = { DOCS, defaultIdentity, defaultRouteManual, routeManualRouted, defaultBoardOutline, defaultCopper, defaultSilkscreen };

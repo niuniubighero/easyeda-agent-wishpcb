@@ -5,6 +5,7 @@ const { hashTree } = require('../lib/evidence');
 const designRules = require('../lib/design-rules');
 const boardOutline = require('../lib/board-outline');
 const padGeometry = require('../lib/pad-geometry');
+const silkscreen = require('../lib/silkscreen');
 
 module.exports = {
   'pcb.exportEvidence': {
@@ -36,6 +37,9 @@ module.exports = {
         h.writeEvidence('exec/pour.json', { schema: 'pcb-exec/pour/1', borders: copper.pours, poured: copper.poured, pouredCount: copper.counts.poured });
       }
       if (bo) h.writeEvidence('exec/board-outline.json', bo);
+      if (v.silkscreen !== undefined) {
+        h.writeEvidence('exec/silkscreen.json', silkscreen.normalize(v.silkscreen, { exportedAt: new Date().toISOString() }));
+      }
       if (v.designRules !== undefined) {
         h.writeEvidence('exec/design-rules.json', designRules.normalize(v.designRules));
       }

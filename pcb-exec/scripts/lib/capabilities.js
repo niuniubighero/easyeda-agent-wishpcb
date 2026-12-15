@@ -39,6 +39,12 @@ const REQUIRED = {
     ['PCB_Primitive', 'findPrimitives'],
     ['PCB_PrimitivePolyline', 'get'],
   ],
+  // 丝印文本：位号丝印实测是 Attribute 图元（不是 String），两个 getAll 都要；
+  // bbox/归属摘要走 findPrimitives（可选增强，缺了写 null + getError，不阻断导出）
+  silkscreen: [
+    ['PCB_PrimitiveAttribute', 'getAll'],
+    ['PCB_PrimitiveString', 'getAll'],
+  ],
   netlist: [
     ['SCH_Netlist', 'getNetlist'],
     ['PCB_Net', 'getNetlist'],
