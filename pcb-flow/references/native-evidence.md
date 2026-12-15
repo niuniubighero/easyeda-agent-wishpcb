@@ -20,6 +20,7 @@
       readback.json
       sch-drc.json
       pcb-drc.json
+      design-rules.json
       netlist-diff.json
       copper.json
       pcb-dump.json

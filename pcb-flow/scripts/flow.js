@@ -497,7 +497,7 @@ function status(opts) {
     else if (routeResult.status !== 'completed') add('F029', `布线状态为 ${routeResult.status || 'unknown'}`, { fix: '完成人工/辅助布线或自动布线后重新导出证据' });
     else routeOk = true;
 
-    gates.electrical = runGate(scripts.electrical, ['check', '--project', root, '--json']);
+    gates.electrical = runGate(scripts.electrical, ['check', '--project', root, ...(art.design ? ['--design', art.design] : []), ...(art.lock ? ['--lock', art.lock] : []), ...(art.constraints ? ['--constraints', art.constraints] : []), '--json']);
     gates.aesthetics = runGate(scripts.aesthetics, ['check', '--project', root, ...(art.design ? ['--design', art.design] : []), ...(art.constraints ? ['--constraints', art.constraints] : []), '--json']);
     electricalOk = !!(gates.electrical.available && gates.electrical.code === 0);
     aestheticsOk = !!(gates.aesthetics.available && gates.aesthetics.code === 0);

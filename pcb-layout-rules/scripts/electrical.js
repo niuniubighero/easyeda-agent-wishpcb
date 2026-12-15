@@ -77,6 +77,78 @@ function drcWarnings(result) {
   return 0;
 }
 
+const RING_RULE_RE = /(annular|pad\s*hole\s*ring|hole\s*ring|via\s*ring|环距|孔环)/i;
+
+function readJsonStatus(file) {
+  if (!file || !fs.existsSync(file)) return { exists: false, data: null, error: null };
+  try {
+    let s = fs.readFileSync(file, 'utf8');
+    if (s.charCodeAt(0) === 0xFEFF) s = s.slice(1);
+    return { exists: true, data: JSON.parse(s), error: null };
+  } catch (e) {
+    return { exists: true, data: null, error: e.message };
+  }
+}
+
+function explicitThreshold(container, allowedSources) {
+  if (!container || typeof container !== 'object') return null;
+  const obj = container.viaAnnularMin && typeof container.viaAnnularMin === 'object' ? container.viaAnnularMin : null;
+  const value = obj ? obj.value : container.viaAnnularMinMil;
+  const source = obj ? obj.source : (container.viaAnnularMinSource || container.viaAnnularMinMilSource);
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return null;
+  if (!allowedSources.includes(source)) return null;
+  return { value, source };
+}
+
+function resolveViaAnnularMin(opts, designRules, lock, constraints) {
+  if (typeof opts.viaAnnularMinMil === 'number' && Number.isFinite(opts.viaAnnularMinMil)) {
+    return { value: opts.viaAnnularMinMil, source: opts.viaAnnularSource || 'user' };
+  }
+  const fromConstraints = explicitThreshold(constraints && constraints.electrical ? constraints.electrical : null, ['user', 'frozen'])
+    || explicitThreshold(constraints, ['user', 'frozen']);
+  if (fromConstraints) return fromConstraints;
+  const fromLock = explicitThreshold(lock, ['user', 'frozen']);
+  if (fromLock) return fromLock;
+  if (designRules && typeof designRules.viaAnnularMinMil === 'number' && Number.isFinite(designRules.viaAnnularMinMil) && designRules.viaAnnularMinMil >= 0) {
+    return {
+      value: designRules.viaAnnularMinMil,
+      source: (designRules.viaAnnularMin && designRules.viaAnnularMin.source) || designRules.viaAnnularMinSource || 'client-rule-configuration',
+    };
+  }
+  return null;
+}
+
+function pcbDrcRingCoverage(pcbDrcFile) {
+  if (!pcbDrcFile) return { covered: false, clean: false, reason: '缺 exec/pcb-drc.json' };
+  const result = pcbDrcFile.result;
+  if (!result || typeof result !== 'object') return { covered: false, clean: false, reason: 'PCB DRC 结果格式无法解析' };
+  if (containsIncomplete(pcbDrcFile)) return { covered: false, clean: false, reason: 'PCB DRC 结果包含 INCOMPLETE_RESULT' };
+  if (result.state === 'incomplete' || result.state === 'notChecked' || result.state === 'checking') {
+    return { covered: false, clean: false, reason: `PCB DRC 状态为 ${result.state}` };
+  }
+  if (!['passed', 'failed'].includes(result.state)) return { covered: false, clean: false, reason: `PCB DRC 状态未知：${result.state || '缺失'}` };
+  if (typeof result.failedItems !== 'number' || result.failedItems !== 0) return { covered: false, clean: false, reason: `PCB DRC failedItems=${result.failedItems}，不能证明完整覆盖` };
+  const groups = Array.isArray(result.groups) ? result.groups : [];
+  if (!groups.length) return { covered: false, clean: false, reason: 'PCB DRC 结果未包含 groups，无法证明覆盖环距规则' };
+  const ringGroups = groups.filter((g) => g && RING_RULE_RE.test(String(g.name || '')));
+  if (!ringGroups.length) return { covered: false, clean: false, reason: 'PCB DRC groups 中未找到 annular / Pad Hole Ring / 环距规则组' };
+  const violations = Array.isArray(result.violations) ? result.violations : [];
+  if (typeof result.totalCount === 'number' && result.totalCount !== violations.length) {
+    return { covered: false, clean: false, reason: `PCB DRC totalCount=${result.totalCount} 与 violations.length=${violations.length} 不一致` };
+  }
+  const related = violations.filter((v) => v && RING_RULE_RE.test([v.ruleName, v.errorType, v.explanation].join(' ')));
+  const groupCount = ringGroups.reduce((n, g) => n + (Number(g.count) || 0), 0);
+  const clean = related.length === 0 && groupCount === 0;
+  return {
+    covered: true,
+    clean,
+    reason: clean ? null : `PCB DRC 已覆盖环距规则，但存在 ${related.length || groupCount} 条相关违规`,
+    ringGroups,
+    relatedViolationCount: related.length,
+    ringGroupCount: groupCount,
+  };
+}
+
 function dist2(a, b) { return (a.x - b.x) ** 2 + (a.y - b.y) ** 2; }
 
 class DSU {
@@ -171,6 +243,7 @@ function topologyFindings(copper, toleranceMil = 10) {
 
 function check(opts) {
   const findings = [];
+  const notes = [];
   const add = (code, msg, fix, evidence = []) => findings.push({ code, level: RULES[code].level, msg, fix, evidence });
   const runDir = resolveEvidence(opts);
   if (!runDir) {
@@ -185,8 +258,11 @@ function check(opts) {
   const copperFile = read('copper.json');
   const pourFile = read('pour.json');
   const routeFile = read('route-result.json');
-  const designRules = read('design-rules.json');
+  const designRulesStatus = readJsonStatus(path.join(execDir, 'design-rules.json'));
+  const designRules = designRulesStatus.data;
   const design = readJsonSafe(opts.design) || null;
+  const lock = readJsonSafe(opts.lock) || null;
+  const constraints = readJsonSafe(opts.constraints) || null;
   const strictWarnings = opts.warningPolicy === 'error';
 
   // E001
@@ -201,12 +277,12 @@ function check(opts) {
 
   if (opts.stage === 'S3') {
     const earlyErrors = findings.filter((f) => f.level === 'error');
-    return { ok: !earlyErrors.length, findings, errors: earlyErrors, warns: findings.filter((f) => f.level === 'warn'), evidenceDir: runDir, stage: 'S3' };
+    return { ok: !earlyErrors.length, findings, errors: earlyErrors, warns: findings.filter((f) => f.level === 'warn'), notes, evidenceDir: runDir, stage: 'S3' };
   }
 
   // E002
   if (!pcbDrcFile) add('E002', '缺 exec/pcb-drc.json，PCB DRC 未获取', '运行 pcb-exec 的 pcb.exportEvidence');
-  else if (containsIncomplete(pcbDrcFile.result) || (pcbDrcFile.result && pcbDrcFile.result.complete === false)) add('E002', 'PCB DRC 返回 INCOMPLETE_RESULT 或 complete=false', '重新执行完整 DRC；不得把不完整结果当 0 违规');
+  else if (containsIncomplete(pcbDrcFile.result) || (pcbDrcFile.result && pcbDrcFile.result.complete === false) || (pcbDrcFile.result && pcbDrcFile.result.state === 'incomplete') || (pcbDrcFile.result && typeof pcbDrcFile.result.failedItems === 'number' && pcbDrcFile.result.failedItems > 0)) add('E002', 'PCB DRC 返回 INCOMPLETE_RESULT、state=incomplete 或 failedItems>0', '重新执行完整 DRC；不得把不完整结果当 0 违规');
   else {
     const errs = drcErrors(pcbDrcFile.result);
     if (errs === null) add('E002', 'PCB DRC 结果格式无法解析', '保留客户端完整原始结果');
@@ -234,17 +310,47 @@ function check(opts) {
   else findings.push(...topologyFindings(copper, opts.toleranceMil || 10));
 
   // E006
-  if (!copper) {
-    // E005 已报缺证据
-  } else if (!designRules || typeof designRules.viaAnnularMinMil !== 'number') {
-    add('E006', '缺过孔环距设计规则 viaAnnularMinMil', '从客户端 DRC 规则配置导出 exec/design-rules.json；不得猜默认值');
+  if (designRulesStatus.exists && designRulesStatus.error) {
+    add('E006', `exec/design-rules.json 损坏：${designRulesStatus.error}`, '重新运行 pcb-exec 导出设计规则；损坏证据不得按通过处理', ['exec/design-rules.json']);
   } else {
-    for (const v of copper.vias || []) {
-      const ring = (Number(v.diameter) - Number(v.holeDiameter)) / 2;
-      if (!Number.isFinite(ring)) { add('E006', `过孔 ${v.id || ''} 缺外径/孔径`, '读回完整过孔几何'); break; }
-      if (ring + 1e-9 < designRules.viaAnnularMinMil) {
-        add('E006', `过孔 ${v.id || ''} 环距 ${ring}mil 小于规则 ${designRules.viaAnnularMinMil}mil`, '加大过孔外径或减小孔径');
+    const ringCoverage = pcbDrcRingCoverage(pcbDrcFile);
+    const threshold = resolveViaAnnularMin(opts, designRules, lock, constraints);
+
+    if (ringCoverage.covered && !ringCoverage.clean) {
+      add('E006', ringCoverage.reason, '按 PCB DRC 环距违规明细修复；不得因独立阈值缺失而忽略 DRC 已抓到的问题', ['exec/pcb-drc.json']);
+    } else if (threshold) {
+      notes.push({
+        code: 'E006',
+        status: 'geometric-check',
+        source: threshold.source,
+        thresholdMil: threshold.value,
+        evidence: ['exec/copper.json', 'exec/design-rules.json'],
+      });
+      if (!copper) {
+        add('E006', '已有显式过孔环距阈值，但缺 exec/copper.json，无法做几何核验', '运行 pcb.dump / pcb.exportEvidence 导出真实过孔几何', ['exec/copper.json']);
+      } else {
+        for (const v of copper.vias || []) {
+          const ring = (Number(v.diameter) - Number(v.holeDiameter)) / 2;
+          if (!Number.isFinite(ring)) { add('E006', `过孔 ${v.id || ''} 缺外径/孔径`, '读回完整过孔几何', ['exec/copper.json']); break; }
+          if (ring + 1e-9 < threshold.value) {
+            add('E006', `过孔 ${v.id || ''} 环距 ${ring}mil 小于 ${threshold.source} 阈值 ${threshold.value}mil`, '加大过孔外径或减小孔径', ['exec/copper.json']);
+          }
+        }
       }
+    } else if (ringCoverage.covered && ringCoverage.clean) {
+      notes.push({
+        code: 'E006',
+        status: 'passed-by-pcb-drc',
+        source: 'pcbDrc',
+        msg: '独立 viaAnnularMinMil 未获取，但完整 PCB DRC 已覆盖环距规则且无相关违规；本项按 PCB DRC 证据通过。',
+        ringGroups: (ringCoverage.ringGroups || []).map((g) => ({ name: g.name, count: g.count })),
+        evidence: ['exec/pcb-drc.json'],
+      });
+    } else {
+      const designReason = designRules && designRules.viaAnnularMin && designRules.viaAnnularMin.reason
+        ? designRules.viaAnnularMin.reason
+        : '缺显式 viaAnnularMinMil（design-rules/constraints/lock 均未提供 user/frozen/client 阈值）';
+      add('E006', `过孔环距规则未获取：${designReason}；PCB DRC 覆盖证明不可用：${ringCoverage.reason}`, '提供 user/frozen 的显式 viaAnnularMinMil，或导出包含 groups 且覆盖环距规则的完整 PCB DRC 结果；不得用默认过孔尺寸推算，也不得猜制造厂阈值', ['exec/design-rules.json', 'exec/pcb-drc.json']);
     }
   }
 
@@ -291,7 +397,7 @@ function check(opts) {
   }
 
   const errors = findings.filter((f) => f.level === 'error');
-  return { ok: !errors.length, findings, errors, warns: findings.filter((f) => f.level === 'warn'), evidenceDir: runDir };
+  return { ok: !errors.length, findings, errors, warns: findings.filter((f) => f.level === 'warn'), notes, evidenceDir: runDir };
 }
 
 function main() {
@@ -311,9 +417,13 @@ function main() {
       project: arg('project'),
       evidence: arg('evidence'),
       design: arg('design'),
+      lock: arg('lock'),
+      constraints: arg('constraints'),
       stage: arg('stage'),
       toleranceMil: arg('tolerance') ? Number(arg('tolerance')) : 10,
       warningPolicy: arg('warning-policy') || (has('strict-warnings') ? 'error' : 'warn'),
+      viaAnnularMinMil: arg('via-annular-min-mil') === null ? null : Number(arg('via-annular-min-mil')),
+      viaAnnularSource: arg('via-annular-source') || 'user',
     };
     const res = check(opts);
     if (has('json')) console.log(JSON.stringify(res, null, 2));
@@ -323,9 +433,9 @@ function main() {
     }
     return res.ok ? 0 : 1;
   }
-  console.error('用法：node electrical.js check --project <工程> [--evidence <runDir>] [--design design.json] [--json]');
+  console.error('用法：node electrical.js check --project <工程> [--evidence <runDir>] [--design design.json] [--lock selection.lock.json] [--constraints constraints.json] [--via-annular-min-mil <mil> --via-annular-source user|frozen] [--stage S3] [--warning-policy error] [--json]');
   return 2;
 }
 
-module.exports = { RULES, EXPLAIN, check, resolveEvidence, topologyFindings };
+module.exports = { RULES, EXPLAIN, RING_RULE_RE, check, pcbDrcRingCoverage, resolveEvidence, resolveViaAnnularMin, topologyFindings };
 if (require.main === module) process.exit(main());

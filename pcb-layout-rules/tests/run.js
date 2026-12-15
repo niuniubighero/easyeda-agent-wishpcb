@@ -525,6 +525,94 @@ s.test('electrical：过孔环距不足 → E006', () => {
   H.hasCode(runElectrical(files).json.findings, 'E006', '环距 3mil < 5mil 必须拦', 'error');
 });
 
+s.test('electrical：显式环距阈值足够 → E006 通过且记录来源', () => {
+  const files = goodElectricalFiles({
+    'exec/copper.json': { counts: { lines: 0, arcs: 0, vias: 1, pads: 0, components: 0, pours: 0, poured: 0 }, lines: [], arcs: [], vias: [{ id: 'V1', net: 'N1', x: 0, y: 0, holeDiameter: 12, diameter: 24 }], pads: [], components: [], pours: [], poured: [] },
+  });
+  const r = runElectrical(files);
+  H.code(r, 0, `环距 6mil >= 5mil 应通过：${JSON.stringify(r.json.findings)}`);
+  H.noCode(r.json.findings, 'E006', '不应报 E006');
+  const note = (r.json.notes || []).find((n) => n.code === 'E006');
+  H.ok(!!note, '应记录 E006 判定依据');
+  H.eq(note.source, 'client-rule-configuration', '应记录阈值来源');
+});
+
+s.test('electrical：用户/冻结显式阈值可用，但必须记录 source=frozen', () => {
+  const files = goodElectricalFiles({
+    'exec/design-rules.json': { available: true, viaAnnularMinMil: null, viaAnnularMin: { available: false, reason: '客户端未暴露独立环距字段' } },
+    'exec/pcb-drc.json': { result: { state: 'passed', totalCount: 0, failedItems: 0, violations: [], groups: [] } },
+    'exec/copper.json': { counts: { lines: 0, arcs: 0, vias: 1, pads: 0, components: 0, pours: 0, poured: 0 }, lines: [], arcs: [], vias: [{ id: 'V1', net: 'N1', x: 0, y: 0, holeDiameter: 12, diameter: 24 }], pads: [], components: [], pours: [], poured: [] },
+  });
+  const r = runElectrical(files, ['--via-annular-min-mil', '5', '--via-annular-source', 'frozen']);
+  H.code(r, 0, `frozen 阈值应可用于几何检查：${JSON.stringify(r.json.findings)}`);
+  const note = (r.json.notes || []).find((n) => n.code === 'E006');
+  H.ok(!!note, '应记录 E006 判定依据');
+  H.eq(note.source, 'frozen', '必须记录 frozen 来源，不得写成推断值');
+});
+
+s.test('electrical：无独立阈值但完整 PCB DRC 覆盖环距且无违规 → E006 不阻断', () => {
+  const files = goodElectricalFiles({
+    'exec/design-rules.json': { schema: 'pcb-exec/design-rules/1', available: true, viaAnnularMinMil: null, viaAnnularMin: { available: false, notAvailable: 'viaAnnularMinMil', reason: '客户端未暴露独立环距字段' } },
+    'exec/pcb-drc.json': { result: { state: 'passed', totalCount: 0, failedItems: 0, violations: [], groups: [{ name: 'Pad Hole Ring', count: 0 }] } },
+  });
+  const r = runElectrical(files);
+  H.code(r, 0, `DRC 覆盖证明应放行 E006：${JSON.stringify(r.json.findings)}`);
+  H.noCode(r.json.findings, 'E006', '不应报 E006 error');
+  const note = (r.json.notes || []).find((n) => n.code === 'E006');
+  H.ok(!!note, '应记录 DRC 覆盖依据');
+  H.eq(note.source, 'pcbDrc', 'evidence 来源应标 pcbDrc');
+  H.ok(/独立 viaAnnularMinMil 未获取/.test(note.msg), '必须说明独立阈值未获取');
+});
+
+s.test('electrical：PCB DRC 不完整或无法证明覆盖环距 → E006 阻断', () => {
+  const incomplete = goodElectricalFiles({
+    'exec/design-rules.json': { available: true, viaAnnularMinMil: null, viaAnnularMin: { available: false, reason: '未暴露' } },
+    'exec/pcb-drc.json': { result: { state: 'incomplete', totalCount: 0, failedItems: 1, violations: [], groups: [{ name: 'Pad Hole Ring', count: 0 }] } },
+  });
+  H.hasCode(runElectrical(incomplete).json.findings, 'E006', 'DRC incomplete 不得当作覆盖', 'error');
+
+  const noGroups = goodElectricalFiles({
+    'exec/design-rules.json': { available: true, viaAnnularMinMil: null, viaAnnularMin: { available: false, reason: '未暴露' } },
+    'exec/pcb-drc.json': { result: { state: 'passed', totalCount: 0, failedItems: 0, violations: [] } },
+  });
+  H.hasCode(runElectrical(noGroups).json.findings, 'E006', '缺 groups 无法证明覆盖环距', 'error');
+
+  const noRingGroup = goodElectricalFiles({
+    'exec/design-rules.json': { available: true, viaAnnularMinMil: null, viaAnnularMin: { available: false, reason: '未暴露' } },
+    'exec/pcb-drc.json': { result: { state: 'passed', totalCount: 0, failedItems: 0, violations: [], groups: [{ name: 'Clearance', count: 0 }] } },
+  });
+  H.hasCode(runElectrical(noRingGroup).json.findings, 'E006', 'groups 不含环距规则不得放行', 'error');
+});
+
+s.test('electrical：真实规则未提供环距阈值 → E006，不得猜默认值', () => {
+  const files = goodElectricalFiles({
+    'exec/design-rules.json': {
+      schema: 'pcb-exec/design-rules/1',
+      available: true,
+      configurationName: 'JLCPCB Capability(Two Layers Board)',
+      viaSize: { unit: 'mm', outerDiameterDefaultMm: 0.61, innerDiameterDefaultMm: 0.305 },
+      viaAnnularMinMil: null,
+      viaAnnularMin: { available: false, notAvailable: 'viaAnnularMinMil', reason: '当前规则配置未暴露独立过孔环距字段' },
+    },
+    'exec/copper.json': {
+      counts: { lines: 0, arcs: 0, vias: 1, pads: 0, components: 0, pours: 0, poured: 0 },
+      lines: [], arcs: [], vias: [{ id: 'V1', net: 'N1', x: 0, y: 0, holeDiameter: 12, diameter: 18 }], pads: [], components: [], pours: [], poured: [],
+    },
+  });
+  const r = runElectrical(files);
+  H.code(r, 1, '环距规则未获取必须阻断');
+  const f = H.hasCode(r.json.findings, 'E006', '应报 E006', 'error');
+  H.ok(/未获取/.test(f.msg), '消息必须说明未获取，而不是给默认值');
+});
+
+s.test('electrical：design-rules.json 损坏 → E006', () => {
+  const files = goodElectricalFiles();
+  files['exec/design-rules.json'] = '{ not json';
+  const r = runElectrical(files);
+  H.code(r, 1, '证据损坏必须阻断');
+  H.hasCode(r.json.findings, 'E006', '应按未获取处理', 'error');
+});
+
 s.test('electrical：覆铜只有边框没有填充 → E007', () => {
   const files = goodElectricalFiles({
     'exec/pour.json': { borders: [{ id: 'POUR1', net: 'GND' }], poured: [] },

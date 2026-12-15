@@ -2,6 +2,7 @@
 /** readback.js — PCB 证据导出与本地工程快照。 */
 const path = require('path');
 const { hashTree } = require('../lib/evidence');
+const designRules = require('../lib/design-rules');
 
 module.exports = {
   'pcb.exportEvidence': {
@@ -11,7 +12,7 @@ module.exports = {
       const act = await h.activate(ctx, 'pcb', args.pcbUuid);
       if (!act.ok) return { ok: false, findings: act.findings };
       const sch = (ctx.identity.schematics || [])[0];
-      const rb = await h.readback(ctx, args.groups || ['pcbDrc', 'netlist', 'copper'], {
+      const rb = await h.readback(ctx, args.groups || ['pcbDrc', 'netlist', 'copper', 'designRules'], {
         schUuid: args.schUuid || (sch && sch.uuid),
         pcbUuid: act.doc.uuid,
         netlistFormat: args.netlistFormat || 'Protel2',
@@ -25,6 +26,9 @@ module.exports = {
         h.writeEvidence('exec/copper.json', { schema: 'pcb-exec/copper/1', ...v.copper });
         h.writeEvidence('exec/pcb-dump.json', { schema: 'pcb-exec/pcb-dump/1', pcb: act.doc, ...v.copper });
         h.writeEvidence('exec/pour.json', { schema: 'pcb-exec/pour/1', borders: v.copper.pours, poured: v.copper.poured, pouredCount: v.copper.counts.poured });
+      }
+      if (v.designRules !== undefined) {
+        h.writeEvidence('exec/design-rules.json', designRules.normalize(v.designRules));
       }
       return { ok: true, findings: [] };
     },

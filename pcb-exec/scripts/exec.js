@@ -124,14 +124,14 @@ async function cmdRun(opts) {
   const ops = loaded.data.operations || [];
   const hasWrite = ops.some((op) => planner.effectOf(loaded.data, op) === 'write');
 
-  if (!allowWrite) {
+  if (!allowWrite && hasWrite) {
     return {
       ok: true,
       dryRun: true,
       findings: [],
       projectRoot,
       plan: { path: loaded.path, sha256: loaded.sha256, operations: ops.map((o) => ({ opId: o.opId, op: o.op, effect: planner.effectOf(loaded.data, o) })) },
-      note: hasWrite ? '计划含写操作；未传 --allow-write，未启动客户端，也未写工程' : '只读计划已通过白名单校验',
+      note: '计划含写操作；未传 --allow-write，未启动客户端，也未写工程',
     };
   }
 
@@ -181,8 +181,8 @@ async function cmdRun(opts) {
 
     caps = capabilities.collect(bridge);
     evidence.writeEvidence(run.runDir, 'exec/capabilities.json', caps);
-    findings.push(...capabilities.findingsFrom(caps));
-    if (!caps.ok) throw Object.assign(new Error('能力协商失败'), { code: 'X001' });
+    // 能力缺失不在这里一刀切阻断：由每个注册操作按实际 groups/用途检查所需能力，
+    // 避免 pcb.exportEvidence 只导出 copper 时被 designRules/pcbDrc 能力缺失误伤。
 
     if (hasWrite) {
       backupResult = await backup.create({ runDir: run.runDir, projectRoot, bridge, session, identity: snapshot, capabilities: caps, timeoutMs: 60000, backupWait: stableWait });

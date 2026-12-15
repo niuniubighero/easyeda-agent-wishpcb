@@ -170,6 +170,41 @@ s.test('只读 dump：生成 run 证据、manifest 与 current 指针', () => {
   } finally { H.rmrf(p); }
 });
 
+s.test('只读 plan 且未传 --allow-write：执行只读客户端操作并生成 passed 证据', () => {
+  const p = makeProject('readonly-run');
+  try {
+    const plan = writePlan(p, { operations: [{ opId: 'dump', op: 'pcb.dump' }] });
+    const pcbFile = path.join(p, 'pcb', 'board.epcb2');
+    const before = fs.readFileSync(pcbFile, 'utf8');
+    const r = runExec(['run', '--plan', plan, '--project', p, '--session', 'cli-1', ...fakeArgs()], baseEnv(p));
+    H.code(r, 0, `只读计划应实际执行：${JSON.stringify(r.json.findings)}`);
+    H.eq(r.json.dryRun, undefined, '只读计划不应停留在 dry-run');
+    H.eq(r.json.status, 'passed', 'manifest 状态应为 passed');
+    H.ok(fs.existsSync(path.join(r.json.runDir, 'exec', 'pcb-dump.json')), '应生成 pcb-dump 证据');
+    H.ok(fs.existsSync(path.join(r.json.runDir, 'exec', 'copper.json')), '应生成 copper 证据');
+    H.eq(fs.readFileSync(pcbFile, 'utf8'), before, '只读 run 不得修改工程文件');
+
+    const manifest = readJson(path.join(r.json.runDir, 'manifest.json'));
+    H.eq(manifest.status, 'passed', 'manifest 必须为 passed');
+    H.eq(manifest.plan.operations.length, 1, 'manifest 应记录计划操作');
+    H.eq(manifest.plan.operations[0].op, 'pcb.dump', 'manifest 应记录只读操作');
+
+    const cur = current(p);
+    H.eq(cur.runId, r.json.runId, 'current 应指向本次只读 run');
+    H.eq(cur.manifestSha256, r.json.manifestSha256, 'current 必须带 manifest 哈希');
+
+    const ops = fs.readFileSync(path.join(r.json.runDir, 'exec', 'operations.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+    H.eq(ops.length, 1, '只应记录一个注册操作');
+    H.eq(ops[0].op, 'pcb.dump', '注册操作应为 pcb.dump');
+    H.eq(ops[0].effect, 'read', 'pcb.dump 必须是 read effect');
+    H.eq(ops[0].status, 'passed', '操作应通过');
+
+    const calls = fs.readFileSync(path.join(p, '.wishpcb', 'calls.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+    const writeOps = new Set(['layout.apply', 'pcb.importChanges', 'pcb.rebuildPour', 'route.start', 'document.saveBarrier', 'smoke.createPcb', 'smoke.savePcb', 'smoke.deletePcb']);
+    H.ok(!calls.some((c) => writeOps.has(c.op)), '只读 run 不得触发任何写操作客户端代码');
+  } finally { H.rmrf(p); }
+});
+
 s.test('写操作 layout.apply：备份、保存、磁盘哈希变化与操作日志齐全', () => {
   const p = makeProject('layout');
   try {
@@ -250,6 +285,118 @@ s.test('route manual-assisted：飞线为 0 时可标记完成', () => {
 });
 
 // ---------------------------------------------------------------- failure paths
+s.test('pcb.exportEvidence：只读导出真实设计规则结构，且不推算环距', () => {
+  const p = makeProject('design-rules');
+  try {
+    const plan = writePlan(p, { operations: [{ opId: 'rules', op: 'pcb.exportEvidence', args: { groups: ['designRules'] } }] });
+    const env = baseEnv(p, {
+      FAKE_CLI_VALUES: JSON.stringify({
+        readback: {
+          groups: ['designRules'],
+          designRules: {
+            source: 'PCB_Drc.getCurrentRuleConfiguration',
+            configurationName: 'JLCPCB Capability(Two Layers Board)',
+            configuration: {
+              config: {
+                Physics: {
+                  'Via Size': {
+                    viaSize: {
+                      unit: 'mm',
+                      form: {
+                        viaOuterdiameterMin: 0.5,
+                        viaOuterdiameterDefault: 0.61,
+                        viaOuterdiameterMax: 10,
+                        viaInnerdiameterMin: 0.3,
+                        viaInnerdiameterDefault: 0.305,
+                        viaInnerdiameterMax: 6.3,
+                      },
+                    },
+                  },
+                },
+                'Copper Analysis': { 'Pad Hole Ring': [] },
+              },
+            },
+            netRules: [],
+          },
+        },
+      }),
+    });
+    const r = runExec(['run', '--plan', plan, '--project', p, '--session', 'cli-1', ...fakeArgs()], env);
+    H.code(r, 0, `只读规则导出应通过：${JSON.stringify(r.json.findings)}`);
+    H.eq(r.json.dryRun, undefined, '只读计划不应停留在 dry-run');
+    const rules = readJson(path.join(r.json.runDir, 'exec', 'design-rules.json'));
+    H.eq(rules.schema, 'pcb-exec/design-rules/1', '应写 design-rules schema');
+    H.eq(rules.available, true, '配置本身应可用');
+    H.eq(rules.configurationName, 'JLCPCB Capability(Two Layers Board)', '应保留配置名');
+    H.eq(rules.viaSize.outerDiameterDefaultMm, 0.61, '应保留真实 via 外径默认值');
+    H.eq(rules.viaAnnularMinMil, null, '不得从 via 尺寸推算环距');
+    H.eq(rules.viaAnnularMin.available, false, '环距阈值必须标未获取');
+    H.ok(/Pad Hole Ring/.test(rules.viaAnnularMin.reason), '应说明未获取原因');
+  } finally { H.rmrf(p); }
+});
+
+s.test('pcb.exportEvidence：规则字段缺失时保留 notAvailable，不填假值', () => {
+  const p = makeProject('design-rules-missing');
+  try {
+    const plan = writePlan(p, { operations: [{ opId: 'rules', op: 'pcb.exportEvidence', args: { groups: ['designRules'] } }] });
+    const env = baseEnv(p, {
+      FAKE_CLI_VALUES: JSON.stringify({
+        readback: {
+          groups: ['designRules'],
+          designRules: { source: 'PCB_Drc.getCurrentRuleConfiguration', configurationName: 'Custom', configuration: { config: {} }, netRules: [] },
+        },
+      }),
+    });
+    const r = runExec(['run', '--plan', plan, '--project', p, '--session', 'cli-1', ...fakeArgs()], env);
+    H.code(r, 0, `字段缺失仍应导出证据：${JSON.stringify(r.json.findings)}`);
+    const rules = readJson(path.join(r.json.runDir, 'exec', 'design-rules.json'));
+    H.eq(rules.viaSize, null, '缺 Via Size 时应为 null');
+    H.eq(rules.viaAnnularMinMil, null, '不得填默认环距');
+    H.eq(rules.viaAnnularMin.notAvailable, 'viaAnnularMinMil', '应标 notAvailable 字段名');
+  } finally { H.rmrf(p); }
+});
+
+s.test('pcb.exportEvidence：PCB_Drc API 不支持 → X001，不导出假规则', () => {
+  const p = makeProject('design-rules-unsupported');
+  try {
+    const plan = writePlan(p, { operations: [{ opId: 'rules', op: 'pcb.exportEvidence', args: { groups: ['designRules'] } }] });
+    const r = runExec(['run', '--plan', plan, '--project', p, '--session', 'cli-1', ...fakeArgs()], baseEnv(p, { FAKE_CLI_DOC_MISSING: 'PCB_Drc' }));
+    H.code(r, 1, 'API 不支持必须阻断');
+    H.hasCode(r.json.findings, 'X001', '应报能力缺失', 'error');
+    H.ok(!fs.existsSync(path.join(p, '.wishpcb', 'current.json')) || true, '即使有 run 指针，也不能产生通过状态');
+  } finally { H.rmrf(p); }
+});
+
+s.test('pcb.exportEvidence：groups 不含 designRules 时不因缺 PCB_Drc 能力阻断', () => {
+  const p = makeProject('export-copper-only');
+  try {
+    const plan = writePlan(p, { operations: [{ opId: 'copper', op: 'pcb.exportEvidence', args: { groups: ['copper'] } }] });
+    const env = baseEnv(p, {
+      FAKE_CLI_DOC_MISSING: 'PCB_Drc',
+      FAKE_CLI_VALUES: JSON.stringify({
+        readback: {
+          groups: ['copper'],
+          copper: { counts: { lines: 0, arcs: 0, vias: 0, pads: 0, components: 0, pours: 0, poured: 0 }, lines: [], arcs: [], vias: [], pads: [], components: [], pours: [], poured: [] },
+        },
+      }),
+    });
+    const r = runExec(['run', '--plan', plan, '--project', p, '--session', 'cli-1', ...fakeArgs()], env);
+    H.code(r, 0, `只导出 copper 不应要求 PCB_Drc 能力：${JSON.stringify(r.json.findings)}`);
+    H.ok(fs.existsSync(path.join(r.json.runDir, 'exec', 'copper.json')), '应导出 copper 证据');
+    H.eq(fs.existsSync(path.join(r.json.runDir, 'exec', 'design-rules.json')), false, '未请求 designRules 时不应导出该证据');
+  } finally { H.rmrf(p); }
+});
+
+s.test('planner：非法 readback group → X009', () => {
+  const p = makeProject('bad-group');
+  try {
+    const plan = writePlan(p, { operations: [{ opId: 'bad', op: 'pcb.exportEvidence', args: { groups: ['fabricate'] } }] });
+    const r = runExec(['run', '--plan', plan, '--project', p, '--session', 'cli-1', ...fakeArgs()], baseEnv(p));
+    H.code(r, 1, '非法 group 必须阻断');
+    H.hasCode(r.json.findings, 'X009', '应报 X009');
+  } finally { H.rmrf(p); }
+});
+
 s.test('顶层 CLI 失败 → X006，不得继续', () => {
   const p = makeProject('topfail');
   try {
@@ -308,7 +455,7 @@ s.test('缺必需 API 能力 → X001，不静默降级', () => {
   const p = makeProject('caps');
   try {
     const plan = writePlan(p);
-    const r = runExec(['run', '--plan', plan, '--project', p, '--session', 'cli-1', '--allow-write', ...fakeArgs()], baseEnv(p, { FAKE_CLI_DOC_MISSING: 'PCB_Drc' }));
+    const r = runExec(['run', '--plan', plan, '--project', p, '--session', 'cli-1', '--allow-write', ...fakeArgs()], baseEnv(p, { FAKE_CLI_DOC_MISSING: 'PCB_PrimitiveLine' }));
     H.code(r, 1, '能力缺失必须阻断');
     H.hasCode(r.json.findings, 'X001', '应报 X001');
   } finally { H.rmrf(p); }

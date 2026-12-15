@@ -31,7 +31,7 @@ metadata:
 ## 铁律
 
 1. **唯一写入口**：`exec.js run --plan ... --allow-write`。没有 `--allow-write` 只做 dry-run。
-2. **白名单操作**：`sch.exportEvidence`、`pcb.importChanges`、`pcb.dump`、`layout.apply`、`route.apply`、`pcb.rebuildPour`、`pcb.exportEvidence`、`project.export`。
+2. **白名单操作**：`sch.exportEvidence`、`pcb.importChanges`、`pcb.dump`、`layout.apply`、`route.apply`、`pcb.rebuildPour`、`pcb.exportEvidence`、`project.export`。读回类操作的 capability 按 `args.groups` 动态检查：只请求 `copper` 时不会因为缺少 `designRules` / `pcbDrc` API 而被误拦。
 3. **不接受任意 JavaScript**：客户端代码只能来自 `scripts/client/*.js` 注册模板。
 4. **save=true 不等于落盘**：必须等待稳定并复核磁盘哈希。
 5. **超时是未知，不是失败可重试**：标 `UNKNOWN`，先读回，人工确认。
@@ -91,6 +91,7 @@ node $S/exec.js run \
       readback.json
       sch-drc.json
       pcb-drc.json
+      design-rules.json
       netlist-diff.json
       copper.json
       pcb-dump.json

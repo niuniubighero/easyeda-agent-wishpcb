@@ -29,9 +29,9 @@ function finding(code, msg, fix, ev = []) {
 }
 
 function capabilitiesMissing(ctx, op) {
-  const def = planner.OPERATIONS[op.op] || {};
+  const groups = planner.capsFor(ctx.plan.data, op);
   const missing = [];
-  for (const group of def.caps || []) {
+  for (const group of groups) {
     for (const m of (ctx.capabilities.missing || []).filter((x) => x.group === group)) missing.push(m);
   }
   return missing.map((m) => finding('X001', `操作 ${op.op} 缺少必需 API：${m.class}.${m.method}`, '升级客户端或改用 legacy 流程', ['exec/capabilities.json']));
@@ -123,7 +123,7 @@ async function executeOperation(ctx, op) {
   };
 
   if (!def || !meta) return finish('failed', [finding('X009', `未注册操作：${op.op}`, '只允许白名单操作')]);
-  if (!ctx.capabilities || !ctx.capabilities.ok) return finish('failed', [finding('X001', '能力清单未通过，不能执行注册操作', '先看 exec/capabilities.json', ['exec/capabilities.json'])]);
+  if (!ctx.capabilities) return finish('failed', [finding('X001', '能力清单缺失，不能执行注册操作', '先运行 pcb-exec detect/run 生成 exec/capabilities.json', ['exec/capabilities.json'])]);
   const capFindings = capabilitiesMissing(ctx, op);
   if (capFindings.length) return finish('failed', capFindings);
 

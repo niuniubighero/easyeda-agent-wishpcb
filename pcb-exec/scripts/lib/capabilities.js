@@ -8,7 +8,6 @@
 const REQUIRED = {
   identity: [
     ['DMT_Project', 'getCurrentProjectInfo'],
-    ['DMT_SelectControl', 'getCurrentDocumentInfo'],
     ['DMT_Pcb', 'getAllPcbsInfo'],
     ['DMT_Schematic', 'getAllSchematicsInfo'],
   ],
@@ -28,6 +27,11 @@ const REQUIRED = {
   drc: [
     ['SCH_Drc', 'check'],
     ['PCB_Drc', 'checkDetailed'],
+  ],
+  designRules: [
+    ['PCB_Drc', 'getCurrentRuleConfigurationName'],
+    ['PCB_Drc', 'getCurrentRuleConfiguration'],
+    ['PCB_Drc', 'getNetRules'],
   ],
   netlist: [
     ['SCH_Netlist', 'getNetlist'],
@@ -58,6 +62,7 @@ const REQUIRED = {
 };
 
 const OPTIONAL = [
+  ['DMT_SelectControl', 'getCurrentDocumentInfo'],
   ['PCB_PrimitiveArc', 'getAll'],
   ['PCB_Document', 'getRatlines'],
 ];

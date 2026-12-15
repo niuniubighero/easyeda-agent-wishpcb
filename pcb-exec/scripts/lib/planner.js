@@ -12,16 +12,43 @@ const { sha256 } = require('./evidence');
 const SCHEMA = 'pcb-exec/plan/1';
 const STRATEGIES = ['manual-assisted', 'auto'];
 
+const READBACK_GROUPS = {
+  'sch.exportEvidence': ['schDrc', 'netlist'],
+  'pcb.dump': ['copper'],
+  'pcb.exportEvidence': ['pcbDrc', 'netlist', 'copper', 'designRules'],
+};
+
+const GROUP_CAPS = {
+  schDrc: ['drc'],
+  pcbDrc: ['drc'],
+  netlist: ['netlist'],
+  copper: ['copper'],
+  designRules: ['designRules'],
+};
+
 const OPERATIONS = {
-  'sch.exportEvidence': { effect: 'read', caps: ['drc', 'netlist'] },
+  'sch.exportEvidence': { effect: 'read', caps: (plan, op) => groupsCaps(op, READBACK_GROUPS['sch.exportEvidence']) },
   'pcb.importChanges': { effect: 'write', caps: ['layout', 'save'] },
-  'pcb.dump': { effect: 'read', caps: ['copper', 'netlist'] },
+  'pcb.dump': { effect: 'read', caps: (plan, op) => groupsCaps(op, READBACK_GROUPS['pcb.dump']) },
   'layout.apply': { effect: 'write', caps: ['layout', 'save'] },
   'route.apply': { effect: (plan) => (plan.strategy === 'auto' ? 'write' : 'read'), caps: ['route', 'save'] },
   'pcb.rebuildPour': { effect: 'write', caps: ['pour', 'save'] },
-  'pcb.exportEvidence': { effect: 'read', caps: ['drc', 'netlist', 'copper'] },
+  'pcb.exportEvidence': { effect: 'read', caps: (plan, op) => groupsCaps(op, READBACK_GROUPS['pcb.exportEvidence']) },
   'project.export': { effect: 'read', caps: ['identity'] },
 };
+
+function groupsCaps(op, defaultGroups) {
+  const groups = Array.isArray(op.args && op.args.groups) ? op.args.groups : defaultGroups;
+  const caps = new Set();
+  for (const g of groups) for (const c of GROUP_CAPS[g] || []) caps.add(c);
+  return [...caps];
+}
+
+function capsFor(plan, op) {
+  const def = OPERATIONS[op.op];
+  if (!def) return [];
+  return typeof def.caps === 'function' ? def.caps(plan, op) : (def.caps || []);
+}
 
 const TOP_FIELDS = new Set(['schema', 'profile', 'strategy', 'projectRoot', 'expectedIdentity', 'operations', 'client', 'timeoutMs']);
 const OP_FIELDS = new Set(['opId', 'op', 'args', 'dependsOn', 'timeoutMs']);
@@ -75,6 +102,12 @@ function validate(data, opts = {}) {
     for (const p of [op.args && op.args.file, op.args && op.args.layoutFile, op.args && op.args.projectPath]) {
       if (p && projectRoot && !isInside(p, projectRoot)) push('X009', `操作 ${op.opId} 的路径越界：${p}`, '路径必须位于 projectRoot 内');
     }
+    if (op.args && op.args.groups !== undefined) {
+      const allowed = READBACK_GROUPS[op.op];
+      if (!Array.isArray(op.args.groups)) push('X009', `操作 ${op.opId} 的 groups 必须是数组`, '删除 groups 或改成合法数组');
+      else if (!allowed) push('X009', `操作 ${op.op} 不支持 groups 参数`, '删除 groups');
+      else for (const g of op.args.groups) if (!allowed.includes(g)) push('X009', `操作 ${op.opId} 含非法 group：${g}`, `只允许 ${allowed.join(', ')}`);
+    }
   }
   if (ops.length && hasCycle(ops.filter((o) => o && o.opId))) push('X009', 'dependsOn 存在环', '改成有向无环依赖');
 
@@ -114,4 +147,4 @@ function topoSort(ops) {
   return out;
 }
 
-module.exports = { SCHEMA, STRATEGIES, OPERATIONS, effectOf, load, topoSort, validate };
+module.exports = { SCHEMA, STRATEGIES, OPERATIONS, READBACK_GROUPS, GROUP_CAPS, capsFor, effectOf, load, topoSort, validate };

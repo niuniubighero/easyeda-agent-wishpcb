@@ -65,7 +65,8 @@ async function create(ctx) {
   const backupDir = path.join(ctx.runDir, 'backup', 'project');
   const startedAt = new Date().toISOString();
 
-  if (ctx.session && ctx.capabilities && ctx.capabilities.ok) {
+  const barrierMissing = !!(ctx.capabilities && Array.isArray(ctx.capabilities.missing) && ctx.capabilities.missing.some((m) => m.group === 'barriers'));
+  if (ctx.session && ctx.capabilities && !barrierMissing) {
     const res = ctx.bridge.invoke(ctx.session, client.source({ projectId: ctx.identity && ctx.identity.projectUuid }), { operation: 'project.persistBarrier', timeoutMs: ctx.timeoutMs });
     if (!res.ok) {
       findings.push({ code: 'X004', level: 'error', msg: `持久化屏障失败：${res.message}`, fix: '先解决客户端落盘错误，再重新备份', evidence: ['exec/operations.jsonl'] });

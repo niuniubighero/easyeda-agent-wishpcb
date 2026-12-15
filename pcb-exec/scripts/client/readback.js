@@ -28,6 +28,25 @@ try {
     if (args.schUuid && args.pcbUuid) out.netlistDiff = await call(eda.sys_Tool.netlistComparison(args.schUuid, args.pcbUuid));
   }
 
+  if (groups.has('designRules')) {
+    const configurationName = await call(eda.pcb_Drc.getCurrentRuleConfigurationName());
+    const configuration = await call(eda.pcb_Drc.getCurrentRuleConfiguration());
+    let netRules = null;
+    let netRulesError = null;
+    try {
+      netRules = await call(eda.pcb_Drc.getNetRules());
+    } catch (e) {
+      netRulesError = { code: e.code || e.name || 'CLIENT_ERROR', message: String(e && e.message || e) };
+    }
+    out.designRules = {
+      source: 'PCB_Drc.getCurrentRuleConfiguration',
+      configurationName: configurationName || null,
+      configuration: configuration || null,
+      netRules: Array.isArray(netRules) ? netRules : (netRules || null),
+      netRulesError,
+    };
+  }
+
   if (groups.has('copper')) {
     const lines = arr(await call(eda.pcb_PrimitiveLine.getAll()));
     const vias = arr(await call(eda.pcb_PrimitiveVia.getAll()));

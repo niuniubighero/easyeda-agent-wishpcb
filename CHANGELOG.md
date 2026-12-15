@@ -9,9 +9,10 @@
 - `pcb-flow` 新增 `legacy` / `native-v2` profile、`--native`、`--profile`、`--route manual-assisted|auto`，阶段从 7 个调整为 8 个（新增 S4.5），规则扩展至 F001–F030。
 - `pcb-layout-rules` 新增电气门禁 `electrical.js`（E001–E009）与美观门禁 `aesthetics.js`（A001–A008）；`mech.js` 扩展 M013–M016，覆盖插拔包络实测、时钟约束、天线净空、电源回路/反馈/去耦。
 - `pcb-design-review` 评审包升级到 schema v2，新增 `review-state.js`、`docs-sync.js`、`lib/verdict.js`，支持 fresh verdict、输入/评审包哈希失效、P0/P1 ledger、`open → fixed → verified`、两轮返工升级，以及 DESIGN/BOM/CHECKLIST 三文档同步（R017–R023）。
-- 安装器从 5 个 skill 扩展到 6 个；统一回归入口新增 `exec` 套件。当前 **220 领域用例 + 35 装配器用例全绿**。
+- 安装器从 5 个 skill 扩展到 6 个；统一回归入口新增 `exec` 套件。当前源码回归 **232 领域用例 + 35 装配器用例全绿**；已安装目录需重新 bootstrap 后再验证。
 - 真实客户端写入冒烟必须同时显式传 `--allow-real-client --allow-write`，且只允许系统临时目录内的合成工程；默认 smoke 只打印步骤，不启动客户端。
 - 审查后补强：操作计划缺 `projectRoot` 不再崩溃；连续写操作分别记录各自 before/after 磁盘哈希；native-v2 的 `pcb-dump.json` 在布局评分前替换为当前 run 证据；`review.js` 对损坏的 `current.json/manifest.json` 做防护；E005 铜拓扑检查改用空间网格，避免大板上 O(n²) 接触判断。
+- P3 样本：`pcb.exportEvidence` 增加 `designRules` 分组，真实导出 `exec/design-rules.json`；`pcb.exportEvidence` 的 capability 检查改为按 `args.groups` 动态判定。`electrical.js` 的 E006 新判定链支持客户端显式阈值、user/frozen 显式阈值、完整 PCB DRC 覆盖证明三类证据；三者都不可用时仍按“未获取”阻断，不从默认过孔尺寸推算，也不猜制造厂阈值。
 
 ## 0.5.1 — 2026-12-12
 
