@@ -18,7 +18,7 @@
       operations.jsonl
       backup.json
       readback.json
-      sch-drc.json
+      sch-drc.json   # P3.12：result={violations,warnings,complete,raw}（verbose 数组归一）；布尔原样保留=fail-closed
       pcb-drc.json
       design-rules.json
       netlist-diff.json

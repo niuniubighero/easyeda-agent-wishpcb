@@ -562,6 +562,48 @@ s.test('electrical：PCB DRC INCOMPLETE_RESULT → E002', () => {
   H.hasCode(r.json.findings, 'E002', '不完整 DRC 不得视为通过', 'error');
 });
 
+// ---- P3.12：SCH DRC verbose 违例数组（布尔不可解析必须 fail-closed）
+s.test('electrical：SCH DRC verbose 0 error → E001 通过', () => {
+  const r = runElectrical(goodElectricalFiles({ 'exec/sch-drc.json': { result: { violations: [], warnings: [], complete: true, raw: [] } } }));
+  H.noCode(r.json.findings, 'E001', 'verbose 空违例应通过');
+});
+
+s.test('electrical：SCH DRC verbose 有 error → E001 阻断', () => {
+  const r = runElectrical(goodElectricalFiles({ 'exec/sch-drc.json': { result: { violations: [{ type: 'error', rule: 'CHECKSHORT' }], warnings: [], complete: true } } }));
+  H.hasCode(r.json.findings, 'E001', '有 error 必须阻断', 'error');
+});
+
+s.test('electrical：SCH DRC 布尔 true 不得当通过 → E001 格式不可解析', () => {
+  const r = runElectrical(goodElectricalFiles({ 'exec/sch-drc.json': { result: true } }));
+  const f = H.hasCode(r.json.findings, 'E001', '布尔 true 必须 fail-closed', 'error');
+  H.ok(/无法解析/.test(f.msg), `应报格式不可解析，实际「${f.msg}」`);
+});
+
+s.test('electrical：SCH DRC 布尔 false → E001 阻断', () => {
+  const r = runElectrical(goodElectricalFiles({ 'exec/sch-drc.json': { result: false } }));
+  H.hasCode(r.json.findings, 'E001', '布尔 false 必须阻断', 'error');
+});
+
+s.test('electrical：SCH DRC 缺文件 → E001 阻断', () => {
+  const files = goodElectricalFiles();
+  delete files['exec/sch-drc.json'];
+  const r = runElectrical(files);
+  H.hasCode(r.json.findings, 'E001', '缺 sch-drc 必须阻断', 'error');
+});
+
+s.test('electrical：SCH DRC INCOMPLETE_RESULT → E001 阻断', () => {
+  const r = runElectrical(goodElectricalFiles({ 'exec/sch-drc.json': { result: { code: 'INCOMPLETE_RESULT', violations: [] } } }));
+  H.hasCode(r.json.findings, 'E001', '不完整 SCH DRC 不得视为通过', 'error');
+});
+
+s.test('electrical：SCH DRC warning 默认不阻断、strictWarnings 时阻断', () => {
+  const warn = { violations: [], warnings: [{ type: 'warn', rule: 'CHECKFLOATPIN' }], complete: true };
+  const a = runElectrical(goodElectricalFiles({ 'exec/sch-drc.json': { result: warn } }));
+  H.noCode(a.json.findings, 'E001', '默认 warning 不阻断');
+  const b = runElectrical(goodElectricalFiles({ 'exec/sch-drc.json': { result: warn } }), ['--strict-warnings']);
+  H.hasCode(b.json.findings, 'E001', 'strictWarnings 时 warning 阻断', 'error');
+});
+
 s.test('electrical：未布线 manual-required → E003', () => {
   const r = runElectrical(goodElectricalFiles({ 'exec/route-result.json': { status: 'manual-required', unroutedCount: 3 } }));
   H.hasCode(r.json.findings, 'E003', '人工未完成不得放行', 'error');

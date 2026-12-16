@@ -2093,6 +2093,81 @@ s.test('readback 源码：mech 分组真的查 48 层 + 逐条 Polyline.get + �
   H.eq(s.plug_envelopes.find((e) => e.ref === 'J1').overhang_mm, 0.5334, '规范化后外伸量与真机一致');
 });
 
+// ---- P3.12：SCH DRC readback 返回违例数组（修复 E001 布尔不可解析）
+const SCH_DRC = require('../scripts/lib/sch-drc');
+
+s.test('readback 源码：schDrc 用 verbose 三参 check(true,false,true)', () => {
+  const stub = [
+    'const calls = [];',
+    'const eda = { sch_Drc: { check: async (...a) => { calls.push(a); return { ok: true, value: [{ type: "warn", rule: "CHECKFLOATPIN", primitives: [] }] }; } } };',
+  ].join('\n');
+  const modPath = path.join(H.SKILLS, 'pcb-exec', 'scripts', 'client', 'readback.js');
+  const code = [
+    `const readback = require(${JSON.stringify(modPath)});`,
+    stub,
+    'const src = readback.source({ groups: ["schDrc"] });',
+    "const fn = new Function('eda', 'return (async () => {' + src + '})();');",
+    'fn(eda).then((v) => { v.__calls = calls; process.stdout.write(JSON.stringify(v)); }, (e) => process.stdout.write(JSON.stringify({ __error: String((e && e.message) || e) })));',
+  ].join('\n');
+  const res = cp.spawnSync(process.execPath, ['-e', code], { encoding: 'utf8' });
+  H.eq(res.status, 0, `子进程应正常退出：${res.stderr}`);
+  const out = JSON.parse(res.stdout);
+  H.eq(JSON.stringify(out.__calls[0]), JSON.stringify([true, false, true]), '必须 (strict=true, userInterface=false, includeVerboseError=true)');
+  H.ok(Array.isArray(out.schDrc), 'schDrc 必须是违例数组而非布尔');
+});
+
+s.test('sch-drc 归一：verbose 数组分流 error/warn，形状不明保守计违例', () => {
+  const raw = [
+    { type: 'error', rule: 'CHECKSHORT', primitives: [] },
+    { type: 'warn', rule: 'CHECKFLOATPIN', primitives: [] },
+    { rule: 'UNKNOWN_SHAPE' },
+  ];
+  const n = SCH_DRC.normalize(raw);
+  H.eq(n.violations.length, 2, 'error + 形状不明计违例');
+  H.eq(n.warnings.length, 1, 'warn 单独计');
+  H.eq(n.complete, true, '数组返回即完整');
+  H.eq(n.raw.length, 3, '保留原始 raw');
+  const empty = SCH_DRC.normalize([]);
+  H.eq(empty.violations.length, 0, '空数组 0 违例');
+  H.eq(empty.warnings.length, 0, '空数组 0 warning');
+});
+
+s.test('sch-drc 归一：布尔原样保留（不得把 true 当通过）', () => {
+  H.eq(SCH_DRC.normalize(true), true, '布尔 true 原样保留 → 下游 fail-closed');
+  H.eq(SCH_DRC.normalize(false), false, '布尔 false 原样保留');
+  H.eq(SCH_DRC.normalize(null), null, 'null → 缺证据');
+  H.eq(SCH_DRC.normalize(undefined), null, 'undefined → 缺证据');
+});
+
+s.test('sch.exportEvidence：sch-drc.json result 为 {violations,warnings,complete,raw}', () => {
+  const p = makeProject('export-sch-drc-verbose');
+  try {
+    const verbose = [{ type: 'warn', rule: 'CHECKFLOATPIN', primitives: [{ designator: 'U1', name: '6' }] }];
+    const plan = writePlan(p, { operations: [{ opId: 'sch', op: 'sch.exportEvidence', args: { groups: ['schDrc'] } }] });
+    const env = baseEnv(p, { FAKE_CLI_VALUES: JSON.stringify({ readback: { groups: ['schDrc'], schDrc: verbose } }) });
+    const r = runExec(['run', '--plan', plan, '--project', p, '--session', 'cli-1', ...fakeArgs()], env);
+    H.code(r, 0, `导出应通过：${JSON.stringify(r.json.findings)}`);
+    const s = readJson(path.join(r.json.runDir, 'exec', 'sch-drc.json'));
+    H.eq(s.schema, 'pcb-exec/sch-drc/1', 'schema 不变');
+    H.eq(s.result.violations.length, 0, 'warn 不计违例');
+    H.eq(s.result.warnings.length, 1, 'warn 计入 warnings');
+    H.eq(s.result.complete, true, 'complete 标记');
+    H.eq(s.result.raw.length, 1, 'raw 保留');
+  } finally { H.rmrf(p); }
+});
+
+s.test('sch.exportEvidence：客户端只给布尔 → result 布尔保留（下游 fail-closed）', () => {
+  const p = makeProject('export-sch-drc-bool');
+  try {
+    const plan = writePlan(p, { operations: [{ opId: 'sch', op: 'sch.exportEvidence', args: { groups: ['schDrc'] } }] });
+    const env = baseEnv(p, { FAKE_CLI_VALUES: JSON.stringify({ readback: { groups: ['schDrc'], schDrc: true } }) });
+    const r = runExec(['run', '--plan', plan, '--project', p, '--session', 'cli-1', ...fakeArgs()], env);
+    H.code(r, 0, '导出本身不阻断（阻断在消费侧）');
+    const s = readJson(path.join(r.json.runDir, 'exec', 'sch-drc.json'));
+    H.eq(s.result, true, '布尔必须原样保留，不得伪装成 0 违例');
+  } finally { H.rmrf(p); }
+});
+
 s.test('planner：非法 readback group → X009', () => {
   const p = makeProject('bad-group');
   try {

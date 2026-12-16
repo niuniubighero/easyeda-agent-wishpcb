@@ -18,7 +18,11 @@ try {
   const groups = new Set(arr(args.groups));
   const out = { groups: [...groups] };
 
-  if (groups.has('schDrc')) out.schDrc = await call(eda.sch_Drc.check());
+  // P3.12：SCH_Drc.check 默认返回门禁布尔（doc api：includeVerboseError=false → boolean），
+  // 布尔无法被 E001 解析为违例数 → 永远 fail-closed。第三参 true 才返回违例数组
+  // （[{type:'error'|'warn', rule, primitives}]，试点 verbose 探针实测）。
+  // 参数序 (strict, userInterface, includeVerboseError)；headless 不呼 UI。
+  if (groups.has('schDrc')) out.schDrc = await call(eda.sch_Drc.check(true, false, true));
   if (groups.has('pcbDrc')) out.pcbDrc = await call(eda.pcb_Drc.checkDetailed({ includeGroups: args.includeDrcGroups !== false }));
 
   if (groups.has('netlist')) {

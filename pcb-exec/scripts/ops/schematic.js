@@ -1,6 +1,7 @@
 'use strict';
 /** schematic.js — 原理图证据导出。 */
 const schTexts = require('../lib/sch-texts');
+const schDrc = require('../lib/sch-drc');
 
 module.exports = {
   'sch.exportEvidence': {
@@ -22,7 +23,7 @@ module.exports = {
         activated: true,
       });
       if (!rb.ok) return { ok: false, findings: rb.findings };
-      h.writeEvidence('exec/sch-drc.json', { schema: 'pcb-exec/sch-drc/1', source: act.doc, result: rb.value.schDrc || null });
+      h.writeEvidence('exec/sch-drc.json', { schema: 'pcb-exec/sch-drc/1', source: act.doc, result: schDrc.normalize(rb.value.schDrc) });
       if (rb.value.netlist) h.writeEvidence('exec/sch-netlist.json', { schema: 'pcb-exec/netlist/1', side: 'sch', format: rb.value.netlist.format, text: rb.value.netlist.sch });
       if (rb.value.netlistDiff) h.writeEvidence('exec/netlist-diff.json', { schema: 'pcb-exec/netlist-diff/1', diff: rb.value.netlistDiff });
       if (rb.value.schTexts !== undefined) {

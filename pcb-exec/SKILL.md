@@ -31,7 +31,7 @@ metadata:
 ## 铁律
 
 1. **唯一写入口**：`exec.js run --plan ... --allow-write`。计划含写操作而没传 `--allow-write` 时只做 dry-run，不启动客户端、不写工程；**纯只读计划不需要 `--allow-write` 也会真实执行并落证据**（例如 `strategy=manual-assisted` 的 `route.apply`）。
-2. **白名单操作**：`sch.exportEvidence`、`pcb.importChanges`、`pcb.dump`、`layout.apply`、`route.apply`、`pcb.rebuildPour`、`pcb.exportEvidence`、`project.export`。**白名单不等于全是写操作**：`route.apply` 的 effect 由策略决定 —— `manual-assisted` 是只读飞线证据导出（无备份是正常的），`auto` 才是写操作（必须备份、保存、读回与磁盘哈希证据）；`pcb.importChanges` / `layout.apply` / `pcb.rebuildPour` 恒为写。每个操作的实际 effect 由 `planner.effectOf` 判定并写进 `manifest.plan.operations[].effect`，下游 `pcb-flow` 直接读它，不许按操作名再猜一套。读回类操作的 capability 按 `args.groups` 动态检查：只请求 `copper` 时不会因为缺少 `designRules` / `pcbDrc` / `boardOutline` API 而被误拦。`pcb.exportEvidence` 的 group 现有 `pcbDrc` / `netlist` / `copper` / `designRules` / `boardOutline` / `silkscreen` / `mech`；请求 `boardOutline` 会写 `exec/board-outline.json`，请求 `silkscreen` 会写 `exec/silkscreen.json`，请求 `mech` 会写 `exec/mech-measurements.json`（都是只读，不需要 `--allow-write`）。`mech` 的本体轮廓权威来源是**元件外形层 `COMPONENT_SHAPE=48`**，不是 Component 摘要 bbox（后者含丝印）；外伸量/板边间距需要实测板框，建议与 `boardOutline` 同组请求；`args.nets` 必须显式给出才会测网络长度，且 `PCB_Net.getNetLength` 只是**铜段总长上界，非源→汇实测**。`sch.exportEvidence` 的 group 现有 `schDrc` / `netlist` / `schTexts`；请求 `schTexts` 会写 `exec/sch-texts.json`（只读）。原理图文本走 **canvas 系** `SCH_PrimitiveText.getAll`，**只读被激活的那一页**，且激活的不是原理图页时会静默返回 0 条 —— 所以证据必须带 `activated:true` + `pageUuid`，缺了就判不可用；一次导出只覆盖一页，多页要按页分别导出（`args.pageUuid`）。
+2. **白名单操作**：`sch.exportEvidence`、`pcb.importChanges`、`pcb.dump`、`layout.apply`、`route.apply`、`pcb.rebuildPour`、`pcb.exportEvidence`、`project.export`。**白名单不等于全是写操作**：`route.apply` 的 effect 由策略决定 —— `manual-assisted` 是只读飞线证据导出（无备份是正常的），`auto` 才是写操作（必须备份、保存、读回与磁盘哈希证据）；`pcb.importChanges` / `layout.apply` / `pcb.rebuildPour` 恒为写。每个操作的实际 effect 由 `planner.effectOf` 判定并写进 `manifest.plan.operations[].effect`，下游 `pcb-flow` 直接读它，不许按操作名再猜一套。读回类操作的 capability 按 `args.groups` 动态检查：只请求 `copper` 时不会因为缺少 `designRules` / `pcbDrc` / `boardOutline` API 而被误拦。`pcb.exportEvidence` 的 group 现有 `pcbDrc` / `netlist` / `copper` / `designRules` / `boardOutline` / `silkscreen` / `mech`；请求 `boardOutline` 会写 `exec/board-outline.json`，请求 `silkscreen` 会写 `exec/silkscreen.json`，请求 `mech` 会写 `exec/mech-measurements.json`（都是只读，不需要 `--allow-write`）。`mech` 的本体轮廓权威来源是**元件外形层 `COMPONENT_SHAPE=48`**，不是 Component 摘要 bbox（后者含丝印）；外伸量/板边间距需要实测板框，建议与 `boardOutline` 同组请求；`args.nets` 必须显式给出才会测网络长度，且 `PCB_Net.getNetLength` 只是**铜段总长上界，非源→汇实测**。`sch.exportEvidence` 的 group 现有 `schDrc` / `netlist` / `schTexts`；请求 `schTexts` 会写 `exec/sch-texts.json`（只读）。**P3.12：`schDrc` 改用 `SCH_Drc.check(true,false,true)` verbose 形式**（默认只返回门禁布尔，E001 无法解析），归一成 `{violations,warnings,complete,raw}` 写入 `exec/sch-drc.json`；客户端若仍只给布尔则原样保留、下游 fail-closed，**不得把布尔 true 当通过**。原理图文本走 **canvas 系** `SCH_PrimitiveText.getAll`，**只读被激活的那一页**，且激活的不是原理图页时会静默返回 0 条 —— 所以证据必须带 `activated:true` + `pageUuid`，缺了就判不可用；一次导出只覆盖一页，多页要按页分别导出（`args.pageUuid`）。
 3. **不接受任意 JavaScript**：客户端代码只能来自 `scripts/client/*.js` 注册模板。
 4. **save=true 不等于落盘**：必须等待稳定并复核磁盘哈希。
 5. **超时是未知，不是失败可重试**：标 `UNKNOWN`，先读回，人工确认。
@@ -155,7 +155,7 @@ node $S/exec.js run \
 ## 测试
 
 ```bash
-node pcb-exec/tests/run.js                 # 假 CLI，114 个安全回归（含真实飞线/丝印/原理图文本/机械实测 fixture）
+node pcb-exec/tests/run.js                 # 假 CLI，119 个安全回归（含真实飞线/丝印/原理图文本/机械实测/SCH DRC verbose fixture）
 node pcb-exec/tests/live-smoke.js          # 默认 dry-run，不启动客户端
 node pcb-exec/tests/live-smoke.js --allow-real-client --cli <detected-exe>
 ```

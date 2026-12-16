@@ -4,7 +4,7 @@
 
 | 代码 | 判据 | 证据 |
 |---|---|---|
-| E001 | SCH DRC error 为 0；显式 `--warning-policy error` 时 warning 也必须为 0 | `exec/sch-drc.json` |
+| E001 | SCH DRC error 为 0；显式 `--warning-policy error`/`--strict-warnings` 时 warning 也必须为 0。P3.12 起 `exec/sch-drc.json` result 为 verbose 归一形状 `{violations,warnings,complete,raw}`（readback 用 `SCH_Drc.check(true,false,true)`）；**布尔 true/false 一律判「格式无法解析」fail-closed，不得把布尔 true 当通过**；缺文件/INCOMPLETE_RESULT 同样阻断 | `exec/sch-drc.json` |
 | E002 | PCB DRC 完整且违规为 0；`INCOMPLETE_RESULT` / `complete=false` 一律失败 | `exec/pcb-drc.json` |
 | E003 | 布线终态为 `completed` 且 `unroutedCount=0`；`manual-required` / `unknown` 都不是完成。2026-12-15 起要求真实飞线证据：`ratlineCalculatingStatus` 必须为 `active`、`ratlineTruncated` 不得为 true、`unroutedCountSource` 必须存在（`total` 或完整翻页的 `items`）；`unroutedCount` 必须可解析为数值，缺失/`null` 一律阻断。**空 `items` 不等于 0 飞线**（实测 `getRatlines({cursor:'99'})` 返回 `items:[]` 而 `total:2`） | `exec/route-result.json` |
 | E004 | 原理图/PCB 网表差异数组长度为 0 | `exec/netlist-diff.json` |
