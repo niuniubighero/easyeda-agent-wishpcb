@@ -26,12 +26,69 @@ try {
   if (groups.has('pcbDrc')) out.pcbDrc = await call(eda.pcb_Drc.checkDetailed({ includeGroups: args.includeDrcGroups !== false }));
 
   if (groups.has('netlist')) {
-    out.netlist = {
-      format: args.netlistFormat || 'Protel2',
-      sch: await call(eda.sch_Netlist.getNetlist(args.netlistFormat || 'Protel2')),
-      pcb: await call(eda.pcb_Net.getNetlist(args.netlistFormat || 'Protel2')),
+    // P3.13：sch_Netlist.getNetlist / pcb_Net.getNetlist 依赖**当前激活文档**，
+    // 不切换激活就会拿到空网表（试点实测：sch 激活时 pcb 网表空 → netlist-diff 单侧空）。
+    // 先激活 sch 页取 sch 网表，再激活 pcb 取 pcb 网表；两侧都非空才比较。
+    const fmt = args.netlistFormat || 'Protel2';
+    const actDoc = async (uuid) => {
+      const tab = await call(eda.dmt_EditorControl.openDocument(uuid));
+      await call(eda.dmt_EditorControl.waitForDocumentReady(tab));
+      await call(eda.dmt_EditorControl.activateDocument(tab));
+      return tab;
     };
-    if (args.schUuid && args.pcbUuid) out.netlistDiff = await call(eda.sys_Tool.netlistComparison(args.schUuid, args.pcbUuid));
+    let schPage = typeof args.schPageUuid === 'string' ? args.schPageUuid : null;
+    if (!schPage) {
+      const schs = arr(await call(eda.dmt_Schematic.getAllSchematicsInfo()));
+      const withPage = schs.find((x) => x && Array.isArray(x.page) && x.page.length);
+      schPage = withPage ? withPage.page[0].uuid : null;
+    }
+    let schText = null; let schError = null;
+    if (schPage) {
+      try { await actDoc(schPage); schText = await call(eda.sch_Netlist.getNetlist(fmt)); }
+      catch (e) { schError = { code: e.code || e.name || 'CLIENT_ERROR', message: String(e && e.message || e) }; }
+    } else schError = { code: 'NO_SCH_PAGE', message: '工程内没有带页的原理图，sch 网表未获取' };
+    let pcbUuid = typeof args.pcbUuid === 'string' ? args.pcbUuid : null;
+    if (!pcbUuid) {
+      const pcbs = arr(await call(eda.dmt_Pcb.getAllPcbsInfo()));
+      pcbUuid = pcbs[0] && pcbs[0].uuid;
+    }
+    let pcbText = null; let pcbError = null;
+    if (pcbUuid) {
+      try { await actDoc(pcbUuid); pcbText = await call(eda.pcb_Net.getNetlist(fmt)); }
+      catch (e) { pcbError = { code: e.code || e.name || 'CLIENT_ERROR', message: String(e && e.message || e) }; }
+    } else pcbError = { code: 'NO_PCB', message: '工程内没有 PCB，pcb 网表未获取' };
+    out.netlist = { format: fmt, sch: schText, pcb: pcbText, schError, pcbError };
+    // Protel2 网块 ( NETNAME ref-pin ... ) → net → pin 集合；两侧都非空才比较，
+    // 任一侧空 → netlistDiff=null（下游 E004 fail-closed），绝不伪造 diff=0。
+    const parseNets = (text) => {
+      const map = {};
+      const re = /\\(\\s*([^()\\s]+)\\s*([^()]*)\\)/g;
+      let m;
+      while ((m = re.exec(String(text || ''))) !== null) {
+        const name = m[1];
+        const pins = [];
+        const tre = /([A-Za-z0-9_]+)-(\\d+)/g;
+        let t;
+        while ((t = tre.exec(m[2])) !== null) pins.push(t[1] + '.' + t[2]);
+        map[name] = pins.sort();
+      }
+      return map;
+    };
+    const schEmpty = !(schText && String(schText).trim());
+    const pcbEmpty = !(pcbText && String(pcbText).trim());
+    out.netlistSideEmpty = schEmpty || pcbEmpty;
+    if (schEmpty || pcbEmpty) {
+      out.netlistDiff = null;
+    } else {
+      const a = parseNets(schText); const b = parseNets(pcbText);
+      const names = Array.from(new Set([...Object.keys(a), ...Object.keys(b)])).sort();
+      const diff = [];
+      for (const n of names) {
+        const x = a[n] || []; const y = b[n] || [];
+        if (JSON.stringify(x) !== JSON.stringify(y)) diff.push({ type: 'NET', object: n, net1: x, net2: y });
+      }
+      out.netlistDiff = diff;
+    }
   }
 
   if (groups.has('designRules')) {

@@ -26,6 +26,7 @@ module.exports = {
       h.writeEvidence('exec/sch-drc.json', { schema: 'pcb-exec/sch-drc/1', source: act.doc, result: schDrc.normalize(rb.value.schDrc) });
       if (rb.value.netlist) h.writeEvidence('exec/sch-netlist.json', { schema: 'pcb-exec/netlist/1', side: 'sch', format: rb.value.netlist.format, text: rb.value.netlist.sch });
       if (rb.value.netlistDiff) h.writeEvidence('exec/netlist-diff.json', { schema: 'pcb-exec/netlist-diff/1', diff: rb.value.netlistDiff });
+      else if (rb.value.netlist && rb.value.netlistSideEmpty) h.writeEvidence('exec/netlist-diff.json', { schema: 'pcb-exec/netlist-diff/1', diff: null, sideEmpty: true, schError: rb.value.netlist.schError || null, pcbError: rb.value.netlist.pcbError || null });
       if (rb.value.schTexts !== undefined) {
         h.writeEvidence('exec/sch-texts.json', schTexts.normalize(rb.value.schTexts, { exportedAt: new Date().toISOString() }));
       }

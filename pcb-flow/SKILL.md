@@ -211,12 +211,12 @@ node $S/flow.js next   --project <工程目录> [--deliver <交付包目录>] [-
 ## 回归测试
 
 ```bash
-node $SKILLS/pcb-flow/tests/all.js          # 六个 skill 全跑（源码当前 503 个领域用例；安装目录以重装后实际输出为准）
+node $SKILLS/pcb-flow/tests/all.js          # 六个 skill 全跑（源码当前 511 个领域用例；安装目录以重装后实际输出为准）
 node $SKILLS/pcb-flow/tests/all.js flow     # 只跑本层
 node $SKILLS/pcb-flow/tests/run.js          # 同上，直接跑本层套件
 ```
 
-503 个用例（requirements 52 / exec 119 / layout-rules 164 / design-review 37 / placement 64 / flow 67），全部用合成 fixture 写在系统临时目录，跑完清理，**绝不读写真实工程**。
+511 个用例（requirements 52 / exec 123 / layout-rules 168 / design-review 37 / placement 64 / flow 67），全部用合成 fixture 写在系统临时目录，跑完清理，**绝不读写真实工程**。
 
 共享工具在 `tests/lib/`：
 

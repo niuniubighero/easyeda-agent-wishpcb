@@ -604,6 +604,29 @@ s.test('electrical：SCH DRC warning 默认不阻断、strictWarnings 时阻断'
   H.hasCode(b.json.findings, 'E001', 'strictWarnings 时 warning 阻断', 'error');
 });
 
+// ---- P3.13：E004 网表差异（单侧空 fail-closed）
+s.test('electrical：netlist-diff 空数组 → E004 通过', () => {
+  const r = runElectrical(goodElectricalFiles({ 'exec/netlist-diff.json': { diff: [] } }));
+  H.noCode(r.json.findings, 'E004', '两侧一致应通过');
+});
+
+s.test('electrical：netlist-diff 有差异 → E004 阻断', () => {
+  const r = runElectrical(goodElectricalFiles({ 'exec/netlist-diff.json': { diff: [{ type: 'NET', object: 'N1', net1: ['U1.1'], net2: [] }] } }));
+  H.hasCode(r.json.findings, 'E004', '有差异必须阻断', 'error');
+});
+
+s.test('electrical：netlist-diff diff=null（单侧空）→ E004 fail-closed', () => {
+  const r = runElectrical(goodElectricalFiles({ 'exec/netlist-diff.json': { diff: null, sideEmpty: true } }));
+  H.hasCode(r.json.findings, 'E004', '单侧空不得当 diff=0 通过', 'error');
+});
+
+s.test('electrical：缺 netlist-diff.json → E004 阻断', () => {
+  const files = goodElectricalFiles();
+  delete files['exec/netlist-diff.json'];
+  const r = runElectrical(files);
+  H.hasCode(r.json.findings, 'E004', '缺网表差异证据必须阻断', 'error');
+});
+
 s.test('electrical：未布线 manual-required → E003', () => {
   const r = runElectrical(goodElectricalFiles({ 'exec/route-result.json': { status: 'manual-required', unroutedCount: 3 } }));
   H.hasCode(r.json.findings, 'E003', '人工未完成不得放行', 'error');

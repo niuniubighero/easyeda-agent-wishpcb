@@ -2168,6 +2168,105 @@ s.test('sch.exportEvidence：客户端只给布尔 → result 布尔保留（下
   } finally { H.rmrf(p); }
 });
 
+// ---- P3.13：网表 readback 双侧激活（修复 netlist-diff 单侧空）
+s.test('readback 源码：netlist 先激活 sch 再激活 pcb，两侧网表都非空才比较', () => {
+  const SCH = '( N1 U1-1 R1-2 )\n( GND U1-2 R1-1 )';
+  const stub = [
+    'let active = null;',
+    'const calls = [];',
+    'const eda = {',
+    '  dmt_EditorControl: { openDocument: async (u) => ({ ok: true, value: u }), waitForDocumentReady: async () => ({ ok: true, value: true }), activateDocument: async (u) => { active = u; calls.push("act:" + u); return { ok: true, value: true }; } },',
+    '  dmt_Schematic: { getAllSchematicsInfo: async () => ({ ok: true, value: [{ uuid: "s1", page: [{ uuid: "pg1" }] }] }) },',
+    '  dmt_Pcb: { getAllPcbsInfo: async () => ({ ok: true, value: [{ uuid: "pcb1" }] }) },',
+    '  sch_Netlist: { getNetlist: async () => ({ ok: true, value: active === "pg1" ? ' + JSON.stringify(SCH) + ' : "" }) },',
+    '  pcb_Net: { getNetlist: async () => ({ ok: true, value: active === "pcb1" ? ' + JSON.stringify(SCH) + ' : "" }) },',
+    '};',
+  ].join('\n');
+  const modPath = path.join(H.SKILLS, 'pcb-exec', 'scripts', 'client', 'readback.js');
+  const code = [
+    `const readback = require(${JSON.stringify(modPath)});`,
+    stub,
+    'const src = readback.source({ groups: ["netlist"] });',
+    "const fn = new Function('eda', 'return (async () => {' + src + '})();');",
+    'fn(eda).then((v) => { v.__calls = calls; process.stdout.write(JSON.stringify(v)); }, (e) => process.stdout.write(JSON.stringify({ __error: String((e && e.message) || e) })));',
+  ].join('\n');
+  const res = cp.spawnSync(process.execPath, ['-e', code], { encoding: 'utf8' });
+  H.eq(res.status, 0, `子进程应正常退出：${res.stderr}`);
+  const out = JSON.parse(res.stdout);
+  H.eq(JSON.stringify(out.__calls), JSON.stringify(['act:pg1', 'act:pcb1']), '必须先激活 sch 页再激活 pcb');
+  H.ok(out.netlist.sch && out.netlist.sch.length > 0, 'sch 网表非空');
+  H.ok(out.netlist.pcb && out.netlist.pcb.length > 0, 'pcb 网表非空');
+  H.eq(out.netlistSideEmpty, false, '两侧都非空');
+  H.eq(JSON.stringify(out.netlistDiff), '[]', '两侧一致 → diff 0');
+});
+
+s.test('readback 源码：单侧网表空 → netlistDiff=null + sideEmpty，不伪造 diff=0', () => {
+  const stub = [
+    'let active = null;',
+    'const eda = {',
+    '  dmt_EditorControl: { openDocument: async (u) => ({ ok: true, value: u }), waitForDocumentReady: async () => ({ ok: true, value: true }), activateDocument: async (u) => { active = u; return { ok: true, value: true }; } },',
+    '  dmt_Schematic: { getAllSchematicsInfo: async () => ({ ok: true, value: [{ uuid: "s1", page: [{ uuid: "pg1" }] }] }) },',
+    '  dmt_Pcb: { getAllPcbsInfo: async () => ({ ok: true, value: [{ uuid: "pcb1" }] }) },',
+    '  sch_Netlist: { getNetlist: async () => ({ ok: true, value: active === "pg1" ? "( N1 U1-1 )" : "" }) },',
+    '  pcb_Net: { getNetlist: async () => ({ ok: true, value: "" }) },',
+    '};',
+  ].join('\n');
+  const modPath = path.join(H.SKILLS, 'pcb-exec', 'scripts', 'client', 'readback.js');
+  const code = [
+    `const readback = require(${JSON.stringify(modPath)});`,
+    stub,
+    'const src = readback.source({ groups: ["netlist"] });',
+    "const fn = new Function('eda', 'return (async () => {' + src + '})();');",
+    'fn(eda).then((v) => process.stdout.write(JSON.stringify(v)), (e) => process.stdout.write(JSON.stringify({ __error: String((e && e.message) || e) })));',
+  ].join('\n');
+  const res = cp.spawnSync(process.execPath, ['-e', code], { encoding: 'utf8' });
+  H.eq(res.status, 0, `子进程应正常退出：${res.stderr}`);
+  const out = JSON.parse(res.stdout);
+  H.eq(out.netlistSideEmpty, true, '单侧空必须标记');
+  H.eq(out.netlistDiff, null, '单侧空不得伪造 diff=0');
+});
+
+s.test('readback 源码：两侧网表真实差异 → diff 非空且带 net1/net2', () => {
+  const stub = [
+    'let active = null;',
+    'const eda = {',
+    '  dmt_EditorControl: { openDocument: async (u) => ({ ok: true, value: u }), waitForDocumentReady: async () => ({ ok: true, value: true }), activateDocument: async (u) => { active = u; return { ok: true, value: true }; } },',
+    '  dmt_Schematic: { getAllSchematicsInfo: async () => ({ ok: true, value: [{ uuid: "s1", page: [{ uuid: "pg1" }] }] }) },',
+    '  dmt_Pcb: { getAllPcbsInfo: async () => ({ ok: true, value: [{ uuid: "pcb1" }] }) },',
+    '  sch_Netlist: { getNetlist: async () => ({ ok: true, value: active === "pg1" ? "( N1 U1-1 R1-2 )" : "" }) },',
+    '  pcb_Net: { getNetlist: async () => ({ ok: true, value: active === "pcb1" ? "( N1 U1-1 )" : "" }) },',
+    '};',
+  ].join('\n');
+  const modPath = path.join(H.SKILLS, 'pcb-exec', 'scripts', 'client', 'readback.js');
+  const code = [
+    `const readback = require(${JSON.stringify(modPath)});`,
+    stub,
+    'const src = readback.source({ groups: ["netlist"] });',
+    "const fn = new Function('eda', 'return (async () => {' + src + '})();');",
+    'fn(eda).then((v) => process.stdout.write(JSON.stringify(v)), (e) => process.stdout.write(JSON.stringify({ __error: String((e && e.message) || e) })));',
+  ].join('\n');
+  const res = cp.spawnSync(process.execPath, ['-e', code], { encoding: 'utf8' });
+  H.eq(res.status, 0, `子进程应正常退出：${res.stderr}`);
+  const out = JSON.parse(res.stdout);
+  H.eq(out.netlistDiff.length, 1, '真实差异 1 条');
+  H.eq(out.netlistDiff[0].object, 'N1', '差异网名');
+  H.eq(JSON.stringify(out.netlistDiff[0].net1), JSON.stringify(['R1.2', 'U1.1']), 'sch 侧引脚');
+  H.eq(JSON.stringify(out.netlistDiff[0].net2), JSON.stringify(['U1.1']), 'pcb 侧引脚');
+});
+
+s.test('sch.exportEvidence：单侧网表空 → netlist-diff.json diff=null + sideEmpty（E004 fail-closed）', () => {
+  const p = makeProject('export-netlist-sideempty');
+  try {
+    const plan = writePlan(p, { operations: [{ opId: 'sch', op: 'sch.exportEvidence', args: { groups: ['netlist'] } }] });
+    const env = baseEnv(p, { FAKE_CLI_VALUES: JSON.stringify({ readback: { groups: ['netlist'], netlist: { format: 'Protel2', sch: '( N1 U1-1 )', pcb: '', schError: null, pcbError: null }, netlistDiff: null, netlistSideEmpty: true } }) });
+    const r = runExec(['run', '--plan', plan, '--project', p, '--session', 'cli-1', ...fakeArgs()], env);
+    H.code(r, 0, '导出本身不阻断（阻断在消费侧）');
+    const s = readJson(path.join(r.json.runDir, 'exec', 'netlist-diff.json'));
+    H.eq(s.diff, null, 'diff 必须 null');
+    H.eq(s.sideEmpty, true, 'sideEmpty 必须标记');
+  } finally { H.rmrf(p); }
+});
+
 s.test('planner：非法 readback group → X009', () => {
   const p = makeProject('bad-group');
   try {

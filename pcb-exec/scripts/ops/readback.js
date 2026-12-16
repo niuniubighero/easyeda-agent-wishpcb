@@ -29,6 +29,7 @@ module.exports = {
       h.writeEvidence('exec/pcb-drc.json', { schema: 'pcb-exec/pcb-drc/1', result: v.pcbDrc || null });
       if (v.netlist) h.writeEvidence('exec/pcb-netlist.json', { schema: 'pcb-exec/netlist/1', side: 'pcb', format: v.netlist.format, text: v.netlist.pcb });
       if (v.netlistDiff) h.writeEvidence('exec/netlist-diff.json', { schema: 'pcb-exec/netlist-diff/1', diff: v.netlistDiff });
+      else if (v.netlist && v.netlistSideEmpty) h.writeEvidence('exec/netlist-diff.json', { schema: 'pcb-exec/netlist-diff/1', diff: null, sideEmpty: true, schError: v.netlist.schError || null, pcbError: v.netlist.pcbError || null });
       if (v.copper) {
         // 焊盘几何规范化：SMD/through-hole 只按 getState_Hole 判定，绝不按 layer 猜
         const copper = padGeometry.normalizeCopper(v.copper);

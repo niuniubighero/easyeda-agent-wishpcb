@@ -155,7 +155,7 @@ node $S/exec.js run \
 ## 测试
 
 ```bash
-node pcb-exec/tests/run.js                 # 假 CLI，119 个安全回归（含真实飞线/丝印/原理图文本/机械实测/SCH DRC verbose fixture）
+node pcb-exec/tests/run.js                 # 假 CLI，123 个安全回归（含真实飞线/丝印/原理图文本/机械实测/SCH DRC verbose/网表双侧激活 fixture）
 node pcb-exec/tests/live-smoke.js          # 默认 dry-run，不启动客户端
 node pcb-exec/tests/live-smoke.js --allow-real-client --cli <detected-exe>
 ```
