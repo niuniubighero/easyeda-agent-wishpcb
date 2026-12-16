@@ -2233,8 +2233,43 @@ s.test('readback 源码：两侧网表真实差异 → diff 非空且带 net1/ne
     '  dmt_EditorControl: { openDocument: async (u) => ({ ok: true, value: u }), waitForDocumentReady: async () => ({ ok: true, value: true }), activateDocument: async (u) => { active = u; return { ok: true, value: true }; } },',
     '  dmt_Schematic: { getAllSchematicsInfo: async () => ({ ok: true, value: [{ uuid: "s1", page: [{ uuid: "pg1" }] }] }) },',
     '  dmt_Pcb: { getAllPcbsInfo: async () => ({ ok: true, value: [{ uuid: "pcb1" }] }) },',
-    '  sch_Netlist: { getNetlist: async () => ({ ok: true, value: active === "pg1" ? "( N1 U1-1 R1-2 )" : "" }) },',
-    '  pcb_Net: { getNetlist: async () => ({ ok: true, value: active === "pcb1" ? "( N1 U1-1 )" : "" }) },',
+    '  sch_Netlist: { getNetlist: async () => ({ ok: true, value: active === "pg1" ? process.env.P313_SCH : "" }) },',
+    '  pcb_Net: { getNetlist: async () => ({ ok: true, value: active === "pcb1" ? process.env.P313_PCB : "" }) },',
+    '};',
+  ].join('\n');
+  const modPath = path.join(H.SKILLS, 'pcb-exec', 'scripts', 'client', 'readback.js');
+  const code = [
+    `const readback = require(${JSON.stringify(modPath)});`,
+    stub,
+    'const src = readback.source({ groups: ["netlist"] });',
+    "const fn = new Function('eda', 'return (async () => {' + src + '})();');",
+    'fn(eda).then((v) => process.stdout.write(JSON.stringify(v)), (e) => process.stdout.write(JSON.stringify({ __error: String((e && e.message) || e) })));',
+  ].join('\n');
+  const res = cp.spawnSync(process.execPath, ['-e', code], {
+    encoding: 'utf8',
+    env: Object.assign({}, process.env, {
+      P313_SCH: '( N1\nU1-1 X Passive\nR1-2 Y Passive\n)',
+      P313_PCB: '( N1\nU1-1 X Passive\n)',
+    }),
+  });
+  H.eq(res.status, 0, `子进程应正常退出：${res.stderr}`);
+  const out = JSON.parse(res.stdout);
+  H.eq(out.netlistDiff.length, 1, '真实差异 1 条');
+  H.eq(out.netlistDiff[0].object, 'N1', '差异网名');
+  H.eq(JSON.stringify(out.netlistDiff[0].net1), JSON.stringify(['R1.2', 'U1.1']), 'sch 侧引脚');
+  H.eq(JSON.stringify(out.netlistDiff[0].net2), JSON.stringify(['U1.1']), 'pcb 侧引脚');
+});
+
+s.test('readback 源码：网表节点行只取首 token（designator-pin），parttype-pin 不计入', () => {
+  const NODE = '( N1\\nU1-1 ESP32-S3-LNA_IN Passive\\nR14-1 R-1 Passive\\n)';
+  const stub = [
+    'let active = null;',
+    'const eda = {',
+    '  dmt_EditorControl: { openDocument: async (u) => ({ ok: true, value: u }), waitForDocumentReady: async () => ({ ok: true, value: true }), activateDocument: async (u) => { active = u; return { ok: true, value: true }; } },',
+    '  dmt_Schematic: { getAllSchematicsInfo: async () => ({ ok: true, value: [{ uuid: "s1", page: [{ uuid: "pg1" }] }] }) },',
+    '  dmt_Pcb: { getAllPcbsInfo: async () => ({ ok: true, value: [{ uuid: "pcb1" }] }) },',
+    '  sch_Netlist: { getNetlist: async () => ({ ok: true, value: active === "pg1" ? ' + JSON.stringify(NODE) + ' : "" }) },',
+    '  pcb_Net: { getNetlist: async () => ({ ok: true, value: active === "pcb1" ? ' + JSON.stringify(NODE) + ' : "" }) },',
     '};',
   ].join('\n');
   const modPath = path.join(H.SKILLS, 'pcb-exec', 'scripts', 'client', 'readback.js');
@@ -2248,10 +2283,7 @@ s.test('readback 源码：两侧网表真实差异 → diff 非空且带 net1/ne
   const res = cp.spawnSync(process.execPath, ['-e', code], { encoding: 'utf8' });
   H.eq(res.status, 0, `子进程应正常退出：${res.stderr}`);
   const out = JSON.parse(res.stdout);
-  H.eq(out.netlistDiff.length, 1, '真实差异 1 条');
-  H.eq(out.netlistDiff[0].object, 'N1', '差异网名');
-  H.eq(JSON.stringify(out.netlistDiff[0].net1), JSON.stringify(['R1.2', 'U1.1']), 'sch 侧引脚');
-  H.eq(JSON.stringify(out.netlistDiff[0].net2), JSON.stringify(['U1.1']), 'pcb 侧引脚');
+  H.eq(JSON.stringify(out.netlistDiff), '[]', '两侧节点行一致 → diff 0，parttype-pin 不得造成假差异');
 });
 
 s.test('sch.exportEvidence：单侧网表空 → netlist-diff.json diff=null + sideEmpty（E004 fail-closed）', () => {

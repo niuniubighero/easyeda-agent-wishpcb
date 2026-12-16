@@ -67,9 +67,12 @@ try {
       while ((m = re.exec(String(text || ''))) !== null) {
         const name = m[1];
         const pins = [];
-        const tre = /([A-Za-z0-9_]+)-(\\d+)/g;
-        let t;
-        while ((t = tre.exec(m[2])) !== null) pins.push(t[1] + '.' + t[2]);
+        // 每个节点一行，首 token 为 designator-pin（行内其余是 parttype-pin/属性，不得计入）
+        for (const line of String(m[2]).split(/\\r?\\n/)) {
+          const tok = line.trim().split(/\\s+/)[0] || '';
+          const t = /^([A-Za-z0-9_]+)-(\\d+)$/.exec(tok);
+          if (t) pins.push(t[1] + '.' + t[2]);
+        }
         map[name] = pins.sort();
       }
       return map;
