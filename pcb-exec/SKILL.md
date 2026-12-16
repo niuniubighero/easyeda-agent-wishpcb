@@ -126,8 +126,10 @@ node $S/exec.js run \
   `mount` 只按 `hole` 判定（不看 layer）的规则、`copper/1` 兼容性判断，以及 E010 尚未启用的说明。
 - `references/silkscreen-evidence.md` — 丝印证据契约：位号丝印是 **Attribute 图元**（不是 String）、
   顶/底丝印层号 3/4、`findPrimitives({types:['String','Attribute']})` 的 bbox 与权威归属、
-  2026-12-16 只读采样原文、不可见属性与退化 bbox 两个坑、`silkscreen.json`
-  （schema `pcb-exec/silkscreen/1`）字段，以及 A006/A007/A008 的消费方式与 pin1 无权威来源的说明。
+  2026-12-16 只读采样原文、五个坑（位号是 Attribute 不是 String、不可见属性必须剔除、退化 bbox
+  不算可用、归属不猜、**层号读不出来 ≠ 不是丝印：保留为 item 并标 `getError.layer`，绝不静默丢弃**）、
+  `silkscreen.json`（schema `pcb-exec/silkscreen/1`）字段与 summary 计数（含 `itemsMissingLayer` /
+  `itemsWithLayerUnknown`），以及 A006/A007/A008 的消费方式与 pin1 无权威来源的说明。
 - `references/board-outline-evidence.md` — 板框几何证据契约：板框层 `BOARD_OUTLINE=11`、
   `findPrimitives` + `Polyline.getState_Polygon` 的真实组合（Region 的 API 取不到板框）、
   2026-12-15 只读采样原文、坐标系与线宽交叉校验规则、`board-outline.json`
@@ -136,7 +138,7 @@ node $S/exec.js run \
 ## 测试
 
 ```bash
-node pcb-exec/tests/run.js                 # 假 CLI，89 个安全回归（含真实飞线结构 fixture）
+node pcb-exec/tests/run.js                 # 假 CLI，91 个安全回归（含真实飞线结构 fixture）
 node pcb-exec/tests/live-smoke.js          # 默认 dry-run，不启动客户端
 node pcb-exec/tests/live-smoke.js --allow-real-client --cli <detected-exe>
 ```

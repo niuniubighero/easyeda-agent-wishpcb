@@ -1434,6 +1434,54 @@ s.test('丝印判定：非丝印层图元不计入 items，底层丝印标 botto
   H.eq(s.summary.bottomItemCount, 1, '统计应含底层');
 });
 
+s.test('丝印判定：layer getter 报错/缺失 → 保留条目 + itemsWithLayerUnknown，不静默剔除', () => {
+  // P3.9b：层号读不出来 ≠ 不是丝印。丢了就等于假装这块板没有那条丝印。
+  const payload = JSON.parse(JSON.stringify(FAKE_SILK));
+  const r1 = payload.attributes.find((a) => a.key === 'Designator' && a.value === 'R1');
+  r1.layer = { __error: 'getState_Layer is not a function' };
+  const j1 = payload.attributes.find((a) => a.key === 'Designator' && a.value === 'J1');
+  j1.layer = null;
+  const s = SILK.normalize(payload);
+  H.eq(s.available, true, '单字段读取失败不得判整份不可用');
+  H.eq(s.items.length, 2, '两条 Designator 都必须保留');
+  const a = s.items.find((i) => i.text === 'R1');
+  H.eq(a.layerId, null, 'layerId 必须 null');
+  H.eq(a.layer, null, 'layer 必须 null，不得默认当 top');
+  H.ok(a.getError && /getState_Layer/.test(a.getError.layer), '必须记录 layer 读取失败原因');
+  const b = s.items.find((i) => i.text === 'J1');
+  H.eq(b.layer, null, '层号缺失同样不得默认当 top');
+  H.ok(b.getError && b.getError.layer, '缺失也要记录原因');
+  H.eq(s.summary.itemsWithLayerUnknown, 2, '层号未知/读取失败的条目数必须如实统计');
+  H.eq(s.summary.itemsMissingLayer, 2, 'layer=null 的条目数必须如实统计');
+  H.eq(s.summary.offSilkLayerCount, 0, '层号未知不得计入"确认非丝印后剔除"');
+  H.eq(s.summary.topItemCount, 0, '层号未知不得算顶层');
+  H.eq(s.summary.bottomItemCount, 0, '层号未知不得算底层');
+});
+
+s.test('pcb.exportEvidence：客户端 layer getter 报错 → silkscreen.json 保留条目并计数', () => {
+  const p = makeProject('export-silk-layer-unknown');
+  try {
+    const payload = JSON.parse(JSON.stringify(FAKE_SILK));
+    const r1 = payload.attributes.find((a) => a.key === 'Designator' && a.value === 'R1');
+    r1.layer = { __error: 'getState_Layer is not a function' };
+    const plan = writePlan(p, { operations: [{ opId: 'silk', op: 'pcb.exportEvidence', args: { groups: ['silkscreen'] } }] });
+    const env = baseEnv(p, { FAKE_CLI_VALUES: JSON.stringify({ readback: { groups: ['silkscreen'], silkscreen: payload } }) });
+    const r = runExec(['run', '--plan', plan, '--project', p, '--session', 'cli-1', ...fakeArgs()], env);
+    H.code(r, 0, `只读导出本身应完成：${JSON.stringify(r.json.findings)}`);
+    const s = readJson(path.join(r.json.runDir, 'exec', 'silkscreen.json'));
+    H.eq(s.available, true, '不得因单字段失败判整份不可用');
+    H.eq(s.summary.itemCount, 2, '两条 Designator 都必须落盘，丢一条就等于假装没有那条丝印');
+    H.eq(s.summary.itemsWithLayerUnknown, 1, 'itemsWithLayerUnknown 必须落盘');
+    H.eq(s.summary.itemsMissingLayer, 1, 'itemsMissingLayer 必须落盘');
+    H.eq(s.summary.offSilkLayerCount, 0, '不得当成"非丝印"剔除');
+    const item = s.items.find((i) => i.text === 'R1');
+    H.ok(!!item, '层号未知的条目必须保留在 items 里');
+    H.eq(item.layer, null, 'layer 必须 null');
+    H.eq(item.layerId, null, 'layerId 必须 null');
+    H.ok(item.getError && item.getError.layer, 'getError.layer 必须落盘，供 A007 阻断');
+  } finally { H.rmrf(p); }
+});
+
 s.test('readback 源码：silkscreen 分组真的调用 Attribute/String getAll 与 findPrimitives(types,layers)', () => {
   // 桩 eda 只暴露真实 API 名；若 client/readback.js 漏取某个来源或过滤条件写错，本用例会红。
   const attrs = [

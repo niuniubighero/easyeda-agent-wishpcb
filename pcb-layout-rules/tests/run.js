@@ -1145,12 +1145,14 @@ s.test('aesthetics：board-outline 的 outline 非法 → A005 阻断', () => {
 
 s.test('aesthetics：board-outline 优先于 dump/copper 的旧板框', () => {
   const files = aestheticFilesWithBoard();
-  // 旧来源故意写小一号板框：若被误用，x=480 的焊盘只剩 10mil 间距而触发 A005
+  // 旧来源故意写小一号板框：焊盘外形右边界 470，真实板框 500 → 间距 30mil（阈值 25 达标）；
+  // 若误用 490 的旧板框 → 间距只有 20mil，会触发 A005。
   files['exec/pcb-dump.json'].outline = { x1: 0, y1: 0, x2: 490, y2: 350 };
   files['exec/copper.json'].boardOutline = { x1: 0, y1: 0, x2: 490, y2: 350 };
-  files['exec/copper.json'].pads = [{ id: 'P1', net: 'N1', x: 480, y: 175, width: 20, height: 20 }];
+  files['exec/copper.json'].pads = [{ id: 'P1', net: 'N1', x: 460, y: 175, width: 20, height: 20 }];
+  files.constraints = { aesthetics: { gridMil: 25, edgeClearanceMil: 25, silkMinHeightMil: 30, silkMinLineWidthMil: 5 } };
   const r = runAesthetics(files);
-  H.noCode(r.json.findings, 'A005', '必须以 board-outline.json 的 500mil 板框为准（间距 20mil 达标）');
+  H.noCode(r.json.findings, 'A005', '必须以 board-outline.json 的 500mil 板框为准（外形右边界 470，间距 30mil ≥ 25mil）');
 });
 
 s.test('aesthetics：无 board-outline 时回退 pcb-dump.outline，仍按实测判定', () => {
@@ -1172,9 +1174,10 @@ s.test('aesthetics：无 board-outline 也无 dump.outline 时回退 copper.boar
   H.eq(f.outlineSource, 'exec/copper.json#boardOutline', '应标明回退来源');
 });
 
-s.test('aesthetics：旧版 copper.json（无 pad 几何字段）→ A005 仍按 x/y 判定，兼容不破', () => {
+s.test('aesthetics：旧证据（无 bbox/shape/width 外形字段）→ A005 判"无法判定"并阻断（保守语义）', () => {
   // P3.8a 之前导出的 copper.json 里 pads 只有 id/net/layer/number/x/y/rotation。
-  // 追加字段是可选的：旧证据不得因为缺 mount/hole/bbox 而改变 A005 结论。
+  // A005 升级为外形边界判定后，这类证据**不再**用中心点凑一个结论，而是明确阻断 ——
+  // 这是有意的保守行为：宁可要求重新导出，也不给"看着达标"的假绿。
   const legacyCopper = {
     boardOutline: { x1: 0, y1: 0, x2: 500, y2: 350 },
     counts: { lines: 0, arcs: 0, vias: 0, pads: 2, components: 1, pours: 0, poured: 0 },
@@ -1190,9 +1193,31 @@ s.test('aesthetics：旧版 copper.json（无 pad 几何字段）→ A005 仍按
   delete files['exec/board-outline.json'];
   const r = runAesthetics(files);
   const a5 = r.json.findings.filter((f) => f.code === 'A005');
-  H.eq(a5.length, 1, `旧证据只该报出真正贴边的那一个焊盘：${JSON.stringify(a5)}`);
-  H.ok(/\(5,175\)/.test(a5[0].msg), '应点名 x=5 的焊盘');
-  H.ok(!a5.some((f) => /250,175/.test(f.msg)), '板中央的焊盘不该被误报');
+  H.eq(a5.length, 2, `两只焊盘都应判无法判定：${JSON.stringify(a5)}`);
+  H.ok(a5.every((f) => /无法判定/.test(f.msg) && /外形不可解析/.test(f.msg)), '消息应说明外形不可解析');
+  H.ok(a5.every((f) => f.outlineSource === 'exec/pcb-dump.json#outline'), '仍应标明板框来源');
+});
+
+s.test('aesthetics：旧式 copper 但带真实 width/height → 按外形边界判定', () => {
+  const copper = {
+    boardOutline: { x1: 0, y1: 0, x2: 500, y2: 350 },
+    counts: { lines: 0, arcs: 0, vias: 0, pads: 2, components: 1, pours: 0, poured: 0 },
+    lines: [], arcs: [], vias: [],
+    pads: [
+      { id: 'P1', net: 'NET_A', layer: 1, number: '1', x: 5, y: 175, rotation: 0, width: 20, height: 20 },
+      { id: 'P2', net: 'NET_B', layer: 12, number: '2', x: 250, y: 175, rotation: 0, width: 20, height: 20 },
+    ],
+    components: [{ id: 'C1', designator: 'R1', x: 250, y: 175, rotation: 0 }],
+    pours: [], poured: [],
+  };
+  const files = aestheticFilesWithBoard({ 'exec/copper.json': copper });
+  delete files['exec/board-outline.json'];
+  const r = runAesthetics(files);
+  const a5 = r.json.findings.filter((f) => f.code === 'A005');
+  H.eq(a5.length, 1, `只该报真正越界的那一个：${JSON.stringify(a5)}`);
+  H.eq(a5[0].id, 'P1', '应点名 x=5 的焊盘');
+  H.eq(a5[0].clearanceMil, -5, '外形左边界 -5 已出板，间距应为 -5mil');
+  H.eq(a5[0].rectSource, 'legacy width/height', '应标明外形来源是旧字段真实值');
 });
 
 s.test('electrical：旧版 copper.json（无 pad 几何字段）→ E005/E006 结论不变', () => {
@@ -1686,6 +1711,188 @@ s.test('A008：丝印文本含 PIN1 与极性 → 不报', () => {
   const j1 = realSilkItem({ id: 'silk-j1', kind: 'string', text: 'J1 PIN1 +', ref: null, key: null, bbox: { x1: 255, y1: 175, x2: 320, y2: 211.1, source: 'findPrimitives' } });
   const r = runAesthetics(silkFiles(realSilkEvidence([j1])));
   H.noCode(r.json.findings, 'A008', '文本已含 PIN1 与极性时不该报 A008');
+});
+
+// ---- P3.9b：A005 外形边界判定（不再用中心点）
+// 丝印规范化层与真机采样 fixture 直接复用 pcb-exec 的实现与假 CLI，避免两处各写一份。
+const SILK_LIB = require('../../pcb-exec/scripts/lib/silkscreen');
+const FAKE_SILK_RAW = () => require('../../pcb-exec/tests/lib/fake-cli').defaultSilkscreen();
+
+/** 只含指定铜对象的 copper（counts 与数组长度一致，避免 E008 干扰）。 */
+function copperObjs({ pads = [], vias = [], lines = [], arcs = [] }) {
+  return {
+    boardOutline: { x1: 0, y1: 0, x2: 500, y2: 350 },
+    counts: { lines: lines.length, arcs: arcs.length, vias: vias.length, pads: pads.length, components: 1, pours: 0, poured: 0 },
+    lines, arcs, vias, pads,
+    components: [{ id: 'C1', designator: 'R1', x: 250, y: 175, rotation: 0 }],
+    pours: [], poured: [],
+  };
+}
+
+function a005Of(r) {
+  return r.json.findings.filter((f) => f.code === 'A005');
+}
+
+s.test('A005：焊盘中心达标但外形越界 → 必须阻断（中心点判据的漏网案例）', () => {
+  // 中心 x=480 → 旧判据间距 20mil（阈值 20，达标）；真实外形右边界 505 已出板 5mil
+  const copper = copperObjs({
+    pads: [Object.assign(smdPad('P1', 'NET_A', 480, 175), {
+      bbox: { left: 455, right: 505, top: 192, bottom: 158, source: 'findPrimitives:ComponentPad' },
+    })],
+  });
+  const files = aestheticFilesWithBoard({ 'exec/copper.json': copper });
+  delete files['exec/board-outline.json'];
+  const r = runAesthetics(files);
+  const a5 = a005Of(r);
+  H.eq(a5.length, 1, `外形越界必须报一条：${JSON.stringify(a5)}`);
+  H.eq(a5[0].clearanceMil, -5, '间距应为 -5mil（已出板）');
+  H.eq(a5[0].rectSource, 'findPrimitives:ComponentPad', '应标明外形来自真实 bbox');
+  H.eq(a5[0].id, 'P1', '应点名焊盘');
+});
+
+s.test('A005：焊盘外形（shape 路径 + 旋转）贴边 → 阻断；板中央 → 不报', () => {
+  // 无 bbox，用 shapeWidth/shapeHeight + rotation=90 算 AABB：60×30 旋转后占 30×60
+  const near = copperObjs({
+    pads: [Object.assign(smdPad('P1', 'NET_A', 20, 175), {
+      bbox: null, shapeWidth: 60, shapeHeight: 30, rotation: 90, x: 20, y: 175,
+    })],
+  });
+  const f1 = aestheticFilesWithBoard({ 'exec/copper.json': near });
+  delete f1['exec/board-outline.json'];
+  const r1 = runAesthetics(f1);
+  const a1 = a005Of(r1);
+  H.eq(a1.length, 1, `旋转后 AABB 左边界应贴边：${JSON.stringify(a1)}`);
+  H.eq(a1[0].rectSource, 'shapeWidth/shapeHeight+rotation', '应标明外形来自 shape 推导');
+  // 60×30 旋转 90° 后 AABB 半宽 = (60·cos90 + 30·sin90)/2 = 15 → 左边界 20−15 = 5mil < 20mil
+  H.eq(a1[0].clearanceMil, 5, '旋转后 AABB 半宽 15mil，左边界 5mil');
+
+  const center = copperObjs({
+    pads: [Object.assign(smdPad('P2', 'NET_B', 250, 175), { bbox: null, shapeWidth: 60, shapeHeight: 30, rotation: 90 })],
+  });
+  const f2 = aestheticFilesWithBoard({ 'exec/copper.json': center });
+  delete f2['exec/board-outline.json'];
+  H.noCode(runAesthetics(f2).json.findings, 'A005', '板中央的焊盘不该报');
+});
+
+s.test('A005：via 用 diameter/2 外扩判边界（达标 / 不足 / 出板）', () => {
+  const via = (id, x, diameter) => ({ id, net: 'N1', x, y: 175, holeDiameter: 12, diameter, viaType: 0 });
+  const okFiles = aestheticFilesWithBoard({ 'exec/copper.json': copperObjs({ vias: [via('V1', 250, 40)] }) });
+  delete okFiles['exec/board-outline.json'];
+  H.noCode(runAesthetics(okFiles).json.findings, 'A005', '板中央过孔不该报');
+
+  const nearFiles = aestheticFilesWithBoard({ 'exec/copper.json': copperObjs({ vias: [via('V2', 490, 40)] }) });
+  delete nearFiles['exec/board-outline.json'];
+  const a = a005Of(runAesthetics(nearFiles));
+  H.eq(a.length, 1, `过孔外扩后应只剩 10mil：${JSON.stringify(a)}`);
+  H.eq(a[0].kind, 'via', '应标明是 via');
+  H.eq(a[0].clearanceMil, -10, '外扩右边界 510 已出板 10mil');
+  H.eq(a[0].rectSource, 'via.diameter', '应标明外形来自 diameter 外扩');
+});
+
+s.test('A005：via diameter 缺失 / 为 0 / 非数值 → 阻断，不得把 null 当 0', () => {
+  for (const diameter of [undefined, null, 0, -20, '40']) {
+    const v = { id: 'V3', net: 'N1', x: 250, y: 175, holeDiameter: 12, viaType: 0 };
+    if (diameter !== undefined) v.diameter = diameter;
+    const files = aestheticFilesWithBoard({ 'exec/copper.json': copperObjs({ vias: [v] }) });
+    delete files['exec/board-outline.json'];
+    const a = a005Of(runAesthetics(files));
+    H.eq(a.length, 1, `diameter=${JSON.stringify(diameter)} 应判无法判定`);
+    H.ok(/无法判定/.test(a[0].msg) && /diameter/.test(a[0].msg), `消息应点名 diameter，实际「${a[0].msg}」`);
+  }
+});
+
+s.test('A005：line 用真实线宽外扩判两端点包围盒', () => {
+  const line = (id, sx, sy, ex, ey, width) => ({ id, net: 'N1', layer: 1, startX: sx, startY: sy, endX: ex, endY: ey, width });
+  const okFiles = aestheticFilesWithBoard({ 'exec/copper.json': copperObjs({ lines: [line('L1', 100, 175, 200, 175, 10)] }) });
+  delete okFiles['exec/board-outline.json'];
+  H.noCode(runAesthetics(okFiles).json.findings, 'A005', '板中央铜线不该报');
+
+  const edgeFiles = aestheticFilesWithBoard({ 'exec/copper.json': copperObjs({ lines: [line('L2', 15, 175, 200, 175, 10)] }) });
+  delete edgeFiles['exec/board-outline.json'];
+  const a = a005Of(runAesthetics(edgeFiles));
+  H.eq(a.length, 1, `线宽外扩后左边界 10mil 应报：${JSON.stringify(a)}`);
+  H.eq(a[0].kind, 'line', '应标明是 line');
+  H.eq(a[0].clearanceMil, 10, '左端 15 − 线宽一半 5 = 10mil');
+  H.eq(a[0].rectSource, 'line.width+endpoints', '应标明外形来源');
+
+  const noWidth = aestheticFilesWithBoard({ 'exec/copper.json': copperObjs({ lines: [{ id: 'L3', net: 'N1', layer: 1, startX: 15, startY: 175, endX: 200, endY: 175 }] }) });
+  delete noWidth['exec/board-outline.json'];
+  const b = a005Of(runAesthetics(noWidth));
+  H.eq(b.length, 1, 'width 缺失必须阻断');
+  H.ok(/无法判定/.test(b[0].msg) && /width/.test(b[0].msg), `消息应点名 width，实际「${b[0].msg}」`);
+});
+
+s.test('A005：arc 不判定但必须在 notes 里如实记录未覆盖', () => {
+  const files = aestheticFilesWithBoard({
+    'exec/copper.json': copperObjs({ arcs: [{ id: 'A1', net: 'N1', layer: 1 }, { id: 'A2', net: 'N2', layer: 1 }] }),
+  });
+  delete files['exec/board-outline.json'];
+  const r = runAesthetics(files);
+  H.noCode(r.json.findings, 'A005', 'arc 没有几何字段，不该凭空报间距不足');
+  const note = (r.json.notes || []).find((n) => n.code === 'A005' && n.subject === 'arc');
+  H.ok(!!note, '必须在 notes 里记录 arc 未纳入 A005');
+  H.eq(note.status, 'not-covered', '应标 not-covered');
+  H.eq(note.count, 2, '应记录未判定的 arc 条数');
+  H.ok(/几何证据未获取/.test(note.msg), 'msg 应说明几何证据未获取');
+});
+
+s.test('A005：无 arc 时不产生 arc note（不制造噪音）', () => {
+  const files = aestheticFilesWithBoard({ 'exec/copper.json': copperObjs({ pads: [smdPad('P1', 'NET_A', 250, 175)] }) });
+  delete files['exec/board-outline.json'];
+  const r = runAesthetics(files);
+  H.ok(!(r.json.notes || []).some((n) => n.code === 'A005' && n.subject === 'arc'), '没有 arc 就不该有该 note');
+});
+
+s.test('A006：silk 有 items 但缺 copper.json → 阻断，不静默跳过压焊盘判定', () => {
+  const files = aestheticFilesWithBoard();
+  delete files['exec/copper.json'];
+  const r = runAesthetics(files);
+  const f = H.hasCode(r.json.findings, 'A006', '缺铜证据必须阻断', 'error');
+  H.ok(/缺铜证据/.test(f.msg), `消息应说明缺铜证据，实际「${f.msg}」`);
+});
+
+s.test('A006：silk 有 items 但 copper.pads 不是数组 → 阻断', () => {
+  const copper = copperObjs({ pads: [] });
+  copper.pads = { P1: {} };
+  copper.counts.pads = 1;
+  const files = aestheticFilesWithBoard({ 'exec/copper.json': copper });
+  const r = runAesthetics(files);
+  const f = H.hasCode(r.json.findings, 'A006', 'pads 非数组必须阻断', 'error');
+  H.ok(/pads 不是数组/.test(f.msg), `消息应点名 pads 不是数组，实际「${f.msg}」`);
+});
+
+s.test('A007：丝印 layer 未获取 → 阻断"无法判定镜像匹配"，不默认当顶层', () => {
+  const item = realSilkItem({ layer: null, layerId: null, getError: { layer: 'getState_Layer is not a function' } });
+  const r = runAesthetics(silkFiles(realSilkEvidence([item], { summary: { itemsWithLayerUnknown: 1, itemsWithGetError: 1 } })));
+  const f = H.hasCode(r.json.findings, 'A007', '层未知必须阻断', 'error');
+  H.ok(/层未获取/.test(f.msg) && /镜像/.test(f.msg), `消息应说明层未获取且无法判镜像，实际「${f.msg}」`);
+});
+
+s.test('丝印判定：layer getter 报错 → 条目保留 + itemsWithLayerUnknown 计数，不静默剔除', () => {
+  const payload = JSON.parse(JSON.stringify(FAKE_SILK_RAW()));
+  const target = payload.attributes.find((a) => a.key === 'Designator' && a.value === 'R1');
+  target.layer = { __error: 'getState_Layer is not a function' };
+  const s = SILK_LIB.normalize(payload);
+  H.eq(s.available, true, 'layer 读取失败不该让整份证据不可用');
+  const item = s.items.find((i) => i.text === 'R1');
+  H.ok(!!item, 'layer 未知的条目必须保留，不得静默剔除');
+  H.eq(item.layerId, null, 'layerId 应为 null');
+  H.eq(item.layer, null, 'layer 应为 null（不得默认 top）');
+  H.ok(item.getError && item.getError.layer, '应记录 getError.layer');
+  H.eq(s.summary.itemsWithLayerUnknown, 1, '应统计 layer 未知条数');
+  H.eq(s.summary.itemsMissingLayer, 1, '应统计 layer 缺失条数');
+  H.eq(s.summary.offSilkLayerCount, 0, 'layer 未知不得计入"非丝印层"');
+  H.eq(s.summary.itemCount, 2, '两条可见丝印都应保留');
+});
+
+s.test('丝印判定：layer 是数值但不在 3/4 → 仍按非丝印层剔除', () => {
+  const payload = JSON.parse(JSON.stringify(FAKE_SILK_RAW()));
+  const target = payload.attributes.find((a) => a.key === 'Designator' && a.value === 'R1');
+  target.layer = 1;
+  const s = SILK_LIB.normalize(payload);
+  H.eq(s.summary.offSilkLayerCount, 1, '铜层上的属性算非丝印');
+  H.eq(s.summary.itemsWithLayerUnknown, 0, '层号明确时不算未知');
+  H.ok(!s.items.some((i) => i.text === 'R1'), '非丝印层不得进 items');
 });
 
 s.test('aesthetics：丝印压焊盘 → A006', () => {

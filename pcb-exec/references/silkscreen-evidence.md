@@ -73,7 +73,7 @@ findPrimitives({layers:[4]})                    → total 0（本工程没有底
 Y 方向 41mil（175→216，文本长度），据此确认 `fontSize`/`lineWidth` 单位是 **mil**
 （doc 只写"字号""线宽"，没写单位）。
 
-## 四个必须记住的坑
+## 五个必须记住的坑
 
 1. **位号丝印是 Attribute，不是 String。** 只查 String 会静默得到 0 条（不是报错），
    与 P3.8a 那个 `types:['Pad']` 返回空集的坑同类：**类型名错了不会报错，只会给你空集**。
@@ -85,6 +85,12 @@ Y 方向 41mil（175→216，文本长度），据此确认 `fontSize`/`lineWidt
 4. **归属不猜。** Attribute 用摘要的 `designator`（其次 `parentPrimitiveId`，
    或 `key==='Designator'` 时属性自身的 `value`）；String 没有父图元字段 → `ref=null`、
    `componentId=null`，绝不用坐标邻近或文本包含关系冒充归属。
+5. **层号读不出来 ≠ 不是丝印。**（P3.9b 修正）`getState_Layer` 报错或字段缺失时，
+   旧实现会把该条目计入 `offSilkLayerCount` 后**静默丢弃** —— 丢了就等于假装这块板没有那条丝印。
+   现在只有"层号确实是数值且不在 3/4"才当非丝印剔除；层号未知时**保留为 item**，
+   `layerId`/`layer` 写 `null` + `getError.layer`，并计入 `summary.itemsWithLayerUnknown`
+   与 `itemsMissingLayer`。消费侧 A007 对 `layer` 未知的项报"层未获取，无法判定镜像匹配"
+   并阻断，**不得默认当顶层放行**。
 
 ## `exec/silkscreen.json`（schema `pcb-exec/silkscreen/1`）
 
@@ -101,9 +107,11 @@ Y 方向 41mil（175→216，文本长度），据此确认 `fontSize`/`lineWidt
   "summary": {
     "itemCount": 2, "attributeCount": 6, "stringCount": 0,
     "hiddenAttributeCount": 4,       // valueVisible/keyVisible 均 false，已剔除
-    "offSilkLayerCount": 0,          // 不在 3/4 层的图元，已剔除
+    "offSilkLayerCount": 0,          // 层号是数值但不在 3/4，确认非丝印后剔除
     "topItemCount": 2, "bottomItemCount": 0,
     "itemsMissingBBox": 0, "itemsMissingText": 0, "itemsMissingRef": 0,
+    "itemsMissingLayer": 0,          // layer 为 null 的条目数（保留在 items 里）
+    "itemsWithLayerUnknown": 0,      // 层号读取失败/缺失的条目数，绝不静默剔除
     "itemsWithGetError": 0,
     "summaryCount": 6, "summaryError": null, "summaryTruncated": false
   },

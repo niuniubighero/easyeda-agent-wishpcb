@@ -8,9 +8,9 @@
 | A002 | warn | 符号朝向与信号流一致；例外必须在 `constraints.aesthetics.orientationExceptions` 登记 | `design.json#schematic.parts` |
 | A003 | error | 文本 bbox 不重叠、不超出图页；缺 bbox 时不得猜测 | `exec/sch-texts.json` |
 | A004 | warn | PCB 器件对齐到网格且旋转角为正交角 | `exec/copper.json` / `exec/pcb-dump.json` |
-| A005 | error | 铜对象实测板边间距 >= `edgeClearanceMil`（默认 20mil）；板框证据必须自证可用 | `exec/board-outline.json`（优先）、`exec/pcb-dump.json#outline`、`exec/copper.json#boardOutline` |
-| A006 | error | 丝印归属有效位号，不压焊盘、不越界、不重叠；焊盘外形必须可解析，不可解析即「无法判定」并阻断 | `exec/silkscreen.json`、`exec/copper.json`（`pads[].bbox` 优先）、`exec/board-outline.json` |
-| A007 | error | 丝印字高/线宽达到配置阈值，且镜像与层匹配；`heightMil`/`lineWidthMil` 为 null 或带 `getError` 时按「未获取」阻断，不得当达标 | `exec/silkscreen.json`（`heightMil`=`getState_FontSize`、`lineWidthMil`=`getState_LineWidth`） |
+| A005 | error | 铜对象**真实外形边界**到板框四边的最小距离 >= `edgeClearanceMil`（默认 20mil）；外形或板框不可解析即「无法判定」并阻断；板框证据必须自证可用 | `exec/board-outline.json`（优先）、`exec/pcb-dump.json#outline`、`exec/copper.json#boardOutline`、`exec/copper.json`（pads/vias/lines 几何） |
+| A006 | error | 丝印归属有效位号，不压焊盘、不越界、不重叠；焊盘外形必须可解析，不可解析即「无法判定」并阻断；**丝印有条目却缺铜证据（`copper.json` 缺失或 `pads` 不是数组）同样阻断**，不得静默跳过压焊盘判定 | `exec/silkscreen.json`、`exec/copper.json`（`pads[].bbox` 优先）、`exec/board-outline.json` |
+| A007 | error | 丝印字高/线宽达到配置阈值，且镜像与层匹配；`heightMil`/`lineWidthMil` 为 null 或带 `getError` 时按「未获取」阻断，不得当达标；`layer` 既不是 `top` 也不是 `bottom`（层号未获取）时按「无法判定镜像匹配」阻断，**不得默认当顶层放行** | `exec/silkscreen.json`（`heightMil`=`getState_FontSize`、`lineWidthMil`=`getState_LineWidth`） |
 | A008 | error | 接口件具备位号、引脚编号/极性/1 脚标识。**客户端没有 pin1/极性的权威字段**（证据里 `pin1`/`polarity` 恒为 null），故继续消费 `design.json` 的连接器清单 + 丝印文本匹配，finding 里注明「丝印侧 pin1 证据未获取」 | `design.json`、`exec/silkscreen.json` |
 
 ## 板框证据优先级（A005 / A006 共用）
@@ -27,6 +27,41 @@
 
 A005 的 finding 带 `outlineSource` 字段，标明这次判定用的是哪一级证据。
 真实采样、坐标系陷阱与 schema 见 `pcb-exec/references/board-outline-evidence.md`。
+
+## A005 外形边界判据（P3.9b 起，取代中心点判据）
+
+旧判据用铜对象的**中心点**算板边距，会漏掉"中心达标但外形越界/贴边"的大焊盘、粗铜线和大过孔。
+现在一律按**真实外形边界**判：外形矩形四边到板框四边的最小距离 < `edgeClearanceMil` 即阻断
+（负值表示已经出板）。
+
+| 对象 | 外形来源 | 无法判定时 |
+|---|---|---|
+| pad | ① `copper.pads[].bbox`（findPrimitives 摘要，权威）② `shapeWidth`/`shapeHeight` + `x`/`y`/`rotation` 算旋转后 AABB ③ 旧字段 `width`/`height`（必须真实数值） | 三级全拿不到 → 该焊盘报「外形不可用，无法判定」并阻断，**不退回中心点** |
+| via | `diameter/2` 外扩：`x±d/2`、`y±d/2` | `diameter` 缺失 / 非正数 / 非数值 → 阻断，**不得把 null 当 0** |
+| line | `width/2` 外扩两端点包围盒（AABB） | `width` 缺失或非正数、端点坐标缺失 → 阻断，不得按中心线判 |
+| arc | **不判** | `copper.arcs` 只有 `id`/`net`/`layer`，圆弧几何证据未获取；在 `notes` 里如实记录 `status:'not-covered'` 与条数，**不假装覆盖** |
+
+旋转焊盘的 AABB：0/90/180/270 时是精确值，任意角度是外接上界（偏保守，可能多报）。
+finding 附带 `kind`、`id`、`net`、`designator`、`clearanceMil`、`rectSource`、`rect`、`outlineSource`，
+便于定位是哪一个对象、用了哪一级外形来源、差多少。
+
+**旧证据的保守语义（有意为之）**：P3.8a 之前导出的 `copper.json` 里 pads 只有
+`id/net/layer/number/x/y/rotation`，没有 `bbox`/`shapeWidth`/`width`；vias 缺 `diameter`、
+lines 缺 `width` 也一样。这类证据在新判据下**一律阻断**，要求重新导出，而不是用中心点凑一个
+"看着达标"的结论。宁可要求重跑，也不给假绿。
+
+**真机只读采样（2026-12-16，lceda-pro 4.1.128.eafc08c8，系统临时目录合成工程
+`p39b-a005-geometry`，500×350mil 板框、两只 0603、LINK/RETURN 全布线）**：
+`pcb.exportEvidence --groups copper,boardOutline,silkscreen` 一次读回，
+`copper.lines[].width = 10`、`copper.vias[].diameter = 26` / `holeDiameter = 12`
+**在真实证据里都有值**（不是 null），所以新判据在正常导出的证据上不会误阻断；
+`copper.arcs` 为 0 条（本工程无圆弧）。同一份证据跑 `aesthetics.js`：A005 无 finding
+（全部铜件离板边 ≥ 100mil），A006 如实报出两条真实压焊盘
+（R1/R2 位号丝印 bbox 与 `fef7e016f5c70804e8` / `d49db24970b044bbe8` 相交，
+`padRectSource = findPrimitives:ComponentPad`），A007 通过（`heightMil=45`、
+`lineWidthMil=6`、`layer=top`、`mirrored=false`），丝印摘要
+`itemsWithLayerUnknown=0` / `itemsMissingLayer=0`。会话已 close + abort，
+`session list` 为空，临时目录已删除。
 
 ## 丝印证据（A006 / A007 / A008 共用）
 
@@ -51,7 +86,10 @@ A005 的 finding 带 `outlineSource` 字段，标明这次判定用的是哪一�
    任意角度是外接上界，偏保守）→ 旧字段 `width/height`（必须真实数值）。
    三者都拿不到 → 对该焊盘报"外形不可用，无法判定"并阻断。**不再用 `p.width || 20` 假默认值** ——
    假默认会让压焊盘漏判。finding 带 `padRectSource` 标明用了哪一级来源。
-6. A006 越界判定继续用板框三级优先级链（见上节），本阶段未改 A005 的中心点判据。
+6. A006 越界判定继续用板框三级优先级链（见上节），A005 从 P3.9b 起按外形边界判，
+   与 A006 的焊盘外形三级来源是同一套 `padOutlineRect` 实现。
+7. 丝印有项但缺铜证据（`exec/copper.json` 不存在，或 `pads` 不是数组）→ A006 报
+   「缺铜证据，无法判定丝印是否压焊盘」并阻断。**不得因为读不到焊盘就当作没压。**
 
 ## 配置
 

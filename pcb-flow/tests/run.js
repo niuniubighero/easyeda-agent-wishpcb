@@ -779,12 +779,15 @@ s.test('native：run dump 是 pads 数组但缺 schema → S3.5 硬失败并报 
 // ---- P3.8c：E010 经既有 electrical 门禁汇入 F025（flow 逻辑不改）
 /** 真实采样形状的金属化通孔焊盘（ELLIPSE 60×60 + ROUND 30mil 孔 → 环距 15mil）。 */
 function flowThPad(over = {}) {
-  return Object.assign(smdPad('e035846db67c0959e1', 'N1', 55, 50), {
+  // 放在 0..100 板框正中：外形 25..75 → 板边间距 25mil，满足默认 edgeClearanceMil=20，
+  // 这样 A005（P3.9b 起按外形边界判）不会掩盖本用例真正要验的 E010。
+  return Object.assign(smdPad('e035846db67c0959e1', 'N1', 50, 50), {
     layer: 12,
     padShape: ['ELLIPSE', 60, 60], shapeKind: 'ELLIPSE', shapeWidth: 60, shapeHeight: 60, shapeRound: null,
     hole: ['ROUND', 30], mount: 'through-hole', holeType: 'ROUND', holeDiameter: 30, holeRotation: 90,
     designator: 'J1', componentId: 'e035846db67c0959',
-    bbox: { left: 25, right: 85, top: 80, bottom: 20, source: 'findPrimitives:ComponentPad' },
+    bbox: { left: 25, right: 75, top: 75, bottom: 25, source: 'findPrimitives:ComponentPad' },
+    x: 50, y: 50,
   }, over);
 }
 

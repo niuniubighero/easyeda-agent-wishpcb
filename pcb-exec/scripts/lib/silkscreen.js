@@ -37,10 +37,13 @@
  *    （与 P3.8a 那个 `types:['Pad']` 静默返回 0 的坑不同，但同样必须实测确认）。
  * 2. **不可见属性必须剔除。** Footprint/Device 属性 valueVisible=false、坐标与 bbox 全 0，
  *    当成丝印参与重叠判定会凭空制造 (0,0) 处的互相重叠。
- * 3. **归属有两条权威路径且实测一致**：Attribute 的 `getState_ParentPrimitiveId()`，
+ * 3. **层号读不出来不等于"不是丝印"。** getter 报错或字段缺失时保留该条目并标
+ *    `getError.layer` + `summary.itemsWithLayerUnknown`，由消费侧按"未获取"阻断；
+ *    只有层号确实是数值且不在 3/4 时才当非丝印剔除。
+ * 4. **归属有两条权威路径且实测一致**：Attribute 的 `getState_ParentPrimitiveId()`，
  *    以及 findPrimitives 摘要的 `componentId` + `designator`。
  *    **不用坐标邻近猜**；String 图元没有父图元字段，归属只能写 null。
- * 4. **fontSize / lineWidth 的 doc 只写"字号""线宽"没写单位**，实测 R1 的 fontSize=45、
+ * 5. **fontSize / lineWidth 的 doc 只写"字号""线宽"没写单位**，实测 R1 的 fontSize=45、
  *    bbox 宽 45mil（rotation=90 时字高落在 X 方向），据此确认单位是 mil；
  *    仍按 mil 记录并在 schema 里写死 `units:'mil'`，不做换算。
  *
@@ -103,6 +106,7 @@ function normalizeItem(raw, opts) {
 
   const id = pick('id');
   const layerId = pick('layer');
+  if (!fin(layerId) && !errors.layer) errors.layer = 'getState_Layer 未返回层号（无法判断顶/底丝印，也不得默认当顶层）';
   const summary = opts.summaryById.get(typeof id === 'string' ? id : '') || null;
   const bboxFallback = opts.bboxById.get(typeof id === 'string' ? id : '') || null;
 
@@ -206,12 +210,20 @@ function normalize(payload, opts = {}) {
 
   let hidden = 0;
   let offLayer = 0;
+  let layerUnknown = 0;
   const items = [];
   for (const raw of [...attributes, ...strings]) {
     if (!raw || typeof raw !== 'object') continue;
     // 不可见属性（Footprint/Device）不是丝印：坐标与 bbox 全 0，参与判定只会制造假重叠
     if (raw.kind !== 'string' && raw.valueVisible !== true && raw.keyVisible !== true) { hidden += 1; continue; }
-    if (!SILK_LAYERS.has(raw.layer)) { offLayer += 1; continue; }
+    // 层号是数值但不在丝印层 → 确实不是丝印，剔除并计数。
+    // 层号读不出来（getter 报错 / 缺失 / 非数值）→ **保留**为 item 并标 getError.layer，
+    // 绝不静默丢弃：丢了就等于假装这块板没有该条丝印。
+    if (fin(raw.layer)) {
+      if (!SILK_LAYERS.has(raw.layer)) { offLayer += 1; continue; }
+    } else {
+      layerUnknown += 1;
+    }
     items.push(normalizeItem(raw, { summaryById, bboxById }));
   }
 
@@ -226,6 +238,8 @@ function normalize(payload, opts = {}) {
     itemsMissingBBox: items.filter((i) => !i.bbox).length,
     itemsMissingText: items.filter((i) => !i.text).length,
     itemsMissingRef: items.filter((i) => !i.ref).length,
+    itemsMissingLayer: items.filter((i) => i.layer === null).length,
+    itemsWithLayerUnknown: layerUnknown,
     itemsWithGetError: items.filter((i) => i.getError).length,
     summaryCount: summaries.length,
     summaryError: payload.summaryError || null,

@@ -14,7 +14,7 @@ const RULES = {
   A002: { level: 'warn', text: '符号朝向与信号流不一致' },
   A003: { level: 'error', text: '原理图文本重叠或裁切' },
   A004: { level: 'warn', text: 'PCB 器件对齐/朝向偏差' },
-  A005: { level: 'error', text: '实测板边间距不足' },
+  A005: { level: 'error', text: '实测板边间距不足（按铜件真实外形边界判，非中心点）' },
   A006: { level: 'error', text: '丝印归属错误、压焊盘、越界或重叠' },
   A007: { level: 'error', text: '丝印字高/线宽/方向不可读' },
   A008: { level: 'error', text: '接口引脚编号、极性或 1 脚标识不完整' },
@@ -90,6 +90,8 @@ function bboxOf(points) {
 
 function check(opts) {
   const findings = [];
+  // notes 只记录"没判/不适用"的事实，不参与 ok 判定（与 electrical.js 的 notes 一致）
+  const notes = [];
   const add = (code, msg, fix, extra = {}) => findings.push({ code, level: RULES[code].level, msg, fix, ...extra });
   const runDir = resolveEvidence(opts);
   const execDir = runDir ? path.join(runDir, 'exec') : null;
@@ -218,19 +220,78 @@ function check(opts) {
     }
   }
 
-  // A005
+  // A005：板边间距按**真实外形边界**判，不再用中心点。
+  // 中心点判据会漏掉"中心达标但外形越界/贴边"的大焊盘、粗铜线和大过孔 —— 这是 12-04 那类
+  // "看着没问题、打样却报废"的典型。外形拿不到就判"无法判定"并阻断，绝不退回中心点。
   const edgeMin = Number(aesCfg.edgeClearanceMil || 20);
   if (!outline) add('A005', outlineProblem || '缺实测板框几何，无法计算板边间距', '运行 pcb.exportEvidence --groups boardOutline 导出真实板框；不得用 design.json 尺寸替代真实几何原点', { outlineSource });
   else {
-    const objs = [];
-    for (const l of (copper && copper.lines) || []) objs.push({ kind: 'line', net: l.net, pts: [{ x: l.startX, y: l.startY }, { x: l.endX, y: l.endY }] });
-    for (const v of (copper && copper.vias) || []) objs.push({ kind: 'via', net: v.net, pts: [{ x: v.x, y: v.y }] });
-    for (const p of (copper && copper.pads) || []) objs.push({ kind: 'pad', net: p.net, pts: [{ x: p.x, y: p.y }] });
-    for (const o of objs) {
-      for (const pt of o.pts) {
-        const clr = Math.min(pt.x - outline.x1, outline.x2 - pt.x, pt.y - outline.y1, outline.y2 - pt.y);
-        if (clr < edgeMin) add('A005', `${o.kind}${o.net ? `(${o.net})` : ''} 在 (${pt.x},${pt.y}) 距板边 ${clr}mil，小于 ${edgeMin}mil`, '内移铜对象或扩大板框', { outlineSource });
+    const fmt = (n) => (Number.isFinite(n) ? Number(n.toFixed(3)) : n);
+    const label = (o, kind) => {
+      const who = o.designator || o.ref || o.id || '';
+      const num = o.number ? `.${o.number}` : '';
+      const net = o.net ? `(${o.net})` : '';
+      return `${kind}${who ? ` ${who}${num}` : ''}${net}`;
+    };
+    // 外形矩形四边到板框四边的最小距离；负值表示已经出板
+    const clearanceOf = (r) => Math.min(r.x1 - outline.x1, outline.x2 - r.x2, r.y1 - outline.y1, outline.y2 - r.y2);
+    const judge = (kind, o, r) => {
+      const clr = clearanceOf(r);
+      if (clr + 1e-9 < edgeMin) {
+        add('A005', `${label(o, kind)} 外形 [${fmt(r.x1)},${fmt(r.y1)}-${fmt(r.x2)},${fmt(r.y2)}] 距板边 ${fmt(clr)}mil，小于 ${edgeMin}mil`,
+          '内移铜对象或扩大板框', {
+            outlineSource, kind, id: o && o.id ? o.id : null, net: o && o.net ? o.net : null,
+            designator: o && o.designator ? o.designator : null,
+            clearanceMil: Number(clr.toFixed(4)), rectSource: r.source || null,
+            rect: { x1: fmt(r.x1), y1: fmt(r.y1), x2: fmt(r.x2), y2: fmt(r.y2) },
+          });
       }
+    };
+    const cannot = (kind, o, reason) => add('A005', `${label(o, kind)} 板边间距无法判定：${reason}`,
+      '重新导出 copper 证据（pcb.exportEvidence --groups copper），补齐外形几何；不得退回中心点判据，也不得把 null 当 0',
+      { outlineSource, kind, id: o && o.id ? o.id : null });
+
+    // 焊盘：复用 A006 的三级真实外形来源
+    for (const p of (copper && Array.isArray(copper.pads) ? copper.pads : [])) {
+      const r = padOutlineRect(p);
+      if (!r) cannot('pad', p, '缺 bbox 且缺 shapeWidth/shapeHeight/width，外形不可解析');
+      else judge('pad', p, r);
+    }
+
+    // 过孔：用真实 diameter 外扩成外接矩形（diameter 缺失/非正数/非数值一律无法判定）
+    for (const v of (copper && Array.isArray(copper.vias) ? copper.vias : [])) {
+      const d = v && v.diameter;
+      if (!finNum(d) || d <= 0) { cannot('via', v, `diameter 缺失或非正数（${JSON.stringify(d === undefined ? null : d)}），不得把 null 当 0`); continue; }
+      if (!finNum(v.x) || !finNum(v.y)) { cannot('via', v, '缺 x/y 坐标'); continue; }
+      judge('via', v, { x1: v.x - d / 2, y1: v.y - d / 2, x2: v.x + d / 2, y2: v.y + d / 2, source: 'via.diameter' });
+    }
+
+    // 铜线：用真实线宽外扩，取两端点的包围盒（正交/斜线都按 AABB 保守处理）
+    for (const l of (copper && Array.isArray(copper.lines) ? copper.lines : [])) {
+      const w = l && l.width;
+      if (!finNum(w) || w <= 0) { cannot('line', l, `width 缺失或非正数（${JSON.stringify(w === undefined ? null : w)}），不得按中心线判`); continue; }
+      if (![l.startX, l.startY, l.endX, l.endY].every(finNum)) { cannot('line', l, '缺 startX/startY/endX/endY 端点坐标'); continue; }
+      const half = w / 2;
+      judge('line', l, {
+        x1: Math.min(l.startX, l.endX) - half, y1: Math.min(l.startY, l.endY) - half,
+        x2: Math.max(l.startX, l.endX) + half, y2: Math.max(l.startY, l.endY) + half,
+        source: 'line.width+endpoints',
+      });
+    }
+
+    // 圆弧：当前 copper.arcs 只有 id/net/layer，没有圆心/半径/起止角等几何字段，
+    // 无法算外形边界。如实记录"未纳入"，绝不假装覆盖。
+    const arcs = copper && Array.isArray(copper.arcs) ? copper.arcs : [];
+    if (arcs.length) {
+      notes.push({
+        code: 'A005',
+        status: 'not-covered',
+        subject: 'arc',
+        count: arcs.length,
+        outlineSource,
+        msg: `arc 未纳入 A005 板边间距判定：copper.arcs 只有 id/net/layer，圆弧几何证据未获取（${arcs.length} 条未判）。不得当作已覆盖。`,
+        evidence: ['exec/copper.json'],
+      });
     }
   }
 
@@ -244,7 +305,14 @@ function check(opts) {
     add('A008', `缺丝印证据，无法判断接口标识${why}`, '导出连接器位号、极性与 1 脚标识');
   } else {
     const items = silk.items || silk;
-    const pads = (copper && copper.pads) || [];
+    const hasPadArray = !!(copper && Array.isArray(copper.pads));
+    const pads = hasPadArray ? copper.pads : [];
+    // 丝印有条目却没有铜证据 → 压焊盘判定无从下手，必须阻断，不得静默跳过
+    if (Array.isArray(items) && items.length && !hasPadArray) {
+      add('A006', `缺铜证据（exec/copper.json${copper ? ' 的 pads 不是数组' : ''}），无法判定丝印是否压焊盘`,
+        '运行 pcb.exportEvidence --groups copper 导出真实焊盘后再判；不得因为读不到焊盘就当作没压',
+        { padCount: null });
+    }
     const minH = Number(aesCfg.silkMinHeightMil || 32);
     const minW = Number(aesCfg.silkMinLineWidthMil || 5);
     // 焊盘真实外形：优先 copper.pads[].bbox（findPrimitives 摘要，权威），
@@ -297,7 +365,14 @@ function check(opts) {
       } else if (w < minW) {
         add('A007', `丝印「${t.text || t.ref || i}」线宽 ${w}mil 小于 ${minW}mil`, '加大线宽');
       }
-      if (t.mirrored && t.layer !== 'bottom') add('A007', `丝印「${t.text || t.ref || i}」镜像与层不匹配`, '修正正面/背面镜像');
+      // 镜像/层匹配：层号未知时不得默认当顶层放行
+      if (t.layer !== 'top' && t.layer !== 'bottom') {
+        add('A007', `丝印「${t.text || t.ref || i}」层未获取（layer=${JSON.stringify(t.layer === undefined ? null : t.layer)}），无法判定镜像与层是否匹配`,
+          '重新导出丝印证据，确保 getState_Layer 有值（3=顶丝印 / 4=底丝印）；不得默认当顶层放行',
+          { layerId: t.layerId === undefined ? null : t.layerId });
+      } else if (t.mirrored && t.layer !== 'bottom') {
+        add('A007', `丝印「${t.text || t.ref || i}」镜像与层不匹配`, '修正正面/背面镜像');
+      }
     }
 
     // A008：客户端没有 pin1 / 极性的权威字段（实测丝印项的 pin1/polarity 只能为 null），
@@ -317,7 +392,7 @@ function check(opts) {
   }
 
   const errors = findings.filter((f) => f.level === 'error');
-  return { ok: !errors.length, findings, errors, warns: findings.filter((f) => f.level === 'warn'), evidenceDir: runDir };
+  return { ok: !errors.length, findings, errors, warns: findings.filter((f) => f.level === 'warn'), notes, evidenceDir: runDir };
 }
 
 function arg(name) { const i = process.argv.indexOf(`--${name}`); return i > -1 ? process.argv[i + 1] : null; }

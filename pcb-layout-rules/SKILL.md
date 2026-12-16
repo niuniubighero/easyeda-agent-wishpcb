@@ -92,6 +92,11 @@ node $S/aesthetics.js rules  # A001–A008
 
 电气 E001–E010 见 [`references/electrical-rules.md`](references/electrical-rules.md)。
 美观 A001–A008 见 [`references/aesthetic-rules.md`](references/aesthetic-rules.md)。
+其中 **A005 按铜件真实外形边界判板边间距**（pad 三级外形来源、via 按 `diameter/2` 外扩、
+line 按 `width/2` 外扩两端点包围盒；arc 因无几何证据**不判**，只在 `notes` 里如实记
+`not-covered`），外形/`diameter`/`width` 缺失一律判「无法判定」并阻断，**不退回中心点、
+不把 null 当 0**；A006 在丝印有项而 `exec/copper.json` 缺失或 `pads` 非数组时报「缺铜证据」
+阻断；A007 对 `layer` 未知的丝印项报「层未获取」阻断，不默认当顶层放行。
 
 ## 工作流程
 
