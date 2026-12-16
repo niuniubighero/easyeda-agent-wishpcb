@@ -745,9 +745,19 @@ function verify(pkg) {
 function noLocalEvidence(pkg) {
   const items = [
     {
-      topic: '真实 courtyard',
-      why: 'eprj3 的 D013/D014 判的是 PART BBOX 旋转 AABB（源码自称 courtyard proxy）；ILIB_FootprintGeometry 有 courtyardBBox 字段但系统库实测返回 null',
-      verify: '在客户端打开封装属性看 courtyard，或用 3D 模型核对',
+      topic: '真实 courtyard / 本体高度',
+      why: 'XY 本体轮廓自 P3.11 起可权威取得（元件外形层 COMPONENT_SHAPE=48，见 exec/mech-measurements.json）；但系统库 courtyardBBox 仍返回 null，且 Z 向本体高度无接口（IPCB_PrimitiveComponent 无尺寸 getter，ILIB_3DModelItem 零几何字段）',
+      verify: '在客户端打开封装属性看 courtyard / 用 3D 模型核对高度；Z 向限高仍以供应商图纸为准',
+    },
+    {
+      topic: '时钟源→汇路径长度与参考平面完整性',
+      why: 'PCB_Net.getNetLength 只是该 net 全部铜段总长（实测 CLK 220.68mil，而实际路径 70.68mil），是上界不是实测；源→汇权威长度需工程已配置焊盘对组（getAllPadPairGroups 实测为空，建组是写操作）；叠层可权威读，但走线正下方是否被地平面完整覆盖需几何求交，未实现',
+      verify: '在客户端配置焊盘对组后读最短导线长度，或人工实测时钟路径；叠层 + 覆铜视图人工核对参考平面完整性',
+    },
+    {
+      topic: '电源回路面积 / 反馈路径 / 去耦走线距离',
+      why: '客户端没有回路面积接口（doc api --search 回路 total 0），回路面积需要真实电流回路拓扑（去/回路径配对）；反馈长度同样只有铜段总长上界；焊盘中心距 ≤ 实际走线长度、也 ≠ 边缘距，接受它当达标就是放宽',
+      verify: '人工按功率回路拓扑核算回路面积与反馈路径，实测去耦电容到电源引脚的走线距离',
     },
     {
       topic: '3D 干涉与器件高度',

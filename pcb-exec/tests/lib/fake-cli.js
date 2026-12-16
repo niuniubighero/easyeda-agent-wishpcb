@@ -367,7 +367,88 @@ function defaultSchTexts() {
   });
 }
 
-function defaultValue(op, code) {  const values = envJson('FAKE_CLI_VALUES', {});
+/**
+ * defaultMech — 逐字段抄 2026-12-16 真机只读采样（合成工程 p311-mech-probe，lceda-pro 4.1.128）。
+ * 500×350mil 板框；J1 = 内联两脚通孔连接器（outline [-60,-40,160,40]，摆在 40,175，左侧出板）；
+ * R1/R2 = 0603，C1 = 0603 电容；CLK 三段铜 35.34+35.34+150=220.68mil（带 T 形分支）。
+ * 关键对照：R1 的**外形层 48** bbox 是 267.504..332.496（真实 0603 本体），
+ * 而 **Component 摘要** bbox 是 242.469..357.531（含丝印的封装绘制并集）——两者不可混用。
+ */
+function defaultMech() {
+  const shape = (primitiveId, componentId, designator, bbox, lineWidth, polygonSource) => ({
+    primitiveId, componentId, designator, layerId: 48, bbox, lineWidth, polygonSource,
+  });
+  const shapes = [
+    shape('657cda72eb852168e4', '657cda72eb852168', 'R2',
+      { left: 397.504, right: 462.496, top: 116.74799999999999, bottom: 83.25200000000001 }, 2,
+      [398.504, 84.252, 'L', 398.504, 115.748, 461.496, 115.748, 461.496, 84.252, 398.504, 84.252]),
+    shape('83c9276e937a0884e4', '83c9276e937a0884', 'R1',
+      { left: 267.504, right: 332.496, top: 116.74799999999999, bottom: 83.25200000000001 }, 2,
+      [268.504, 84.252, 'L', 268.504, 115.748, 331.496, 115.748, 331.496, 84.252, 268.504, 84.252]),
+    shape('bafe6a14386934e7e0', 'bafe6a14386934e7', 'J1',
+      { left: -21, right: 201, top: 216, bottom: 134 }, 2,
+      [-20, 135, 'L', -20, 215, 200, 215, 200, 135, -20, 135]),
+    shape('feec18bcbff4c0f4e3', 'feec18bcbff4c0f4', 'C1',
+      { left: 362.164, right: 427.156, top: 266.748, bottom: 233.25199999999998 }, 2,
+      [363.164, 234.252, 'L', 363.164, 265.748, 426.156, 265.748, 426.156, 234.252, 363.164, 234.252]),
+  ];
+  const comp = (id, designator, x, y, footprintName, footprintUuid) => ({
+    id, designator, x, y, rotation: 0, layer: 1,
+    footprint: { libraryUuid: '5b46ecea6ddac3db8b9cd7465932878e5c1d171284dcc2b6b346be30736a004a', uuid: footprintUuid, name: footprintName },
+  });
+  const components = [
+    comp('bafe6a14386934e7', 'J1', 40, 175, 'CONN2_BODY', '9e442f348a3baffc'),
+    comp('83c9276e937a0884', 'R1', 300, 100, 'R0603', '6fc3a9e2015d7e9d'),
+    comp('657cda72eb852168', 'R2', 430, 100, 'R0603', '6fc3a9e2015d7e9d'),
+    comp('feec18bcbff4c0f4', 'C1', 394.66, 250, 'C0603', 'f11fd053052c204d'),
+  ];
+  const csum = (primitiveId, bbox) => ({ primitiveId, type: 'Component', layerId: 1, net: '', bbox, locked: false });
+  const componentSummaries = [
+    csum('657cda72eb852168', { left: 372.46899999999994, right: 487.53100000000006, top: 129.008, bottom: 70.99199999999999 }),
+    csum('83c9276e937a0884', { left: 242.469, right: 357.53100000000006, top: 129.008, bottom: 70.99199999999999 }),
+    csum('bafe6a14386934e7', { left: -20.999999999999996, right: 201, top: 216, bottom: 134 }),
+    csum('feec18bcbff4c0f4', { left: 334.93899983599897, right: 454.38500004101354, top: 282.957, bottom: 217.046 }),
+  ];
+  const stackLayer = (layerId, layerName, layerType, kind, thickness, zIndex, material) => ({
+    layerId, layerName, layerType, kind, material: material === undefined ? null : material,
+    thickness, permittivity: 0, lossTangent: 0, isKeepIsland: true, zIndex,
+  });
+  return envJson('FAKE_CLI_MECH', {
+    source: 'PCB_Primitive.findPrimitives(Polyline@COMPONENT_SHAPE=48) + PCB_PrimitivePolyline.get + PCB_PrimitiveComponent.getAll + PCB_Net.getNetLength + PCB_Layer.getStackup + PCB_Drc.getAllPadPairGroups',
+    shapeLayerId: 48,
+    shapes,
+    shapeError: null,
+    shapeTruncated: false,
+    shapePagesRead: 1,
+    shapePageLimit: 50,
+    components,
+    componentError: null,
+    componentSummaries,
+    componentSummaryError: null,
+    netsRequested: ['CLK', 'GND'],
+    netLengths: [
+      { net: 'CLK', lengthMil: 220.68, undefinedResult: false },
+      { net: 'GND', lengthMil: 800, undefinedResult: false },
+    ],
+    stackup: {
+      layers: [
+        stackLayer(3, 'Top Silkscreen Layer', 'TOP_SILK', 'other', 0, 1),
+        stackLayer(1, 'Top Layer', 'TOP', 'copper', 1.379, 1000),
+        stackLayer(361, 'Dielectric1', 'SUBSTRATE', 'dielectric', 59.449, 1001, 'FR4'),
+        stackLayer(2, 'Bottom Layer', 'BOTTOM', 'copper', 1.3779999999999997, 9000),
+        stackLayer(4, 'Bottom Silkscreen Layer', 'BOT_SILK', 'other', 0, 10002),
+      ],
+      totalThickness: 62.994,
+      unit: 'mil',
+    },
+    stackupError: null,
+    padPairGroups: [],
+    padPairError: null,
+  });
+}
+
+function defaultValue(op, code) {
+  const values = envJson('FAKE_CLI_VALUES', {});
   if (Object.prototype.hasOwnProperty.call(values, op)) return values[op];
   switch (op) {
     case 'identity.snapshot': return defaultIdentity();
@@ -386,6 +467,7 @@ function defaultValue(op, code) {  const values = envJson('FAKE_CLI_VALUES', {})
       if (/boardOutline/.test(groupsRaw)) rb.boardOutline = defaultBoardOutline();
       if (/silkscreen/.test(groupsRaw)) rb.silkscreen = defaultSilkscreen();
       if (/schTexts/.test(groupsRaw)) rb.schTexts = defaultSchTexts();
+      if (/mech/.test(groupsRaw)) rb.mech = defaultMech();
       return rb;
     }
     case 'pcb.importChanges': return { imported: true };
@@ -472,4 +554,4 @@ function main() {
 }
 
 if (require.main === module) main();
-module.exports = { DOCS, defaultIdentity, defaultRouteManual, routeManualRouted, defaultBoardOutline, defaultCopper, defaultSilkscreen, defaultSchTexts };
+module.exports = { DOCS, defaultIdentity, defaultRouteManual, routeManualRouted, defaultBoardOutline, defaultCopper, defaultSilkscreen, defaultSchTexts, defaultMech };

@@ -98,6 +98,51 @@ function readJson(p) {
   if (s.charCodeAt(0) === 0xFEFF) s = s.slice(1);
   return JSON.parse(s);
 }
+
+/**
+ * 机械实测证据（P3.11）：exec/mech-measurements.json，schema `pcb-exec/mech-measurements/1`。
+ * 文件一旦存在就必须自证可用（available/units/plug_envelopes/schema），损坏或不可用一律
+ * 由 M013 阻断，**不退回旧结构、不用 Component 摘要 bbox（含丝印）冒充本体**。
+ * 没有该文件时返回 exists:false，保持既有「缺原生实测」语义。
+ */
+function loadMechEvidence(execDir) {
+  const file = execDir ? path.join(execDir, 'mech-measurements.json') : null;
+  if (!file || !fs.existsSync(file)) return { exists: false, evidence: null, problem: null };
+  let raw = null;
+  try { raw = readJson(file); } catch (e) { raw = null; }
+  if (!raw || typeof raw !== 'object') return { exists: true, evidence: null, problem: 'exec/mech-measurements.json 损坏或不是对象' };
+  if (raw.schema !== 'pcb-exec/mech-measurements/1') {
+    return { exists: true, evidence: null, problem: `不认识的 mech-measurements schema ${JSON.stringify(raw.schema)}，只支持 pcb-exec/mech-measurements/1` };
+  }
+  if (raw.available !== true) return { exists: true, evidence: null, problem: `机械实测证据不可用：${raw.reason || raw.notAvailable || '未说明原因'}` };
+  if (raw.units !== 'mm') return { exists: true, evidence: null, problem: `mech-measurements.json 的 units=${JSON.stringify(raw.units)}，必须是 "mm"（客户端原始 mil 值另存 sourceUnits）` };
+  if (!Array.isArray(raw.plug_envelopes)) return { exists: true, evidence: null, problem: 'mech-measurements.json 的 plug_envelopes 不是数组' };
+  return { exists: true, evidence: raw, problem: null };
+}
+
+/** 本体矩形必须是四个有限数且非退化；缺一个都不许拿来算外伸量/板边间距。 */
+function bodyRectOk(r) {
+  return !!r && [r.x1, r.y1, r.x2, r.y2].every((n) => typeof n === 'number' && Number.isFinite(n)) && r.x2 > r.x1 && r.y2 > r.y1;
+}
+
+/** 证据 run 目录解析：与 aesthetics/electrical 同一套（--evidence 或 .wishpcb/current.json）。 */
+function resolveRunDir(opts) {
+  if (opts.evidence) {
+    const p = path.resolve(opts.evidence);
+    return fs.existsSync(path.join(p, 'exec')) ? p : path.dirname(p);
+  }
+  if (opts.project) {
+    const project = path.resolve(opts.project);
+    const cur = path.join(project, '.wishpcb', 'current.json');
+    if (fs.existsSync(cur)) {
+      try {
+        const c = readJson(cur);
+        if (c && c.runDir) return path.resolve(project, c.runDir);
+      } catch (e) { /* 损坏的 current.json 当作没有证据 */ }
+    }
+  }
+  return null;
+}
 function arg(name) {
   const i = process.argv.indexOf(`--${name}`);
   return i > -1 ? process.argv[i + 1] : null;
@@ -550,12 +595,37 @@ function check(opts) {
   // ---- M013 插拔包络与板边实测间距
   const measurements = (layout && layout.measurements) || {};
   const plugMeasurements = measurements.plug_envelopes || measurements.plugEnvelopes || [];
+  const mechEv = opts.mechEvidence || null;
+  const mechProblem = opts.mechProblem || null;
+  if (native && mechProblem) {
+    add('M013', `机械实测证据不可用：${mechProblem}`, '重新运行 pcb.exportEvidence --groups boardOutline,mech 导出本体包络；不得用封装 Component bbox（含丝印）或 design 尺寸冒充', { problem: mechProblem });
+  }
   for (const lk of (lock.items || [])) {
     if (!lk.pluggable) continue;
-    const m = plugMeasurements.find((x) => x && x.ref === lk.ref);
+    let m = plugMeasurements.find((x) => x && x.ref === lk.ref);
+    let fromNative = false;
+    // native 证据只在 layout.measurements 没给该 ref 时接管（保留旧路径兼容，行为不变）
+    if (!m && mechEv) {
+      const e = (mechEv.plug_envelopes || []).find((x) => x && x.ref === lk.ref);
+      if (e) { m = e; fromNative = true; }
+    }
     if (!m) {
       if (native) add('M013', `${lk.ref} 是插拔件，但缺原生实测插拔包络数据`, { ref: lk.ref, fix: '用 pcb-exec 导出实测包络与板边间距；不得用封装 bbox 猜测' });
       continue;
+    }
+    if (fromNative) {
+      // 守卫：只接受权威实测（元件外形层 COMPONENT_SHAPE=48 + 真实非退化 bbox）。
+      // 上界 / 参考值 / 手工填写的数字一律不得冒充测量放行。
+      const srcOk = /^findPrimitives:Polyline@48/.test(String(m.source || ''));
+      if (m.semantics !== 'measured' || !srcOk || !bodyRectOk(m.bbox)) {
+        add('M013', `${lk.ref} 的本体包络证据不合格（semantics=${JSON.stringify(m.semantics)}、source=${JSON.stringify(m.source)}、bbox ${bodyRectOk(m.bbox) ? '可用' : '缺失/退化'}），不得当实测放行`, {
+          ref: lk.ref,
+          fix: '重新导出元件外形层（COMPONENT_SHAPE=48）实测包络；不得用上界、参考值或手工数字冒充测量',
+          semantics: m.semantics === undefined ? null : m.semantics,
+          source: m.source === undefined ? null : m.source,
+        });
+        continue;
+      }
     }
     if (empty(m.overhang_mm)) add('M013', `${lk.ref} 的实测外伸量未获取`, { ref: lk.ref, fix: '补齐 overhang_mm；尺寸不许猜' });
     else if (!empty(lk.overhang_mm) && Math.abs(Number(m.overhang_mm) - Number(lk.overhang_mm)) > 0.05) {
@@ -573,7 +643,25 @@ function check(opts) {
   for (const c of clocks) {
     const key = c.net || c.name;
     const m = clockMeasurements.find((x) => x && (x.net || x.name) === key);
-    if (!m) { add('M014', `时钟约束 ${key || '未命名'} 缺实测路径数据`, { fix: '导出实际走线长度、参考层与参考地连接' }); continue; }
+    if (!m) {
+      // P3.11：native 证据里的时钟长度只有**上界**（getNetLength = net 全部铜段总长）。
+      // 上界超上限可以阻断，上界达标**不得放行** —— 有分支时它比真实路径大得多。
+      const ub = mechEv ? (mechEv.clock_paths || []).find((x) => x && (x.net || x.name) === key) : null;
+      if (ub && ub.semantics === 'upper-bound' && typeof ub.length_mil === 'number') {
+        const over = typeof c.max_length_mil === 'number' && ub.length_mil > c.max_length_mil + 1e-9;
+        add('M014', `时钟 ${key} 只有上界证据（PCB_Net.getNetLength 铜段总长 ${ub.length_mil}mil${over ? `，已超上限 ${c.max_length_mil}mil` : ''}），不是源→汇实测路径长度，不得据此放行`, {
+          fix: '需要源→汇权威长度（工程已配置焊盘对组后读 getPadPairGroupMinWireLength）或人工实测；上界达标不等于路径达标',
+          net: key,
+          upperBoundMil: ub.length_mil,
+          semantics: 'upper-bound',
+          maxLengthMil: typeof c.max_length_mil === 'number' ? c.max_length_mil : null,
+          upperBoundExceedsMax: over,
+        });
+      } else {
+        add('M014', `时钟约束 ${key || '未命名'} 缺实测路径数据`, { fix: '导出实际走线长度、参考层与参考地连接' });
+      }
+      continue;
+    }
     if (typeof m.length_mil !== 'number') add('M014', `时钟 ${key} 路径长度未获取`, { fix: '补齐 length_mil' });
     else if (typeof c.max_length_mil === 'number' && m.length_mil > c.max_length_mil + 1e-9) add('M014', `时钟 ${key} 实测 ${m.length_mil}mil 超过上限 ${c.max_length_mil}mil`, { fix: '缩短时钟路径' });
     if (c.reference_layer && m.reference_layer !== c.reference_layer) add('M014', `时钟 ${key} 参考层为 ${m.reference_layer || '未获取'}，要求 ${c.reference_layer}`, { fix: '调整叠层或走线层' });
@@ -664,7 +752,7 @@ function main() {
     const pcb = arg('pcb');
     const lockPath = arg('lock');
     if (!pcb || !lockPath) {
-      console.error('用法: node mech.js check --pcb <file.eprj3> --lock selection.lock.json [--layout layout.json] [--json]');
+      console.error('用法: node mech.js check --pcb <file.eprj3> --lock selection.lock.json [--layout layout.json] [--evidence <runDir>] [--json]');
       return 2;
     }
     const lock = readJson(lockPath);
@@ -675,15 +763,19 @@ function main() {
     const layout = arg('layout') ? readJson(arg('layout')) : null;
     const native = has('native') || !!(layout && layout.native);
     const geo = pcbGeometry(pcb);
-    const res = check({ geo, lock, layout, native });
+    // P3.11：native 下消费 exec/mech-measurements.json（元件外形层实测本体包络）。
+    // legacy 模式不读该证据，行为一字未改。
+    const runDir = resolveRunDir({ evidence: arg('evidence'), project: arg('project') || path.dirname(path.resolve(pcb)) });
+    const mech = native ? loadMechEvidence(runDir ? path.join(runDir, 'exec') : null) : { exists: false, evidence: null, problem: null };
+    const res = check({ geo, lock, layout, native, mechEvidence: mech.evidence, mechProblem: mech.exists ? mech.problem : null });
     if (has('json')) process.stdout.write(JSON.stringify(res, null, 2) + '\n');
     else console.log(render(res, { geo, lock }));
     return res.ok ? 0 : 1;
   }
-  console.error('用法:\n  node mech.js check --pcb <file.eprj3> --lock selection.lock.json [--layout layout.json] [--json]\n  node mech.js rules\n  node mech.js explain M007');
+  console.error('用法:\n  node mech.js check --pcb <file.eprj3> --lock selection.lock.json [--layout layout.json] [--evidence <runDir>] [--json]\n  node mech.js rules\n  node mech.js explain M007');
   return 2;
 }
 
 if (require.main === module) process.exit(main());
 
-module.exports = { RULES, EXPLAIN, pcbGeometry, check, PAD_EDGE_MIN_MIL };
+module.exports = { RULES, EXPLAIN, pcbGeometry, check, PAD_EDGE_MIN_MIL, loadMechEvidence, bodyRectOk, resolveRunDir };

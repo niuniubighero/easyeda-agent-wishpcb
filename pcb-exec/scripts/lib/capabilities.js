@@ -54,6 +54,15 @@ const REQUIRED = {
     ['SCH_Primitive', 'getPrimitivesBBox'],
     ['SCH_PrimitiveComponent', 'getAll'],
   ],
+  // 机械实测（2026-12-16 实测）：器件本体轮廓的权威来源是**元件外形层 COMPONENT_SHAPE=48**，
+  // 不是 Component 摘要 bbox（后者是含丝印的封装绘制并集）。归属只认摘要的 componentId。
+  // getNetLength / getStackup / getAllPadPairGroups 是可选增强（上界长度、叠层、焊盘对组），
+  // 缺了写 null，不阻断本体包络导出。
+  mech: [
+    ['PCB_Primitive', 'findPrimitives'],
+    ['PCB_PrimitivePolyline', 'get'],
+    ['PCB_PrimitiveComponent', 'getAll'],
+  ],
   netlist: [
     ['SCH_Netlist', 'getNetlist'],
     ['PCB_Net', 'getNetlist'],
@@ -92,6 +101,10 @@ const OPTIONAL = [
   // schTexts 的可选增强：页面数量（覆盖完整性）与标题栏宽高（与图框 bbox 交叉校验）
   ['DMT_Schematic', 'getAllSchematicPagesInfo'],
   ['DMT_Schematic', 'getSchematicPageInfo'],
+  // mech 的可选增强：net 铜段总长（上界）、权威叠层、焊盘对组（为空则读不到源→汇最短长度）
+  ['PCB_Net', 'getNetLength'],
+  ['PCB_Layer', 'getStackup'],
+  ['PCB_Drc', 'getAllPadPairGroups'],
 ];
 
 function classesToQuery() {

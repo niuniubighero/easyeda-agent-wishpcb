@@ -29,6 +29,7 @@
       board-outline.json
       silkscreen.json
       sch-texts.json
+      mech-measurements.json
       project-export.json
     review/
       sch-review.json

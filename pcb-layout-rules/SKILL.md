@@ -64,6 +64,11 @@ node $S/aesthetics.js rules  # A001–A008
 
 `--layout` 可选，提供 `keepouts`、`assembly_order`、`clocks`、`power_requirements` 与 `measurements`。
 `--native` 启用 M013–M016：插拔包络、时钟、天线净空和电源策略必须有实测/冻结证据，缺证据不得通过。
+P3.11 起 `mech.js check --native --evidence <runDir>` 消费 `exec/mech-measurements.json`：
+**M013 的本体轮廓来自元件外形层 `COMPONENT_SHAPE=48`**（不是含丝印的 Component 摘要 bbox），
+外伸量/板边间距按 mm 判定（1mil=0.0254mm），缺实测仍阻断；**M014 的网络长度只有
+`getNetLength` 的铜段总长上界，上界达标不得放行**；**M016 回路面积无接口、去耦中心距只是参考**，
+全部保持 fail-closed 并进入「本地无证据、必须人工验证」清单。legacy 模式不读该证据，行为不变。
 电气与美观门禁只读 `.wishpcb/runs/<run-id>/exec/`，不启动客户端。
 
 ## 16 条机械检查项
@@ -85,10 +90,10 @@ node $S/aesthetics.js rules  # A001–A008
 | **M010** | error | L0 | 关键件尺寸与选型锁不一致 / 锁里有但 PCB 上没有 | — |
 | **M011** | error | L0 | 装配顺序矛盾（通孔件标最后手焊但要求单面回流） | — |
 | **M012** | warn | L3 | 竖向长条板连接器不在长边 | — |
-| **M013** | error | L0 | native：插拔包络/板边实测间距与冻结数据不符或缺失 | 文档外伸量与实物不符 |
-| **M014** | error | L1 | 时钟路径长度、参考层、参考地焊盘不满足冻结约束 | — |
+| **M013** | error | L0 | native：插拔包络/板边实测间距与冻结数据不符或缺失；本体轮廓只认元件外形层 48，证据须 `semantics=measured` + 权威 source + 非退化 bbox | 文档外伸量与实物不符；本体高度无接口（Z 向仍靠冻结值） |
+| **M014** | error | L1 | 时钟路径长度、参考层、参考地焊盘不满足冻结约束；`getNetLength` 只是铜段总长**上界**，上界达标不得放行 | 源→汇权威长度需已配置焊盘对组；参考平面完整性未实现 |
 | **M015** | error | L0 | `kind=antenna` 的天线净空区被器件、铜或其它对象侵入 | — |
-| **M016** | error | L1 | 电源回路面积、反馈布线、去耦距离缺测量或超限 | — |
+| **M016** | error | L1 | 电源回路面积、反馈布线、去耦距离缺测量或超限 | 回路面积无接口（不可行）；反馈只有上界；去耦中心距 ≤ 走线长度，只作参考不放行 |
 
 电气 E001–E010 见 [`references/electrical-rules.md`](references/electrical-rules.md)。
 美观 A001–A008 见 [`references/aesthetic-rules.md`](references/aesthetic-rules.md)。

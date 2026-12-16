@@ -6,6 +6,7 @@ const designRules = require('../lib/design-rules');
 const boardOutline = require('../lib/board-outline');
 const padGeometry = require('../lib/pad-geometry');
 const silkscreen = require('../lib/silkscreen');
+const mechMeasurements = require('../lib/mech-measurements');
 
 module.exports = {
   'pcb.exportEvidence': {
@@ -19,6 +20,8 @@ module.exports = {
         schUuid: args.schUuid || (sch && sch.uuid),
         pcbUuid: act.doc.uuid,
         netlistFormat: args.netlistFormat || 'Protel2',
+        // mech 分组：只对计划显式给出的 net 测长度（getNetLength 是铜段总长 = 上界）
+        nets: Array.isArray(args.nets) ? args.nets : [],
       });
       if (!rb.ok) return { ok: false, findings: rb.findings };
       const v = rb.value;
@@ -42,6 +45,15 @@ module.exports = {
       }
       if (v.designRules !== undefined) {
         h.writeEvidence('exec/design-rules.json', designRules.normalize(v.designRules));
+      }
+      if (v.mech !== undefined) {
+        // 本体包络的外伸量/板边间距需要**实测板框**：只用同一 run 的 board-outline 证据，
+        // 拿不到就写 null + reason，由 mech.js 阻断 —— 绝不用 design.json 的板尺寸猜原点。
+        h.writeEvidence('exec/mech-measurements.json', mechMeasurements.normalize(v.mech, {
+          exportedAt: new Date().toISOString(),
+          boardRect: bo && bo.available && bo.outline ? bo.outline : null,
+          boardRectSource: bo && bo.available && bo.outline ? 'exec/board-outline.json' : null,
+        }));
       }
       return { ok: true, findings: [] };
     },

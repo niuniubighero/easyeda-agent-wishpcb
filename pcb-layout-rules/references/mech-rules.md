@@ -216,14 +216,73 @@ C2906290（CB1.6 073）：信号焊盘排→PCB 边 **5.70mm**，→产品唇口
 
 ---
 
+## M013 — 插拔包络 / 板边实测间距（P3.11 起消费真实本体轮廓）
+
+**证据源**：`exec/mech-measurements.json`（schema `pcb-exec/mech-measurements/1`），
+由 `pcb.exportEvidence --groups boardOutline,mech` 从客户端只读导出。
+本体轮廓的权威来源是 **元件外形层 `EPCB_LayerId.COMPONENT_SHAPE = 48`**
+（`findPrimitives({types:['Polyline'],layers:[48]})`，每条带 `componentId`+`designator`+`bbox`），
+**不是** `findPrimitives({types:['Component']})` 的摘要 bbox —— 后者是封装全部绘制图元
+（含丝印）的并集。实测 R0603：外形层 `267.504..332.496`（真实本体）vs Component 摘要
+`242.469..357.531`（含丝印）。外形层 bbox = 轮廓几何外扩 `lineWidth/2`，
+判定用**含线宽的保守外包络**（外伸量偏大、板边间距偏小），同时记录 `geometryRect` 供人核对。
+
+**判据（沿用原语义，未放宽）**：对每个 `lock.items[].pluggable` 器件，
+- `layout.measurements.plug_envelopes` 优先（legacy 路径行为一字未改）；
+- 没有该 ref 时用 native 证据，且必须通过守卫：`semantics==='measured'`、
+  `source` 匹配 `findPrimitives:Polyline@48`、`bbox` 非退化。任一不满足 →
+  报「本体包络证据不合格…不得当实测放行」，**不进入数值比较**；
+- 外伸量与选型锁冻结值差 > 0.05mm → 阻断；板边间距 < `min_edge_clearance_mm` → 阻断；
+- native 下缺证据 → 阻断（原语义）；证据文件损坏/不可用/未知 schema/units 不是 mm → 阻断。
+
+**不可行子项**：本体**高度**（Z 向）拿不到 —— `IPCB_PrimitiveComponent` 无尺寸 getter，
+`ILIB_3DModelItem` 零几何字段。Z 向限高仍靠选型锁冻结值 / 供应商图纸（M004/M010）。
+
+真实样本、签名与坑见 `pcb-exec/references/mech-measurements-evidence.md`。
+
+## M014 — 时钟路径 / 参考层 / 参考地（长度只有上界，不得冒充实测）
+
+**可行性结论（P3.11 实测）**：
+- **路径长度：只能上界。** `PCB_Net.getNetLength(net)` 给的是该 net **全部铜段总长**：
+  实测 CLK 三段 `35.34+35.34+150 = 220.68mil`，而 R1→R2 实际路径只有 `70.68mil`。
+  源→汇权威长度需 `PCB_Drc.getPadPairGroupMinWireLength(组名)`，但 `getAllPadPairGroups()`
+  实测为 `[]`，**建组是写操作，本证据链不做**。
+- **参考层：部分可行，未接入判定。** `PCB_Layer.getStackup()` 权威给出层序与
+  `kind:'copper'|'dielectric'|'other'`，可推出相邻铜层；但"相邻层是否为完整地平面、
+  走线正下方是否被完整覆盖"需要覆铜 net + 几何求交，本阶段未实现。
+- **参考地焊盘连接：可行但未实现**（需真实铜拓扑连通图，E005 已有同类能力）。
+
+**判据**：legacy `layout.measurements.clock_paths` 语义不变。native 证据里的长度标
+`semantics:'upper-bound'`，**一律不得当实测放行** —— 报「只有上界证据…不是源→汇实测
+路径长度，不得据此放行」，finding 带 `upperBoundMil`/`semantics`/`maxLengthMil`/
+`upperBoundExceedsMax`。**上界超上限可阻断，上界达标不得放行**（有专门用例与变异测试）。
+
+## M016 — 电源回路 / 反馈 / 去耦（大概率不可行，保持 fail-closed）
+
+**可行性结论（P3.11 实测）**：
+- **回路面积：不可行。** `doc api --search 回路` total 0；回路面积需要真实电流回路拓扑
+  （去/回路径配对），无法从 net 长度或焊盘坐标权威推出 → **本地无证据，必须人工验证**。
+- **反馈路径长度：只能上界**（同 M014）。
+- **去耦距离：只能参考，不接入判定。** 焊盘中心欧氏距可从权威坐标算出，但它
+  **≤ 实际走线长度**、也 ≠ 边缘距；**接受它当达标就是放宽**，故只作参考、不参与放行。
+
+**判据未改**：仍按 `layout.power_requirements` + `layout.measurements.power` 判定，
+缺测量证据一律阻断。可行性结论写进证据的 `notMeasured[]` 与
+「本地无证据、必须人工验证」清单，**不因 mech 证据文件存在而放行**。
+
+---
+
 ## 门禁不覆盖的（必须人工/客户端验证）
 
 | 项 | 为什么本地抓不到 | 谁验证 |
 |---|---|---|
-| 真实 courtyard | 系统库 `courtyardBBox` 返回 `null` | 供应商图纸 |
+| 真实 courtyard / 本体高度 | **XY 本体轮廓已可权威取得**（元件外形层 48，见 M013）；但系统库 `courtyardBBox` 仍返回 `null`，且**Z 向本体高度无接口**（`ILIB_3DModelItem` 零几何字段） | 供应商图纸 / 3D STEP |
 | 3D 实体干涉 | `model3DBBox` 返回 `null`，无 3D 几何 | 3D STEP / 客户端 3D 视图 |
 | 外壳开孔对齐 | 无外壳模型 | 1:1 纸样 + 外壳图 |
 | 手指实际可达性 | `finger_space_mm` 是估值 | 1:1 纸样比划 |
 | 焊接可达性（烙铁头空间） | 无工具模型 | 实物试焊 |
+| 时钟源→汇路径长度 | `getNetLength` 只是铜段总长上界；焊盘对组未配置（建组是写操作） | 客户端配置焊盘对组后读最短导线长度，或人工实测 |
+| 时钟参考平面完整性 | 叠层可权威读，但"走线正下方是否被地平面完整覆盖"需几何求交，未实现 | 客户端叠层 + 覆铜视图人工核对 |
+| 电源回路面积 / 反馈路径 / 去耦走线距离 | 无回路面积接口；回路拓扑不权威提供；中心距 ≠ 走线距离 | 人工按功率回路拓扑核算 + 实测 |
 
 **机械门禁通过 ≠ 可以打样。** 还要过电气 DRC + 独立评审 + **1:1 纸样比对**。

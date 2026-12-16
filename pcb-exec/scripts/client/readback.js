@@ -482,6 +482,174 @@ try {
     };
   }
 
+  if (groups.has('mech')) {
+    // 机械实测（M013/M014/M016 可行性见 references/mech-measurements-evidence.md）。
+    // 2026-12-16 真机只读实测（4.1.128）的关键结论：
+    //  1) **元件外形层 EPCB_LayerId.COMPONENT_SHAPE = 48** 才是器件本体轮廓的权威来源。
+    //     findPrimitives({types:['Polyline'],layers:[48]}) 每条带 componentId + designator + bbox。
+    //  2) findPrimitives({types:['Component']}) 的 bbox 是**封装全部绘制图元的并集（含丝印）**，
+    //     不是本体：实测 R0603 的 Component bbox 242.469..357.531，而外形层只有 267.504..332.496。
+    //     所以本体判定必须用 48 层，绝不能用 Component bbox 冒充。
+    //  3) 外形层 bbox = 轮廓几何 **外扩 lineWidth/2**（实测 lineWidth=2，J1 轮廓 -20..200 → bbox -21..201）。
+    //     判定用含线宽的保守外包络，同时记录 lineWidth 与内缩后的几何矩形供人核对。
+    //  4) PCB_Net.getNetLength(net) 是**该 net 全部铜段总长**（实测 CLK 三段 35.34+35.34+150=220.68，
+    //     而源→汇实际路径只有 70.68）→ 有分支时是**上界，非实测**；未知 net 返回 undefined。
+    //  5) PCB_Layer.getStackup() 给权威层序/kind/厚度/材料；PCB_Drc.getAllPadPairGroups() 为空时
+    //     无法读焊盘对最短导线长度（建组是写操作，本证据链不做）。
+    const SHAPE_LAYER = 48;
+    const MECH_PAGE_LIMIT = 50;
+    const stm = (o, n) => { try { return typeof o[n] === 'function' ? o[n]() : undefined; } catch (e) { return { __error: String(e && e.message || e) }; } };
+
+    // 外形层图元（分页硬规则同 boardOutline/silkscreen）
+    const shapes = [];
+    let shapeError = null;
+    let shapeTruncated = false;
+    let shapePagesRead = 0;
+    if (eda.pcb_Primitive && typeof eda.pcb_Primitive.findPrimitives === 'function') {
+      let cursor = null;
+      for (let page = 0; page < MECH_PAGE_LIMIT; page += 1) {
+        const q = { types: ['Polyline'], layers: [SHAPE_LAYER], limit: 1000 };
+        if (cursor) q.cursor = cursor;
+        let res = null;
+        try {
+          res = await call(eda.pcb_Primitive.findPrimitives(q));
+        } catch (e) {
+          shapeError = { code: e.code || e.name || 'CLIENT_ERROR', message: String(e && e.message || e) };
+          break;
+        }
+        if (!res || typeof res !== 'object' || !Array.isArray(res.items)) {
+          shapeError = { code: 'UNPARSEABLE', message: 'findPrimitives(Polyline@48) 返回结构无法解析', page };
+          break;
+        }
+        shapePagesRead += 1;
+        shapes.push(...res.items);
+        if (res.hasMore !== true) break;
+        if (res.nextCursor === undefined || res.nextCursor === null) { shapeTruncated = true; break; }
+        const next = String(res.nextCursor);
+        if (next === cursor) { shapeTruncated = true; break; }
+        cursor = next;
+        if (page === MECH_PAGE_LIMIT - 1) shapeTruncated = true;
+      }
+    } else {
+      shapeError = { code: 'UNSUPPORTED', message: '当前安装版没有 PCB_Primitive.findPrimitives，元件外形层不可用' };
+    }
+
+    // 逐条外形线：lineWidth + polygon source（用于内缩 lineWidth/2 得到几何矩形）
+    const shapeDetails = [];
+    for (const s of shapes) {
+      const rec = {
+        primitiveId: s.primitiveId,
+        componentId: s.componentId === undefined ? null : s.componentId,
+        designator: s.designator === undefined ? null : s.designator,
+        layerId: s.layerId,
+        bbox: s.bbox || null,
+        lineWidth: null,
+        polygonSource: null,
+      };
+      try {
+        const o = await call(eda.pcb_PrimitivePolyline.get(s.primitiveId));
+        if (o && typeof o.getState_Polygon === 'function') {
+          rec.lineWidth = stm(o, 'getState_LineWidth');
+          const poly = o.getState_Polygon();
+          rec.polygonSource = poly && typeof poly.getSource === 'function' ? poly.getSource() : null;
+        } else {
+          rec.getError = 'pcb_PrimitivePolyline.get 未返回带 getState_Polygon 的图元';
+        }
+      } catch (e) {
+        rec.getError = { code: e.code || e.name || 'CLIENT_ERROR', message: String(e && e.message || e) };
+      }
+      shapeDetails.push(rec);
+    }
+
+    // 器件本体身份（ref/x/y/rotation/layer/footprint）
+    let mechComponents = [];
+    let mechComponentError = null;
+    try {
+      const all = arr(await call(eda.pcb_PrimitiveComponent.getAll()));
+      mechComponents = all.map((c) => ({
+        id: stm(c, 'getState_PrimitiveId'),
+        designator: stm(c, 'getState_Designator'),
+        x: stm(c, 'getState_X'),
+        y: stm(c, 'getState_Y'),
+        rotation: stm(c, 'getState_Rotation'),
+        layer: stm(c, 'getState_Layer'),
+        footprint: stm(c, 'getState_Footprint'),
+      }));
+    } catch (e) {
+      mechComponentError = { code: e.code || e.name || 'CLIENT_ERROR', message: String(e && e.message || e) };
+    }
+
+    // Component 摘要 bbox（**含丝印的并集**，只作对照，绝不用于本体判定）
+    let componentSummaries = [];
+    let componentSummaryError = null;
+    if (eda.pcb_Primitive && typeof eda.pcb_Primitive.findPrimitives === 'function') {
+      try {
+        const res = await call(eda.pcb_Primitive.findPrimitives({ types: ['Component'], limit: 1000 }));
+        componentSummaries = res && Array.isArray(res.items) ? res.items : [];
+        if (res && res.hasMore === true) componentSummaryError = { code: 'TRUNCATED', message: 'Component 摘要 hasMore=true，未翻页（只作对照，不用于判定）' };
+      } catch (e) {
+        componentSummaryError = { code: e.code || e.name || 'CLIENT_ERROR', message: String(e && e.message || e) };
+      }
+    }
+
+    // 网络长度：只对计划显式给出的 net 测量（避免无界调用）；getNetLength 是铜段总长 = 上界
+    const netLengths = [];
+    const wantNets = arr(args.nets).filter((n) => typeof n === 'string' && n);
+    for (const net of wantNets) {
+      const rec = { net, lengthMil: null, undefinedResult: false };
+      try {
+        const v = await call(eda.pcb_Net.getNetLength(net));
+        if (v === undefined) rec.undefinedResult = true;
+        else rec.lengthMil = v;
+      } catch (e) {
+        rec.error = { code: e.code || e.name || 'CLIENT_ERROR', message: String(e && e.message || e) };
+      }
+      netLengths.push(rec);
+    }
+
+    // 权威叠层（参考层人工核对用）
+    let stackup = null;
+    let stackupError = null;
+    try {
+      const v = await call(eda.pcb_Layer.getStackup());
+      stackup = v === undefined ? null : v;
+      if (v === undefined) stackupError = { code: 'UNDEFINED_RESULT', message: 'pcb_Layer.getStackup 返回 undefined' };
+    } catch (e) {
+      stackupError = { code: e.code || e.name || 'CLIENT_ERROR', message: String(e && e.message || e) };
+    }
+
+    // 焊盘对组（为空则拿不到源→汇最短导线长度；建组是写操作，不做）
+    let padPairGroups = null;
+    let padPairError = null;
+    try {
+      const v = await call(eda.pcb_Drc.getAllPadPairGroups());
+      padPairGroups = v === undefined ? null : arr(v);
+      if (v === undefined) padPairError = { code: 'UNDEFINED_RESULT', message: 'getAllPadPairGroups 返回 undefined' };
+    } catch (e) {
+      padPairError = { code: e.code || e.name || 'CLIENT_ERROR', message: String(e && e.message || e) };
+    }
+
+    out.mech = {
+      source: 'PCB_Primitive.findPrimitives(Polyline@COMPONENT_SHAPE=48) + PCB_PrimitivePolyline.get + PCB_PrimitiveComponent.getAll + PCB_Net.getNetLength + PCB_Layer.getStackup + PCB_Drc.getAllPadPairGroups',
+      shapeLayerId: SHAPE_LAYER,
+      shapes: shapeDetails,
+      shapeError,
+      shapeTruncated,
+      shapePagesRead,
+      shapePageLimit: MECH_PAGE_LIMIT,
+      components: mechComponents,
+      componentError: mechComponentError,
+      componentSummaries,
+      componentSummaryError,
+      netsRequested: wantNets,
+      netLengths,
+      stackup,
+      stackupError,
+      padPairGroups,
+      padPairError,
+    };
+  }
+
   return out;
 } catch (e) {
   return { ok: false, error: { code: e.code || e.name || 'CLIENT_ERROR', message: String(e && e.message || e) } };

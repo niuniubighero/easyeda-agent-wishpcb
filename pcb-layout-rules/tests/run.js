@@ -38,8 +38,8 @@ function baseSpec(extraComps = []) {
 
 function baseLock(over = {}) { return F.goodLock(over); }
 
-/** 跑一次 mech check。spec/lock/layout 都可覆盖。 */
-function check({ spec, lock, layout, native } = {}) {
+/** 跑一次 mech check。spec/lock/layout/evidence 都可覆盖。 */
+function check({ spec, lock, layout, native, evidence } = {}) {
   const d = H.mkTmp('mech');
   try {
     const pcb = F.writePcb(d, 'x.epcb2', spec || baseSpec());
@@ -52,6 +52,12 @@ function check({ spec, lock, layout, native } = {}) {
       args.push('--layout', lf);
     }
     if (native) args.push('--native');
+    if (evidence) {
+      // evidence 的键按 run 目录相对路径给（如 'exec/mech-measurements.json'）
+      const rd = path.join(d, 'run');
+      for (const [rel, content] of Object.entries(evidence)) H.write(path.join(rd, rel), content);
+      args.push('--evidence', rd);
+    }
     return H.run(MECH, args);
   } finally { H.rmrf(d); }
 }
@@ -2053,6 +2059,163 @@ s.test('A003：网格重叠判定与朴素两两判定等价（不得漏对、�
   }).sort();
   H.eq(JSON.stringify(got), JSON.stringify(naive.slice().sort()), `网格结果必须与朴素两两判定完全一致；朴素=${JSON.stringify(naive)} 网格=${JSON.stringify(got)}`);
   H.eq(a3.length, new Set(got).size, '同一对不得重复报');
+});
+
+// ---- P3.11：M013 消费元件外形层实测本体包络；M014 上界不得冒充实测
+const MECH_LIB = require('../../pcb-exec/scripts/lib/mech-measurements');
+const FAKE_MECH_RAW = () => require('../../pcb-exec/tests/lib/fake-cli').defaultMech();
+const MECH_BOARD = { x1: 0, y1: 0, x2: 500, y2: 350 };
+/** 真实证据 = 真机采样 payload 过一遍真实规范化层，保证与生产路径一致。 */
+const realMechEvidence = (over = {}) => Object.assign(MECH_LIB.normalize(FAKE_MECH_RAW(), { boardRect: MECH_BOARD }), over);
+const mechFiles = (ev) => ({ 'exec/mech-measurements.json': ev });
+const m13Of = (r) => ((r.json && r.json.findings) || []).filter((f) => f.code === 'M013');
+const m14Of = (r) => ((r.json && r.json.findings) || []).filter((f) => f.code === 'M014');
+/** 把 J1 的冻结外伸量改成指定值（其余沿用基准锁）。 */
+function lockWithOverhang(overhangMm, minEdgeMm) {
+  const lk = baseLock();
+  lk.items = lk.items.map((it) => (it.ref === 'J1'
+    ? Object.assign({}, it, { overhang_mm: overhangMm }, minEdgeMm === undefined ? {} : { min_edge_clearance_mm: minEdgeMm })
+    : it));
+  return lk;
+}
+
+s.test('M013：真实外形层实测外伸 0.5334mm 与冻结 0.8mm 不一致 → 阻断', () => {
+  const r = check({ native: true, evidence: mechFiles(realMechEvidence()) });
+  const f = H.hasCode(r.json.findings, 'M013', '真实实测与冻结值漂移必须拦', 'error');
+  H.ok(/0\.5334/.test(f.msg), `消息必须带真实实测值，实际「${f.msg}」`);
+  H.ok(/0\.8/.test(f.msg), '消息必须带冻结值');
+  H.eq(f.ref, 'J1', '必须点名器件');
+});
+
+s.test('M013：真实实测与冻结值一致（0.508mm，差 0.0254 < 0.05 容差）→ 不报', () => {
+  // 冻结值是轮廓几何 20mil=0.508mm；实测用含线宽的保守外包络 21mil=0.5334mm，差 0.0254mm
+  const r = check({ native: true, lock: lockWithOverhang(0.508), evidence: mechFiles(realMechEvidence()) });
+  H.eq(m13Of(r).length, 0, `真实实测在容差内不该报 M013：${JSON.stringify(m13Of(r))}`);
+});
+
+s.test('M013：真实实测板边间距 -0.5334mm 小于要求 0.5mm → 阻断', () => {
+  const r = check({ native: true, lock: lockWithOverhang(0.508, 0.5), evidence: mechFiles(realMechEvidence()) });
+  const f = H.hasCode(r.json.findings, 'M013', '本体已出板必须拦', 'error');
+  H.ok(/-0\.5334/.test(f.msg), `消息必须带真实负间距，实际「${f.msg}」`);
+});
+
+s.test('M013：mech 证据不可用 / 损坏 / 未知 schema / units 不对 / 数组非法 → 一律阻断', () => {
+  const unavail = H.hasCode(check({ native: true, evidence: mechFiles(realMechEvidence({ available: false, notAvailable: 'mech', reason: '元件外形层分页被截断（TRUNCATED）' })) }).json.findings, 'M013', '不可用必须阻断', 'error');
+  H.ok(/TRUNCATED/.test(unavail.msg), `应带真实原因，实际「${unavail.msg}」`);
+  const broken = H.hasCode(check({ native: true, evidence: mechFiles('{ 不是 JSON') }).json.findings, 'M013', '损坏必须阻断', 'error');
+  H.ok(/损坏/.test(broken.msg), '应说明损坏');
+  const unknown = H.hasCode(check({ native: true, evidence: mechFiles(realMechEvidence({ schema: 'pcb-exec/mech-measurements/9' })) }).json.findings, 'M013', '未知 schema 必须阻断', 'error');
+  H.ok(/不认识/.test(unknown.msg), '应点名不认识的 schema');
+  const units = H.hasCode(check({ native: true, evidence: mechFiles(realMechEvidence({ units: 'mil' })) }).json.findings, 'M013', 'units 不是 mm 必须阻断', 'error');
+  H.ok(/mm/.test(units.msg), '应写明单位要求');
+  const arr = H.hasCode(check({ native: true, evidence: mechFiles(realMechEvidence({ plug_envelopes: {} })) }).json.findings, 'M013', 'plug_envelopes 非数组必须阻断', 'error');
+  H.ok(/plug_envelopes/.test(arr.msg), '应点名字段');
+});
+
+s.test('M013：缺 mech 证据文件 → 保持原「缺原生实测」语义', () => {
+  const r = check({ native: true, evidence: { 'exec/other.json': {} } });
+  const f = H.hasCode(r.json.findings, 'M013', '缺证据必须阻断', 'error');
+  H.ok(/缺原生实测插拔包络数据/.test(f.msg), `应保持原语义，实际「${f.msg}」`);
+});
+
+s.test('M013：semantics 非 measured / source 非外形层 / bbox 退化 → 不得当实测放行', () => {
+  const mk = (over) => {
+    const ev = realMechEvidence();
+    ev.plug_envelopes = ev.plug_envelopes.map((e) => (e.ref === 'J1' ? Object.assign({}, e, over) : e));
+    return ev;
+  };
+  const cases = [
+    [{ semantics: 'upper-bound' }, '上界'],
+    [{ semantics: 'reference-only' }, '参考值'],
+    [{ semantics: 'measured', source: 'findPrimitives:Component' }, 'Component 摘要'],
+    [{ semantics: 'measured', source: 'manual' }, '手工'],
+    [{ semantics: 'measured', bbox: null }, 'bbox 缺失'],
+    [{ semantics: 'measured', bbox: { x1: 0, y1: 0, x2: 0, y2: 10 } }, 'bbox 退化'],
+  ];
+  for (const [over, name] of cases) {
+    const r = check({ native: true, lock: lockWithOverhang(0.508), evidence: mechFiles(mk(over)) });
+    const f = H.hasCode(r.json.findings, 'M013', `${name} 不得当实测放行`, 'error');
+    H.ok(/不合格/.test(f.msg), `${name}：应说明证据不合格，实际「${f.msg}」`);
+    H.ok(!/小于要求|不一致/.test(f.msg), `${name}：不得进入数值比较（那等于采信了伪造值）`);
+  }
+});
+
+s.test('M013：legacy layout.measurements 优先且行为不变', () => {
+  // legacy 给 0.8（与冻结一致）→ 不报；即使 native 证据给 0.5334 也不得抢过来改判
+  const r = check({
+    native: true,
+    layout: { measurements: { plug_envelopes: [{ ref: 'J1', overhang_mm: 0.8, board_edge_clearance_mm: 0.5 }] } },
+    evidence: mechFiles(realMechEvidence()),
+  });
+  H.eq(m13Of(r).length, 0, `legacy 路径必须保持原行为：${JSON.stringify(m13Of(r))}`);
+  const r2 = check({
+    native: true,
+    layout: { measurements: { plug_envelopes: [{ ref: 'J1', overhang_mm: 1.8, board_edge_clearance_mm: 0.5 }] } },
+    evidence: mechFiles(realMechEvidence()),
+  });
+  H.hasCode(r2.json.findings, 'M013', 'legacy 漂移仍要拦', 'error');
+});
+
+s.test('M013：非 native 模式不读 mech 证据（legacy 行为一字未改）', () => {
+  const r = check({ native: false, evidence: mechFiles(realMechEvidence()) });
+  H.eq(m13Of(r).length, 0, 'legacy 模式缺实测本来就不报，读了证据也不该改判');
+  const r2 = check({ native: false, evidence: mechFiles('{ 坏文件') });
+  H.eq(m13Of(r2).length, 0, 'legacy 模式不该因损坏的 native 证据而阻断');
+});
+
+s.test('M014：只有上界证据且上界超上限 → 阻断并明确标 upper-bound', () => {
+  const r = check({
+    native: true,
+    layout: { clocks: [{ net: 'CLK', max_length_mil: 100 }] },
+    evidence: mechFiles(realMechEvidence()),
+  });
+  const f = H.hasCode(r.json.findings, 'M014', '上界超上限必须拦', 'error');
+  H.eq(f.semantics, 'upper-bound', '必须标明是上界');
+  H.eq(f.upperBoundMil, 220.68, '必须带真实上界值');
+  H.eq(f.upperBoundExceedsMax, true, '应标明已超上限');
+  H.ok(/不是源→汇实测路径长度/.test(f.msg), `必须说明非实测，实际「${f.msg}」`);
+});
+
+s.test('M014：上界达标（220.68 < 上限 1000）仍必须阻断，不得放行', () => {
+  const r = check({
+    native: true,
+    layout: { clocks: [{ net: 'CLK', max_length_mil: 1000 }] },
+    evidence: mechFiles(realMechEvidence()),
+  });
+  const f = H.hasCode(r.json.findings, 'M014', '上界达标不得放行', 'error');
+  H.eq(f.upperBoundExceedsMax, false, '上界确实没超上限');
+  H.eq(f.semantics, 'upper-bound', '仍必须标上界');
+  H.ok(/不得据此放行/.test(f.msg), `必须明确不放行，实际「${f.msg}」`);
+});
+
+s.test('M014：legacy clock_paths 实测语义不变（达标放行 / 超长阻断）', () => {
+  const ok = check({
+    native: true,
+    layout: { clocks: [{ net: 'CLK', max_length_mil: 1000 }], measurements: { clock_paths: [{ net: 'CLK', length_mil: 220.68 }] } },
+    evidence: mechFiles(realMechEvidence()),
+  });
+  H.eq(m14Of(ok).length, 0, 'legacy 实测达标必须仍放行');
+  const bad = check({
+    native: true,
+    layout: { clocks: [{ net: 'CLK', max_length_mil: 100 }], measurements: { clock_paths: [{ net: 'CLK', length_mil: 220.68 }] } },
+    evidence: mechFiles(realMechEvidence()),
+  });
+  H.hasCode(bad.json.findings, 'M014', 'legacy 实测超长必须仍阻断', 'error');
+});
+
+s.test('M016：有 mech 证据也不放行 —— 回路面积/反馈/去耦仍 fail-closed', () => {
+  const r = check({
+    native: true,
+    layout: { power_requirements: [{ name: 'VBUS', max_loop_area_mm2: 50, max_feedback_length_mm: 10, decoupling_max_mm: 3 }] },
+    evidence: mechFiles(realMechEvidence()),
+  });
+  const f = H.hasCode(r.json.findings, 'M016', '不可行子项必须仍阻断', 'error');
+  H.ok(/缺测量证据/.test(f.msg), `应保持原 fail-closed 语义，实际「${f.msg}」`);
+  // 证据里的不可行清单必须齐全，供「本地无证据、必须人工验证」使用
+  const ev = realMechEvidence();
+  for (const item of ['loop_area_mm2', 'feedback_length_mm', 'decoupling_distance_mm']) {
+    H.ok(ev.notMeasured.some((n) => n.rule === 'M016' && n.item === item), `不可行清单必须含 M016.${item}`);
+  }
 });
 
 module.exports = s;

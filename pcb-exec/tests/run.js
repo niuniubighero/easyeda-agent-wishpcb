@@ -1846,6 +1846,253 @@ s.test('readback 源码：schTexts 分组真的调用 getAll + 逐条单 id getP
   H.eq(s.items[0].bbox.x2, 527.4689788818359, '逐条 bbox 必须是单 id 查询结果');
 });
 
+// ---- P3.11：机械实测证据导出（fixture 逐字段抄自 2026-12-16 真机只读采样 p311-mech-probe）
+const MECH = require('../scripts/lib/mech-measurements');
+const FAKE_MECH = FAKE_MOD.defaultMech();
+const BOARD_RECT = { x1: 0, y1: 0, x2: 500, y2: 350 };
+
+s.test('pcb.exportEvidence：groups=boardOutline,mech → 导出真实结构 exec/mech-measurements.json', () => {
+  const p = makeProject('export-mech');
+  try {
+    const plan = writePlan(p, { operations: [{ opId: 'mech', op: 'pcb.exportEvidence', args: { groups: ['boardOutline', 'mech'], nets: ['CLK', 'GND'] } }] });
+    const r = runExec(['run', '--plan', plan, '--project', p, '--session', 'cli-1', ...fakeArgs()], baseEnv(p));
+    H.code(r, 0, `机械实测导出应通过：${JSON.stringify(r.json.findings)}`);
+    const s = readJson(path.join(r.json.runDir, 'exec', 'mech-measurements.json'));
+    H.eq(s.schema, 'pcb-exec/mech-measurements/1', 'schema 必须固定');
+    H.eq(s.available, true, '真实样本应判可用');
+    H.eq(s.units, 'mm', '判定量单位必须是 mm');
+    H.eq(s.sourceUnits, 'mil', '客户端原始单位必须写明 mil');
+    H.eq(s.milToMm, 0.0254, '换算系数必须写明');
+    H.eq(s.shapeLayerId, 48, '本体来源必须是元件外形层 COMPONENT_SHAPE=48');
+    H.eq(s.truncated, false, '一页读完不该标截断');
+    H.ok(/COMPONENT_SHAPE=48/.test(s.source), 'source 必须点名外形层');
+    // 板框来自同一 run 的 board-outline 证据，不是 design 尺寸
+    H.eq(s.board.rect.x2, 500, '板框必须来自实测');
+    H.eq(s.board.source, 'exec/board-outline.json', '必须标明板框来源');
+    // J1 本体左侧出板：外形层 bbox -21..201（含 lineWidth/2=1 外扩）
+    const j1 = s.plug_envelopes.find((e) => e.ref === 'J1');
+    H.eq(j1.semantics, 'measured', '有本体 + 有板框 → 实测');
+    H.eq(j1.overhang_mil, 21, '外伸量 = 0 - (-21) = 21mil');
+    H.eq(j1.overhang_mm, 0.5334, '21mil × 0.0254 = 0.5334mm');
+    H.eq(j1.board_edge_clearance_mil, -21, '板边间距为负 = 已出板');
+    H.eq(j1.board_edge_clearance_mm, -0.5334, 'mm 换算精确');
+    H.eq(j1.bbox.x1, -21, '判定用含线宽的保守外包络');
+    H.eq(j1.geometryRect.x1, -20, '几何矩形 = bbox 内缩 lineWidth/2');
+    H.eq(j1.geometryRect.x2, 200, '几何矩形右边');
+    H.eq(j1.lineWidthMil, 2, '线宽必须记录');
+    H.eq(j1.source, 'findPrimitives:Polyline@48', 'source 必须可被消费侧守卫识别');
+    // R1：本体 bbox 与 Component 摘要 bbox 必须区分（后者含丝印）
+    const r1 = s.components.find((c) => c.ref === 'R1');
+    H.eq(r1.bodyBBox.x1, 267.504, 'R1 本体来自外形层（真实 0603）');
+    H.eq(r1.componentBBox.x1, 242.469, 'Component 摘要是含丝印的并集，只作对照');
+    H.ok(r1.bodyBBox.x1 !== r1.componentBBox.x1, '两者不得混用');
+    H.eq(r1.componentBBoxIsBodyUnion, false, '必须明确标注 Component bbox 不是本体并集');
+    const r1env = s.plug_envelopes.find((e) => e.ref === 'R1');
+    H.eq(r1env.overhang_mm, 0, '板内器件外伸量 0');
+    H.eq(r1env.board_edge_clearance_mil, 83.252, '板边间距取四边最小值');
+    // 时钟长度只有上界
+    H.eq(s.clock_paths.length, 2, '只对 args.nets 测量');
+    const clk = s.clock_paths.find((c) => c.net === 'CLK');
+    H.eq(clk.semantics, 'upper-bound', 'getNetLength 是铜段总长 = 上界，不是实测路径');
+    H.eq(clk.length_mil, 220.68, '真实采样：三段 35.34+35.34+150');
+    H.eq(clk.length_mm, 5.605272, 'mm 换算精确');
+    H.ok(/上界/.test(clk.note || ''), '必须写明上界语义');
+    // 不可行子项如实记录
+    const nm = s.notMeasured.find((n) => n.rule === 'M016' && n.item === 'loop_area_mm2');
+    H.eq(nm.status, 'not-available', '回路面积不可行必须如实标');
+    H.ok(/人工验证/.test(nm.authority || ''), '必须指向人工验证');
+    H.eq(s.summary.componentCount, 4, '器件数如实');
+    H.eq(s.summary.measuredEnvelopeCount, 4, '四个器件都有本体 + 板框');
+    H.eq(s.summary.upperBoundCount, 2, '上界条数如实');
+    H.eq(s.summary.padPairGroupCount, 0, '焊盘对组为空如实记录');
+    H.eq(s.summary.stackupAvailable, true, '叠层可用');
+  } finally { H.rmrf(p); }
+});
+
+s.test('pcb.exportEvidence：只请求 copper 时不因缺 mech 可选能力被误拦（group-aware）', () => {
+  const p = makeProject('export-copper-no-mech-caps');
+  try {
+    const plan = writePlan(p, { operations: [{ opId: 'copper', op: 'pcb.exportEvidence', args: { groups: ['copper'] } }] });
+    const env = baseEnv(p, { FAKE_CLI_DOC_MISSING: 'PCB_Layer,PCB_Net' });
+    const r = runExec(['run', '--plan', plan, '--project', p, '--session', 'cli-1', ...fakeArgs()], env);
+    H.code(r, 0, `只导出 copper 不该被 mech 能力误拦：${JSON.stringify(r.json.findings)}`);
+    H.eq(fs.existsSync(path.join(r.json.runDir, 'exec', 'mech-measurements.json')), false, '未请求 mech 时不该导出');
+  } finally { H.rmrf(p); }
+});
+
+s.test('pcb.exportEvidence：请求 mech 但缺 findPrimitives → X001；缺可选叠层 API 仍导出', () => {
+  const p = makeProject('export-mech-no-caps');
+  try {
+    const plan = writePlan(p, { operations: [{ opId: 'mech', op: 'pcb.exportEvidence', args: { groups: ['boardOutline', 'mech'] } }] });
+    const r = runExec(['run', '--plan', plan, '--project', p, '--session', 'cli-1', ...fakeArgs()], baseEnv(p, { FAKE_CLI_DOC_MISSING: 'PCB_Primitive' }));
+    H.code(r, 1, '缺必需能力必须阻断');
+    H.hasCode(r.json.findings, 'X001', '应报 X001');
+  } finally { H.rmrf(p); }
+  const p2 = makeProject('export-mech-optional-missing');
+  try {
+    const plan = writePlan(p2, { operations: [{ opId: 'mech', op: 'pcb.exportEvidence', args: { groups: ['boardOutline', 'mech'], nets: ['CLK'] } }] });
+    // 能力层缺 PCB_Layer（OPTIONAL）不该阻断；运行时拿不到叠层则如实写 null + error
+    const noStackup = Object.assign({}, FAKE_MECH, { stackup: null, stackupError: { code: 'UNSUPPORTED', message: '当前安装版没有 PCB_Layer.getStackup' } });
+    const env = baseEnv(p2, { FAKE_CLI_DOC_MISSING: 'PCB_Layer', FAKE_CLI_MECH: JSON.stringify(noStackup) });
+    const r = runExec(['run', '--plan', plan, '--project', p2, '--session', 'cli-1', ...fakeArgs()], env);
+    H.code(r, 0, `可选增强缺失不该阻断本体包络导出：${JSON.stringify(r.json.findings)}`);
+    const s = readJson(path.join(r.json.runDir, 'exec', 'mech-measurements.json'));
+    H.eq(s.available, true, '本体包络仍可用');
+    H.eq(s.stackup, null, '叠层拿不到必须 null');
+    H.eq(s.summary.stackupAvailable, false, '统计如实');
+    H.ok(s.summary.stackupError && /UNSUPPORTED/.test(s.summary.stackupError.code), '错误必须如实记录');
+    H.eq(s.plug_envelopes.find((e) => e.ref === 'J1').overhang_mm, 0.5334, '本体实测不受影响');
+  } finally { H.rmrf(p2); }
+});
+
+s.test('mech 判定：外形层分页截断 → available=false + truncated + TRUNCATED', () => {
+  const s = MECH.normalize(Object.assign({}, FAKE_MECH, { shapeTruncated: true }), { boardRect: BOARD_RECT });
+  H.eq(s.available, false, '截断必须不可用');
+  H.eq(s.truncated, true, '必须标 truncated');
+  H.ok(/TRUNCATED/.test(s.reason || ''), 'reason 必须带 TRUNCATED');
+  H.eq(s.plug_envelopes.length, 0, '不可用时不得伪造包络');
+});
+
+s.test('mech 判定：外形层 / 器件 getAll 失败 → available=false，不当作"没有器件"', () => {
+  const a = MECH.normalize(Object.assign({}, FAKE_MECH, { shapeError: { code: 'UNSUPPORTED', message: 'no findPrimitives' } }), { boardRect: BOARD_RECT });
+  H.eq(a.available, false, '外形层失败必须不可用');
+  H.ok(/UNSUPPORTED/.test(a.reason || ''), 'reason 应带真实错误码');
+  const b = MECH.normalize(Object.assign({}, FAKE_MECH, { componentError: { code: 'CLIENT_ERROR', message: 'boom' } }), { boardRect: BOARD_RECT });
+  H.eq(b.available, false, '器件读回失败必须不可用');
+  H.eq(MECH.normalize(null).available, false, 'null 不得当可用');
+});
+
+s.test('mech 判定：缺实测板框 → 外伸量/板边间距 null + reason，不用 design 尺寸猜', () => {
+  const s = MECH.normalize(FAKE_MECH, {});
+  H.eq(s.available, true, '本体包络本身仍可用');
+  H.eq(s.board.rect, null, '板框必须 null');
+  H.ok(/不用 design.json/.test(s.board.reason || ''), 'reason 必须禁止猜尺寸');
+  const j1 = s.plug_envelopes.find((e) => e.ref === 'J1');
+  H.eq(j1.overhang_mm, null, '外伸量不得猜');
+  H.eq(j1.board_edge_clearance_mm, null, '板边间距不得猜');
+  H.eq(j1.semantics, 'not-measured', '缺板框不得标 measured');
+  H.ok(!!j1.bbox, '本体 bbox 仍如实保留');
+  H.eq(s.summary.boardRectAvailable, false, '统计如实');
+  H.eq(s.summary.measuredEnvelopeCount, 0, '没有一条算实测');
+});
+
+s.test('mech 判定：器件没有外形层轮廓 → 本体未获取，绝不用 Component 摘要 bbox 顶替', () => {
+  const payload = JSON.parse(JSON.stringify(FAKE_MECH));
+  payload.shapes = payload.shapes.filter((x) => x.designator !== 'J1');
+  const s = MECH.normalize(payload, { boardRect: BOARD_RECT });
+  const j1 = s.components.find((c) => c.ref === 'J1');
+  H.eq(j1.bodyBBox, null, '没有外形线就没有本体');
+  H.ok(j1.getError && j1.getError.shape, '必须记录缺外形轮廓');
+  H.ok(!!j1.componentBBox, 'Component 摘要仍保留作对照');
+  const env = s.plug_envelopes.find((e) => e.ref === 'J1');
+  H.eq(env.semantics, 'not-measured', '不得标实测');
+  H.eq(env.overhang_mm, null, '不得用含丝印的并集算外伸量');
+  H.eq(env.bbox, null, 'bbox 必须 null');
+  H.eq(s.summary.componentsWithoutShape, 1, '统计如实');
+});
+
+s.test('mech 判定：线宽内缩与外伸量/板边间距公式（真实数字）', () => {
+  const s = MECH.normalize(FAKE_MECH, { boardRect: BOARD_RECT });
+  const j1 = s.plug_envelopes.find((e) => e.ref === 'J1');
+  // 外形线几何 -20..200 / 135..215，lineWidth 2 → bbox 每边 +1
+  H.eq(JSON.stringify(j1.geometryRect), JSON.stringify({ x1: -20, y1: 135, x2: 200, y2: 215 }), '几何矩形 = bbox 内缩 lineWidth/2');
+  H.eq(MECH.overhangMil({ x1: -21, y1: 134, x2: 201, y2: 216 }, BOARD_RECT), 21, '外伸量取四边最大出板量');
+  H.eq(MECH.edgeClearanceMil({ x1: -21, y1: 134, x2: 201, y2: 216 }, BOARD_RECT), -21, '板边间距取四边最小值');
+  H.eq(MECH.overhangMil({ x1: 10, y1: 10, x2: 100, y2: 100 }, BOARD_RECT), 0, '板内器件外伸量 0');
+  H.eq(MECH.mm(21), 0.5334, '1mil = 0.0254mm');
+  // 线宽缺失时不得猜内缩量
+  const payload = JSON.parse(JSON.stringify(FAKE_MECH));
+  payload.shapes[2].lineWidth = { __error: 'getState_LineWidth is not a function' };
+  const s2 = MECH.normalize(payload, { boardRect: BOARD_RECT });
+  const j1b = s2.components.find((c) => c.ref === 'J1');
+  H.eq(j1b.lineWidthMil, null, '线宽读取失败必须 null');
+  H.eq(j1b.geometryRect, null, '不得猜内缩量');
+  H.ok(j1b.getError && j1b.getError.lineWidth, '必须记录线宽失败');
+  H.ok(!!j1b.bodyBBox, '本体外包络仍可用（判定不受影响）');
+});
+
+s.test('mech 判定：getNetLength undefined / 报错 → 长度 null + reason，不当 0', () => {
+  const payload = JSON.parse(JSON.stringify(FAKE_MECH));
+  payload.netLengths = [
+    { net: 'CLK', lengthMil: null, undefinedResult: true },
+    { net: 'GND', lengthMil: null, error: { code: 'CLIENT_ERROR', message: 'boom' } },
+  ];
+  const s = MECH.normalize(payload, { boardRect: BOARD_RECT });
+  H.eq(s.clock_paths[0].length_mil, null, 'undefined 不得当 0');
+  H.eq(s.clock_paths[0].semantics, 'not-measured', '拿不到就不是上界');
+  H.ok(/undefined/.test(s.clock_paths[0].reason || ''), 'reason 应说明 undefined');
+  H.eq(s.clock_paths[1].length_mil, null, '报错同样 null');
+  H.ok(/CLIENT_ERROR/.test(s.clock_paths[1].reason || ''), 'reason 应带错误码');
+  H.eq(s.summary.upperBoundCount, 0, '统计如实');
+});
+
+s.test('mech 判定：焊盘对组为空 → notMeasured 追加 not-configured；不可行清单齐全', () => {
+  const s = MECH.normalize(FAKE_MECH, { boardRect: BOARD_RECT });
+  const pp = s.notMeasured.find((n) => n.item === 'pad_pair_min_wire_length');
+  H.ok(!!pp, '焊盘对组为空必须如实记录');
+  H.eq(pp.status, 'not-configured', '状态必须是未配置');
+  H.ok(/写操作/.test(pp.reason || ''), '必须说明建组是写操作、本证据链不做');
+  for (const [rule, item, status] of [
+    ['M014', 'length_mil', 'upper-bound-only'],
+    ['M014', 'reference_layer', 'partial'],
+    ['M014', 'ground_pad_refs', 'not-implemented'],
+    ['M016', 'loop_area_mm2', 'not-available'],
+    ['M016', 'feedback_length_mm', 'upper-bound-only'],
+    ['M016', 'decoupling_distance_mm', 'reference-only'],
+    ['M013', 'body_height_mm', 'not-available'],
+  ]) {
+    const n = s.notMeasured.find((x) => x.rule === rule && x.item === item);
+    H.ok(!!n, `不可行清单必须含 ${rule}.${item}`);
+    H.eq(n.status, status, `${rule}.${item} 状态必须是 ${status}`);
+  }
+});
+
+s.test('readback 源码：mech 分组真的查 48 层 + 逐条 Polyline.get + 只对 args.nets 测长度', () => {
+  const stub = [
+    'const shapes = JSON.parse(process.env.P311_SHAPES);',
+    'const comps = JSON.parse(process.env.P311_COMPS);',
+    'const calls = [];',
+    'const mk = (o) => { const r = {}; for (const [k, v] of Object.entries(o)) { const n = k === "id" ? "getState_PrimitiveId" : "getState_" + k[0].toUpperCase() + k.slice(1); r[n] = () => v; } return r; };',
+    'const eda = {',
+    '  pcb_Primitive: { findPrimitives: async (o) => { calls.push("find:" + JSON.stringify(o.types) + "@" + JSON.stringify(o.layers)); return { ok: true, value: { items: o.layers && o.layers[0] === 48 ? shapes.map((s) => ({ primitiveId: s.primitiveId, type: "Polyline", layerId: 48, net: "", bbox: s.bbox, locked: false, componentId: s.componentId, designator: s.designator })) : comps.map((c) => ({ primitiveId: c.id, type: "Component", layerId: 1, net: "", bbox: { left: 0, right: 1, top: 1, bottom: 0 }, locked: false })), hasMore: false, total: 99 } }; } },',
+    '  pcb_PrimitivePolyline: { get: async (id) => { calls.push("polyline:" + id); const s = shapes.find((x) => x.primitiveId === id); return { ok: true, value: { getState_PrimitiveType: () => "Polyline", getState_Layer: () => 48, getState_LineWidth: () => (s ? s.lineWidth : undefined), getState_Polygon: () => ({ getSource: () => (s ? s.polygonSource : null) }) } }; } },',
+    '  pcb_PrimitiveComponent: { getAll: async () => { calls.push("comp.getAll"); return { ok: true, value: comps.map(mk) }; } },',
+    '  pcb_Net: { getNetLength: async (net) => { calls.push("netLength:" + net); return { ok: true, value: net === "CLK" ? 220.68 : undefined }; } },',
+    '  pcb_Layer: { getStackup: async () => { calls.push("stackup"); return { ok: true, value: { layers: [], totalThickness: 62.994, unit: "mil" } }; } },',
+    '  pcb_Drc: { getAllPadPairGroups: async () => { calls.push("padPairGroups"); return { ok: true, value: [] }; } },',
+    '};',
+  ].join('\n');
+  const modPath = path.join(H.SKILLS, 'pcb-exec', 'scripts', 'client', 'readback.js');
+  const code = [
+    `const readback = require(${JSON.stringify(modPath)});`,
+    stub,
+    'const src = readback.source({ groups: ["mech"], nets: ["CLK"] });',
+    "const fn = new Function('eda', 'return (async () => {' + src + '})();');",
+    'fn(eda).then((v) => { v.__calls = calls; process.stdout.write(JSON.stringify(v)); }, (e) => process.stdout.write(JSON.stringify({ __error: String((e && e.message) || e) })));',
+  ].join('\n');
+  const res = cp.spawnSync(process.execPath, ['-e', code], {
+    encoding: 'utf8',
+    env: Object.assign({}, process.env, { P311_SHAPES: JSON.stringify(FAKE_MECH.shapes), P311_COMPS: JSON.stringify(FAKE_MECH.components) }),
+  });
+  H.eq(res.status, 0, `子进程应正常退出：${res.stderr}`);
+  const out = JSON.parse(res.stdout);
+  H.ok(out.mech, '应返回 mech 分组');
+  const calls = out.__calls || [];
+  H.ok(calls.some((c) => c === 'find:["Polyline"]@[48]'), `必须按 types:['Polyline'] + layers:[48] 查外形层，实际 ${JSON.stringify(calls)}`);
+  H.ok(calls.includes('comp.getAll'), '必须调用 PCB_PrimitiveComponent.getAll 取位号');
+  H.eq(calls.filter((c) => c.startsWith('polyline:')).length, FAKE_MECH.shapes.length, '每条外形线都要取 lineWidth/polygon');
+  H.eq(calls.filter((c) => c.startsWith('netLength:')).length, 1, '只对 args.nets 测长度，不得无界遍历');
+  H.ok(calls.includes('netLength:CLK'), '必须测计划指定的 net');
+  H.ok(calls.includes('stackup') && calls.includes('padPairGroups'), '叠层与焊盘对组都要读');
+  H.eq(out.mech.shapeLayerId, 48, '层号必须带回');
+  H.eq(out.mech.shapes.length, 4, '外形线条数如实');
+  H.eq(out.mech.shapes[2].lineWidth, 2, 'lineWidth 必须带回');
+  H.ok(Array.isArray(out.mech.shapes[2].polygonSource), 'polygonSource 必须带回');
+  const s = MECH.normalize(out.mech, { boardRect: BOARD_RECT });
+  H.eq(s.available, true, '桩数据应能规范化为可用');
+  H.eq(s.plug_envelopes.find((e) => e.ref === 'J1').overhang_mm, 0.5334, '规范化后外伸量与真机一致');
+});
+
 s.test('planner：非法 readback group → X009', () => {
   const p = makeProject('bad-group');
   try {
