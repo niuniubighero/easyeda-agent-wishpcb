@@ -97,9 +97,14 @@ SCH_SourceDocument：getFunctionGroups / transformFunctionGroup / removeFunction
 2. **canvas 系只读当前激活图页，且非原理图页时静默返回 `[]`。**
    实测：激活 PCB1 后 `sch_PrimitiveText.getAll()` 返回 **0 条**（不报错），
    `getPrimitivesBBox` 返回 **undefined**。这与 P3.8a 那个 `types:['Pad']` 静默返回空集的坑同类：
-   **错了不会报错，只会给你空集**。所以证据里必须带 `activated:true`（op 层 `document.activate`
-   成功的事实）+ `pageUuid`；规范化层对 `activated !== true` 一律判 `available:false`，
-   绝不把 0 条写成"这页没有文本"。
+   **错了不会报错，只会给你空集**。
+   **P3.14（2026-12-16 试点实测）**：op 级 `document.activate` **不跨 invoke 保持 canvas 激活**——
+   即使 op 层激活成功、即使 schTexts 排在 netlist 之前，readback invoke 内
+   `sch_PrimitiveComponent.getAll` 仍报 `DOCUMENT_NOT_ACTIVE`、`page.rect` 拿不到。
+   修复：schTexts 分组在**本 invoke 内**先 `openDocument+waitForDocumentReady+activateDocument`
+   激活目标 sch 页（同 netlist 组做法）再 `getAll`。证据里 `activated` 取自**本次 invoke 内自激活成功**
+   的事实（另存 `opActivated`/`targetPageUuid`/`activateError` 供诊断）；规范化层对 `activated !== true`
+   一律判 `available:false`，绝不把 0 条写成"这页没有文本"。激活失败 → fail-closed，不继续 `getAll`。
 3. **`getPrimitivesBBox` 多 id 是并集。** 实测 `[MID, EDGE]` → `{400..1294.996, 500..820}`。
    逐条 bbox 必须一次传一个 id（N 条文本 = N 次调用）。
 4. **`undefined` 不是报错，也不是 0 尺寸。** 激活文档非原理图页 / id 不存在 / 空数组
@@ -195,7 +200,8 @@ node pcb-exec/scripts/exec.js run --plan <plan> --project <工程> --session <cl
 - `SCH_PrimitiveText.getAll()` 无分页，本阶段没有截断路径；`truncated` 字段保留，
   将来若出现分页必须沿用硬规则（撞页上限 / `hasMore` 无游标 / 游标不前进 → 显式 `truncated` + `available:false`）。
 - 本操作只读，不需要 `--allow-write`，也不产生备份。
-- 导出前 op 层会 `document.activate` 目标图页；**没有激活成功就不会走到读回**。
+- 导出前 op 层会 `document.activate` 目标图页；P3.14 起 readback 的 schTexts 分组还会在**本 invoke 内**
+  自激活目标图页（op 级激活不跨 invoke 保持 canvas 激活）；**自激活失败 → fail-closed，不继续 getAll**。
 
 ## fallback 政策
 

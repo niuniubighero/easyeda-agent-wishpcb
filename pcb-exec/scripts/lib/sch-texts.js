@@ -34,8 +34,10 @@
  *
  * ## 五个必须记住的坑
  * 1. **canvas 系只读当前激活图页。** 激活的不是原理图页时 `getAll()` **静默返回 []**（实测：
- *    激活 PCB1 后 count=0），看起来像"这页没有文本"。所以 op 层必须把 document.activate 成功
- *    的事实（`activated:true`）一起传进来；没有它，0 条一律判不可用，不写成"没有文本"。
+ *    激活 PCB1 后 count=0），看起来像"这页没有文本"。P3.14：op 级 document.activate **不跨 invoke
+ *    保持 canvas 激活**，所以 readback 的 schTexts 分组在 invoke 内自激活目标图页（openDocument+
+ *    waitForDocumentReady+activateDocument，同 netlist 组），`activated` 取自**本次 invoke 内自激活
+ *    成功**的事实；没有它，0 条一律判不可用，不写成"没有文本"。
  * 2. **getPrimitivesBBox 是多 id 取并集**，不是逐条：实测 [t1,t3] → {400..1294.996, 500..820}。
  *    逐条 bbox 必须一次传一个 id。
  * 3. **getPrimitivesBBox 返回 undefined 不是报错**：激活文档非原理图页、id 不存在、空数组

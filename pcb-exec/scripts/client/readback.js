@@ -413,7 +413,8 @@ try {
   if (groups.has('schTexts')) {
     // 原理图自由文本 = SCH_PrimitiveText（canvas 系 API）。2026-12-16 真机只读实测（4.1.128）：
     //  1) getAll() 只返回**当前激活图页**的文本，且激活的不是原理图页时**静默返回 []**（不报错）——
-    //     与 findPrimitives({types:['Pad']}) 那个坑同类，所以 op 层必须把"已激活目标图页"的证据一起带进来。
+    //     与 findPrimitives({types:['Pad']}) 那个坑同类。P3.14：op 级激活不跨 invoke 保持 canvas 激活，
+    //     所以本分组在 invoke 内自激活目标图页（见下），activated 取自激活成功的事实。
     //  2) 逐条 bbox 只能靠 SCH_Primitive.getPrimitivesBBox([单个 id])；传多个 id 得到的是**并集**
     //     （实测 [t1,t3] → {400..1294.996, 500..820}）。
     //  3) getPrimitivesBBox 在"激活文档不是原理图页 / id 不存在 / 空数组"时返回 **undefined**（不报错），
@@ -424,14 +425,47 @@ try {
     //  单位：原理图坐标系是 0.01inch（1 单位 = 10mil），见 ISCH_PrimitiveBBox / TSchBase 的 doc 说明。
     const stt = (o, n) => { try { return typeof o[n] === 'function' ? o[n]() : undefined; } catch (e) { return { __error: String(e && e.message || e) }; } };
 
+    // P3.14：canvas 系 getAll / getPrimitivesBBox 只读**本次 invoke 内激活的图页**。
+    // op 级 document.activate 不跨 invoke 保持 canvas 激活（2026-12-16 试点实测：schTexts 在
+    // readback invoke 内调 sch_PrimitiveComponent.getAll 报 DOCUMENT_NOT_ACTIVE，page.rect 拿不到，
+    // 即使 op 层 activated:true、即使 schTexts 排在 netlist 之前也一样）。与 netlist 组同做法：
+    // 在本 invoke 内先 openDocument+waitForDocumentReady+activateDocument 激活目标 sch 页再 getAll。
+    // 激活失败 → fail-closed（activated=false，空结果不可信，绝不写成"没有文本/没有图框"）。
+    const actSchDoc = async (uuid) => {
+      const tab = await call(eda.dmt_EditorControl.openDocument(uuid));
+      await call(eda.dmt_EditorControl.waitForDocumentReady(tab));
+      await call(eda.dmt_EditorControl.activateDocument(tab));
+      return tab;
+    };
+    let targetPage = typeof args.pageUuid === 'string' && args.pageUuid ? args.pageUuid : null;
+    if (!targetPage && eda.dmt_Schematic && typeof eda.dmt_Schematic.getAllSchematicsInfo === 'function') {
+      const schs = arr(await call(eda.dmt_Schematic.getAllSchematicsInfo()));
+      const withPage = schs.find((x) => x && Array.isArray(x.page) && x.page.length);
+      targetPage = withPage ? withPage.page[0].uuid : null;
+    }
+    let selfActivated = false;
+    let activateError = null;
+    if (!targetPage) {
+      activateError = { code: 'NO_SCH_PAGE', message: '工程内没有带页的原理图，无法激活目标图页' };
+    } else if (!eda.dmt_EditorControl || typeof eda.dmt_EditorControl.openDocument !== 'function') {
+      activateError = { code: 'UNSUPPORTED', message: '当前安装版没有 DMT_EditorControl.openDocument，无法在 invoke 内激活图页' };
+    } else {
+      try { await actSchDoc(targetPage); selfActivated = true; }
+      catch (e) { activateError = { code: e.code || e.name || 'CLIENT_ERROR', message: String(e && e.message || e) }; }
+    }
+
     let texts = [];
     let textError = null;
     let textUndefined = false;
-    try {
-      const v = await call(eda.sch_PrimitiveText.getAll());
-      if (v === undefined) { textUndefined = true; textError = { code: 'UNDEFINED_RESULT', message: 'sch_PrimitiveText.getAll 返回 undefined（当前激活文档可能不是原理图页）' }; } else texts = arr(v);
-    } catch (e) {
-      textError = { code: e.code || e.name || 'CLIENT_ERROR', message: String(e && e.message || e) };
+    if (!selfActivated) {
+      textError = activateError;
+    } else {
+      try {
+        const v = await call(eda.sch_PrimitiveText.getAll());
+        if (v === undefined) { textUndefined = true; textError = { code: 'UNDEFINED_RESULT', message: 'sch_PrimitiveText.getAll 返回 undefined（当前激活文档可能不是原理图页）' }; } else texts = arr(v);
+      } catch (e) {
+        textError = { code: e.code || e.name || 'CLIENT_ERROR', message: String(e && e.message || e) };
+      }
     }
 
     const mapSchText = (o) => ({
@@ -471,34 +505,38 @@ try {
     // 图页边界：componentType==='sheet' 的图框图元
     const sheetFrames = [];
     let sheetError = null;
-    try {
-      const comps = arr(await call(eda.sch_PrimitiveComponent.getAll()));
-      for (const c of comps) {
-        if (stt(c, 'getState_ComponentType') !== 'sheet') continue;
-        const id = stt(c, 'getState_PrimitiveId');
-        const rec = {
-          id,
-          componentType: 'sheet',
-          name: stt(c, 'getState_Name'),
-          symbolName: (stt(c, 'getState_Component') || {}).name || null,
-          x: stt(c, 'getState_X'),
-          y: stt(c, 'getState_Y'),
-          otherProperty: stt(c, 'getState_OtherProperty'),
-          bbox: null,
-        };
-        if (typeof id === 'string' && eda.sch_Primitive && typeof eda.sch_Primitive.getPrimitivesBBox === 'function') {
-          try {
-            const v = await call(eda.sch_Primitive.getPrimitivesBBox([id]));
-            rec.bbox = v === undefined ? null : v;
-            rec.bboxUndefined = v === undefined;
-          } catch (e) {
-            rec.bboxError = { code: e.code || e.name || 'CLIENT_ERROR', message: String(e && e.message || e) };
+    if (!selfActivated) {
+      sheetError = activateError;
+    } else {
+      try {
+        const comps = arr(await call(eda.sch_PrimitiveComponent.getAll()));
+        for (const c of comps) {
+          if (stt(c, 'getState_ComponentType') !== 'sheet') continue;
+          const id = stt(c, 'getState_PrimitiveId');
+          const rec = {
+            id,
+            componentType: 'sheet',
+            name: stt(c, 'getState_Name'),
+            symbolName: (stt(c, 'getState_Component') || {}).name || null,
+            x: stt(c, 'getState_X'),
+            y: stt(c, 'getState_Y'),
+            otherProperty: stt(c, 'getState_OtherProperty'),
+            bbox: null,
+          };
+          if (typeof id === 'string' && eda.sch_Primitive && typeof eda.sch_Primitive.getPrimitivesBBox === 'function') {
+            try {
+              const v = await call(eda.sch_Primitive.getPrimitivesBBox([id]));
+              rec.bbox = v === undefined ? null : v;
+              rec.bboxUndefined = v === undefined;
+            } catch (e) {
+              rec.bboxError = { code: e.code || e.name || 'CLIENT_ERROR', message: String(e && e.message || e) };
+            }
           }
+          sheetFrames.push(rec);
         }
-        sheetFrames.push(rec);
+      } catch (e) {
+        sheetError = { code: e.code || e.name || 'CLIENT_ERROR', message: String(e && e.message || e) };
       }
-    } catch (e) {
-      sheetError = { code: e.code || e.name || 'CLIENT_ERROR', message: String(e && e.message || e) };
     }
 
     // 图页属性（页面数量 + 标题栏宽高，交叉校验用；DMT 系不依赖激活文档）
@@ -530,8 +568,12 @@ try {
       pageUuid: typeof args.pageUuid === 'string' ? args.pageUuid : null,
       pageName: typeof args.pageName === 'string' ? args.pageName : null,
       schematicUuid: typeof args.schUuid === 'string' ? args.schUuid : null,
-      // op 层（document.activate 成功）传入；没有它，getAll() 的 0 条不可信
-      activated: args.activated === true,
+      // P3.14：activated 必须是**本 invoke 内自激活成功**的事实，不是 op 级 args.activated。
+      // op 级激活不跨 invoke 保持 canvas 激活；只有 selfActivated=true，getAll 的空结果才可信。
+      activated: selfActivated,
+      opActivated: args.activated === true,
+      targetPageUuid: targetPage,
+      activateError,
       texts: texts.map(mapSchText),
       textError,
       textUndefined,

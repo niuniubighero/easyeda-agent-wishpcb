@@ -1795,12 +1795,18 @@ s.test('readback 源码：schTexts 分组真的调用 getAll + 逐条单 id getP
     'const calls = [];',
     'const mk = (o) => { const r = {}; for (const [k, v] of Object.entries(o)) { const name = k === "id" ? "getState_PrimitiveId" : "getState_" + k[0].toUpperCase() + k.slice(1); r[name] = () => v; } return r; };',
     'const eda = {',
+    '  dmt_EditorControl: {',
+    '    openDocument: async (uuid) => { calls.push("openDocument:" + uuid); return { ok: true, value: "tab-" + uuid }; },',
+    '    waitForDocumentReady: async (tab) => { calls.push("ready:" + tab); return { ok: true, value: true }; },',
+    '    activateDocument: async (tab) => { calls.push("activateDocument:" + tab); return { ok: true, value: true }; },',
+    '  },',
     '  sch_PrimitiveText: { getAll: async () => { calls.push("schText.getAll"); return { ok: true, value: texts.map(mk) }; } },',
     '  sch_PrimitiveComponent: { getAll: async () => { calls.push("schComp.getAll"); return { ok: true, value: comps.map(mk) }; } },',
     '  sch_Primitive: { getPrimitivesBBox: async (ids) => { calls.push("bbox:" + JSON.stringify(ids)); if (!Array.isArray(ids) || ids.length !== 1) return { ok: true, value: undefined }; const id = ids[0]; const box = bboxMap[id] || comps.filter((c) => c.id === id).map((c) => c.bbox)[0]; return { ok: true, value: box }; } },',
     '  dmt_Schematic: {',
     '    getSchematicPageInfo: async (uuid) => { calls.push("pageInfo:" + uuid); return { ok: true, value: JSON.parse(process.env.P310_PAGEINFO) }; },',
     '    getAllSchematicPagesInfo: async () => { calls.push("pagesInfo"); return { ok: true, value: [JSON.parse(process.env.P310_PAGEINFO)] }; },',
+    '    getAllSchematicsInfo: async () => { calls.push("schsInfo"); return { ok: true, value: [{ uuid: "f9f18cc34c4a8bc1", page: [{ uuid: "d32538a3eadedf41", name: "P1" }] }] }; },',
     '  },',
     '};',
   ].join('\n');
@@ -1828,13 +1834,20 @@ s.test('readback 源码：schTexts 分组真的调用 getAll + 逐条单 id getP
   H.ok(calls.includes('schText.getAll'), '必须调用 SCH_PrimitiveText.getAll');
   H.ok(calls.includes('schComp.getAll'), '必须调用 SCH_PrimitiveComponent.getAll 找 sheet 图框');
   H.ok(calls.includes('pagesInfo'), '必须调用 getAllSchematicPagesInfo 取页面数量');
+  // P3.14：必须在 invoke 内自激活目标图页，且激活先于 getAll（否则 canvas 读到的是别的文档）
+  H.ok(calls.includes('openDocument:d32538a3eadedf41'), 'P3.14 必须 openDocument 目标图页');
+  H.ok(calls.includes('activateDocument:tab-d32538a3eadedf41'), 'P3.14 必须 activateDocument 目标图页');
+  H.ok(calls.indexOf('activateDocument:tab-d32538a3eadedf41') < calls.indexOf('schText.getAll'), '激活必须先于 schText.getAll');
+  H.ok(calls.indexOf('activateDocument:tab-d32538a3eadedf41') < calls.indexOf('schComp.getAll'), '激活必须先于 schComp.getAll');
+  H.eq(out.schTexts.activateError, null, '自激活成功不应有 activateError');
+  H.eq(out.schTexts.opActivated, true, 'op 级激活事实单独记录');
   const bboxCalls = calls.filter((c) => c.startsWith('bbox:'));
   H.eq(bboxCalls.length, texts.length + 1, '每条文本一次 + 图框一次');
   for (const c of bboxCalls) {
     const ids = JSON.parse(c.slice(5));
     H.eq(ids.length, 1, `getPrimitivesBBox 必须一次只传一个 id（多 id 是并集），实际 ${c}`);
   }
-  H.eq(out.schTexts.activated, true, '激活证据必须原样带回');
+  H.eq(out.schTexts.activated, true, 'P3.14：activated 取自 invoke 内自激活成功');
   H.eq(out.schTexts.pageUuid, 'd32538a3eadedf41', '图页 uuid 必须原样带回');
   H.eq(out.schTexts.texts.length, 5, '文本条数如实');
   H.eq(out.schTexts.sheetFrames.length, 1, '只有 componentType=sheet 的图框进结果（part 必须被筛掉）');
@@ -1844,6 +1857,101 @@ s.test('readback 源码：schTexts 分组真的调用 getAll + 逐条单 id getP
   H.eq(s.items.length, 5, '规范化后条数一致');
   H.eq(s.page.rect.x2, 1170, '页面边界来自图框真实 bbox');
   H.eq(s.items[0].bbox.x2, 527.4689788818359, '逐条 bbox 必须是单 id 查询结果');
+});
+
+// ---- P3.14：schTexts 必须在 readback invoke 内自激活目标图页（op 级激活不跨 invoke 保持 canvas 激活）
+s.test('P3.14 readback：canvas 只读激活页 —— 自激活成功才拿到 page.rect（移除自激活即红）', () => {
+  // 桩模拟真实客户端：getAll/getPrimitivesBBox 只在目标图页被 activateDocument 后才返回数据，
+  // 否则 sch_PrimitiveComponent.getAll 抛 DOCUMENT_NOT_ACTIVE、sch_PrimitiveText.getAll 静默返回 []。
+  // 源码若漏掉 invoke 内自激活（变异），activeDoc 始终为 null → rect=null / available=false → 本用例红。
+  const texts = FAKE_SCH_TEXTS.texts;
+  const bboxMap = {};
+  for (const b of FAKE_SCH_TEXTS.bboxes) bboxMap[b.id] = b.bbox;
+  const comps = [{ id: 'frame-1', componentType: 'sheet', bbox: { minX: 0, minY: 0, maxX: 1170, maxY: 825 } }];
+  const stub = [
+    'const texts = JSON.parse(process.env.P310_TEXTS);',
+    'const bboxMap = JSON.parse(process.env.P310_BBOX);',
+    'const comps = JSON.parse(process.env.P310_COMPS);',
+    'const PAGE = "d32538a3eadedf41";',
+    'let activeDoc = null;',
+    'const mk = (o) => { const r = {}; for (const [k, v] of Object.entries(o)) { const name = k === "id" ? "getState_PrimitiveId" : "getState_" + k[0].toUpperCase() + k.slice(1); r[name] = () => v; } return r; };',
+    'const eda = {',
+    '  dmt_EditorControl: {',
+    '    openDocument: async (uuid) => ({ ok: true, value: "tab-" + uuid }),',
+    '    waitForDocumentReady: async () => ({ ok: true, value: true }),',
+    '    activateDocument: async (tab) => { activeDoc = String(tab).replace("tab-", ""); return { ok: true, value: true }; },',
+    '  },',
+    '  sch_PrimitiveText: { getAll: async () => ({ ok: true, value: activeDoc === PAGE ? texts.map(mk) : [] }) },',
+    '  sch_PrimitiveComponent: { getAll: async () => { if (activeDoc !== PAGE) throw Object.assign(new Error("获取所有器件失败。请先调用 dmt_EditorControl.openDocument 激活目标图页"), { code: "DOCUMENT_NOT_ACTIVE" }); return { ok: true, value: comps.map(mk) }; } },',
+    '  sch_Primitive: { getPrimitivesBBox: async (ids) => { if (activeDoc !== PAGE || !Array.isArray(ids) || ids.length !== 1) return { ok: true, value: undefined }; const id = ids[0]; const box = bboxMap[id] || comps.filter((c) => c.id === id).map((c) => c.bbox)[0]; return { ok: true, value: box }; } },',
+    '  dmt_Schematic: {',
+    '    getSchematicPageInfo: async () => ({ ok: true, value: JSON.parse(process.env.P310_PAGEINFO) }),',
+    '    getAllSchematicPagesInfo: async () => ({ ok: true, value: [JSON.parse(process.env.P310_PAGEINFO)] }),',
+    '  },',
+    '};',
+  ].join('\n');
+  const modPath = path.join(H.SKILLS, 'pcb-exec', 'scripts', 'client', 'readback.js');
+  const code = [
+    `const readback = require(${JSON.stringify(modPath)});`,
+    stub,
+    'const src = readback.source({ groups: ["schTexts"], pageUuid: "d32538a3eadedf41", pageName: "P1", schUuid: "f9f18cc34c4a8bc1", activated: true });',
+    "const fn = new Function('eda', 'return (async () => {' + src + '})();');",
+    'fn(eda).then((v) => process.stdout.write(JSON.stringify(v)), (e) => process.stdout.write(JSON.stringify({ __error: String((e && e.message) || e) })));',
+  ].join('\n');
+  const res = cp.spawnSync(process.execPath, ['-e', code], {
+    encoding: 'utf8',
+    env: Object.assign({}, process.env, {
+      P310_TEXTS: JSON.stringify(texts), P310_BBOX: JSON.stringify(bboxMap),
+      P310_COMPS: JSON.stringify(comps), P310_PAGEINFO: JSON.stringify(FAKE_SCH_TEXTS.pageInfo),
+    }),
+  });
+  H.eq(res.status, 0, `子进程应正常退出：${res.stderr}`);
+  const out = JSON.parse(res.stdout);
+  H.eq(out.schTexts.activated, true, 'invoke 内自激活成功 → activated=true');
+  H.eq(out.schTexts.activateError, null, '自激活成功无 activateError');
+  const s = SCH_TEXTS.normalize(out.schTexts);
+  H.eq(s.available, true, '自激活后证据可用');
+  H.ok(s.page.rect, '自激活后必须拿到 page.rect（变异移除自激活则此处红）');
+  H.eq(s.page.rect.x2, 1170, '页面边界来自图框真实 bbox');
+  H.eq(s.summary.pageRectAvailable, true, '统计如实');
+});
+
+s.test('P3.14 readback：invoke 内激活失败 → fail-closed（activated=false，available=false，不伪造 rect）', () => {
+  // openDocument 抛错 → 自激活失败 → 不得继续 getAll 伪造空结果当"没有文本/没有图框"。
+  const stub = [
+    'const calls = [];',
+    'const eda = {',
+    '  dmt_EditorControl: {',
+    '    openDocument: async (uuid) => { calls.push("openDocument:" + uuid); throw Object.assign(new Error("文档不存在"), { code: "INVALID_PARAM" }); },',
+    '    waitForDocumentReady: async () => ({ ok: true, value: true }),',
+    '    activateDocument: async () => ({ ok: true, value: true }),',
+    '  },',
+    '  sch_PrimitiveText: { getAll: async () => { calls.push("schText.getAll"); return { ok: true, value: [] }; } },',
+    '  sch_PrimitiveComponent: { getAll: async () => { calls.push("schComp.getAll"); return { ok: true, value: [] }; } },',
+    '  sch_Primitive: { getPrimitivesBBox: async () => ({ ok: true, value: undefined }) },',
+    '  dmt_Schematic: { getAllSchematicPagesInfo: async () => ({ ok: true, value: [] }) },',
+    '};',
+  ].join('\n');
+  const modPath = path.join(H.SKILLS, 'pcb-exec', 'scripts', 'client', 'readback.js');
+  const code = [
+    `const readback = require(${JSON.stringify(modPath)});`,
+    stub,
+    'const src = readback.source({ groups: ["schTexts"], pageUuid: "d32538a3eadedf41", activated: true });',
+    "const fn = new Function('eda', 'return (async () => {' + src + '})();');",
+    'fn(eda).then((v) => { v.__calls = calls; process.stdout.write(JSON.stringify(v)); }, (e) => process.stdout.write(JSON.stringify({ __error: String((e && e.message) || e) })));',
+  ].join('\n');
+  const res = cp.spawnSync(process.execPath, ['-e', code], { encoding: 'utf8' });
+  H.eq(res.status, 0, `子进程应正常退出：${res.stderr}`);
+  const out = JSON.parse(res.stdout);
+  H.eq(out.schTexts.activated, false, '激活失败 → activated=false');
+  H.ok(out.schTexts.activateError, '必须记录 activateError');
+  H.eq(out.schTexts.activateError.code, 'INVALID_PARAM', 'activateError 码如实');
+  H.ok(!(out.__calls || []).includes('schText.getAll'), '激活失败后不得继续 getAll 伪造空结果');
+  H.ok(!(out.__calls || []).includes('schComp.getAll'), '激活失败后不得继续 schComp.getAll');
+  const s = SCH_TEXTS.normalize(out.schTexts);
+  H.eq(s.available, false, '激活失败 → fail-closed');
+  H.eq(s.notAvailable, 'schTexts', 'notAvailable 点名');
+  H.eq(s.page, null, '不得伪造 page.rect');
 });
 
 // ---- P3.11：机械实测证据导出（fixture 逐字段抄自 2026-12-16 真机只读采样 p311-mech-probe）
