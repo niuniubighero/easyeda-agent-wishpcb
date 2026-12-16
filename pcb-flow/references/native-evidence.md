@@ -28,6 +28,7 @@
       route-result.json
       board-outline.json
       silkscreen.json
+      sch-texts.json
       project-export.json
     review/
       sch-review.json

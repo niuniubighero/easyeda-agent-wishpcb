@@ -285,8 +285,89 @@ function defaultSilkscreen() {
   });
 }
 
-function defaultValue(op, code) {
-  const values = envJson('FAKE_CLI_VALUES', {});
+/**
+ * defaultSchTexts — 逐字段抄 2026-12-16 真机只读采样（合成工程 p310-schtexts，lceda-pro 4.1.128）。
+ * A4 图页 1170×825（单位 0.01inch = 10mil），5 条自由文本，其中：
+ *   - MID/OVERLAP 两条 bbox 真实相交（重叠样本）
+ *   - EDGE 的 bbox maxX=1294.996 > 页面 1170（裁切样本）
+ *   - ROT90 rotation=90、CENTERED alignMode=5，用来证明 bbox 已含旋转与对齐
+ */
+function defaultSchTexts() {
+  const txt = (id, content, x, y, rotation, fontSize, alignMode) => ({
+    id,
+    primitiveType: 'Text',
+    content,
+    x,
+    y,
+    rotation,
+    fontSize,
+    fontName: null,
+    textColor: null,
+    bold: null,
+    italic: null,
+    underLine: null,
+    alignMode,
+  });
+  const texts = [
+    txt('fa317fc9a0fc245a', 'P310 MID TEXT', 400, 500, 0, 20, 3),
+    txt('0a70557b7d022b1a', 'P310 OVERLAP', 405, 502, 0, 20, 3),
+    txt('330707b8606efbaf', 'P310 EDGE TEXT', 1150, 800, 0, 20, 3),
+    txt('ba320537863507ca', 'P310 ROT90', 700, 300, 90, 20, 3),
+    txt('eb350e7cf204cdf3', 'P310 CENTERED', 700, 600, 0, 20, 5),
+  ];
+  const bb = (id, minX, minY, maxX, maxY) => ({ id, bbox: { minX, minY, maxX, maxY }, undefinedResult: false });
+  const bboxes = [
+    bb('fa317fc9a0fc245a', 400, 500, 527.4689788818359, 520),
+    bb('0a70557b7d022b1a', 405, 502, 533.4778594970703, 522),
+    bb('330707b8606efbaf', 1150, 800, 1294.996078491211, 820),
+    bb('ba320537863507ca', 680, 300, 700, 402.1957550048828),
+    bb('eb350e7cf204cdf3', 628.9639739990234, 590, 771.0360260009766, 610),
+  ];
+  const titleBlockData = {
+    Symbol: { showTitle: false, showValue: false, value: 'Drawing-Symbol_A4' },
+    Size: { showTitle: null, showValue: null, value: 'A4' },
+    Width: { showTitle: null, showValue: null, value: 1170 },
+    Height: { showTitle: null, showValue: null, value: 825 },
+    Border: { showTitle: null, showValue: null, value: '1' },
+  };
+  const pageInfo = {
+    itemType: 'Schematic Page',
+    uuid: 'd32538a3eadedf41',
+    name: 'P1',
+    parentSchematicUuid: 'f9f18cc34c4a8bc1',
+    showTitleBlock: false,
+    titleBlockData,
+  };
+  return envJson('FAKE_CLI_SCH_TEXTS', {
+    source: 'SCH_PrimitiveText.getAll + SCH_Primitive.getPrimitivesBBox + SCH_PrimitiveComponent.getAll(componentType=sheet) + DMT_Schematic.getSchematicPageInfo/getAllSchematicPagesInfo',
+    pageUuid: 'd32538a3eadedf41',
+    pageName: 'P1',
+    schematicUuid: 'f9f18cc34c4a8bc1',
+    activated: true,
+    texts,
+    textError: null,
+    textUndefined: false,
+    bboxes,
+    bboxError: null,
+    sheetFrames: [{
+      id: 'ba4c29f3ab175a86',
+      componentType: 'sheet',
+      name: '',
+      symbolName: 'Drawing-Symbol_A4',
+      x: 0,
+      y: 0,
+      otherProperty: { Size: 'A4', Width: '1170', Height: '825', Border: '1', 'Title Block Position': '3' },
+      bbox: { minX: 0, minY: 0, maxX: 1170, maxY: 825 },
+    }],
+    sheetError: null,
+    pageInfo,
+    pageInfoError: null,
+    pagesInfo: [pageInfo],
+    pagesInfoError: null,
+  });
+}
+
+function defaultValue(op, code) {  const values = envJson('FAKE_CLI_VALUES', {});
   if (Object.prototype.hasOwnProperty.call(values, op)) return values[op];
   switch (op) {
     case 'identity.snapshot': return defaultIdentity();
@@ -304,6 +385,7 @@ function defaultValue(op, code) {
       };
       if (/boardOutline/.test(groupsRaw)) rb.boardOutline = defaultBoardOutline();
       if (/silkscreen/.test(groupsRaw)) rb.silkscreen = defaultSilkscreen();
+      if (/schTexts/.test(groupsRaw)) rb.schTexts = defaultSchTexts();
       return rb;
     }
     case 'pcb.importChanges': return { imported: true };
@@ -390,4 +472,4 @@ function main() {
 }
 
 if (require.main === module) main();
-module.exports = { DOCS, defaultIdentity, defaultRouteManual, routeManualRouted, defaultBoardOutline, defaultCopper, defaultSilkscreen };
+module.exports = { DOCS, defaultIdentity, defaultRouteManual, routeManualRouted, defaultBoardOutline, defaultCopper, defaultSilkscreen, defaultSchTexts };

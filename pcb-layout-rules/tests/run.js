@@ -1905,5 +1905,155 @@ s.test('aesthetics：接口缺 1 脚标识 → A008', () => {
   H.hasCode(runAesthetics(files).json.findings, 'A008', '接口标识必须拦', 'error');
 });
 
+// ---- P3.10：A003 消费真实原理图文本证据（fixture 逐字段抄自 2026-12-16 真机采样 p310-schtexts）
+const SCH_TEXTS_LIB = require('../../pcb-exec/scripts/lib/sch-texts');
+const FAKE_SCH_TEXTS_RAW = () => require('../../pcb-exec/tests/lib/fake-cli').defaultSchTexts();
+/** 真实证据 = 真机采样 payload 过一遍真实规范化层，保证字段与生产路径完全一致。 */
+const realSchTexts = (over = {}) => Object.assign(SCH_TEXTS_LIB.normalize(FAKE_SCH_TEXTS_RAW()), over);
+const schTextFiles = (ev) => goodAestheticFiles({ 'exec/sch-texts.json': ev });
+const a3Of = (r) => ((r.json && r.json.findings) || []).filter((f) => f.code === 'A003');
+
+s.test('A003：真实采样证据 → 如实命中真实重叠与真实裁切', () => {
+  const r = runAesthetics(schTextFiles(realSchTexts()));
+  const a3 = a3Of(r);
+  // 采样里 MID(400..527.469, 500..520) 与 OVERLAP(405..533.478, 502..522) 真实相交
+  const ov = a3.filter((f) => /包围盒重叠/.test(f.msg));
+  H.eq(ov.length, 1, `真实样本只有 1 对重叠，实际 ${JSON.stringify(a3.map((f) => f.msg))}`);
+  H.ok(/P310 MID TEXT/.test(ov[0].msg) && /P310 OVERLAP/.test(ov[0].msg), '重叠消息必须点名两条真实文本');
+  H.ok(ov[0].overlap && ov[0].overlap.x1 === 405 && ov[0].overlap.y1 === 502, '应给出真实相交矩形');
+  // EDGE 的真实 bbox maxX=1294.996078491211 > 页面 1170 → 真实裁切
+  const clip = a3.filter((f) => /裁切/.test(f.msg));
+  H.eq(clip.length, 1, '真实样本只有 1 条被裁切');
+  H.ok(/P310 EDGE TEXT/.test(clip[0].msg), '裁切消息必须点名真实文本');
+  H.ok(Math.abs(clip[0].overflow.right - (1294.996078491211 - 1170)) < 1e-6, '超出量必须是真实数字，不四舍五入到失真');
+  H.ok(/componentType='sheet'/.test(clip[0].pageRectSource || ''), '必须标明页面边界来源');
+  H.eq(a3.length, 2, `不该有多余的 A003：${JSON.stringify(a3.map((f) => f.msg))}`);
+});
+
+s.test('A003：真实采样的不相交子集 → 不报重叠也不报裁切', () => {
+  const ev = realSchTexts();
+  // MID / ROT90 / CENTERED 三条真实样本互不相交且都在页内
+  ev.items = ev.items.filter((i) => ['P310 MID TEXT', 'P310 ROT90', 'P310 CENTERED'].includes(i.text));
+  ev.summary.itemCount = ev.items.length;
+  const a3 = a3Of(runAesthetics(schTextFiles(ev)));
+  H.eq(a3.length, 0, `不相交且在页内不该报 A003：${JSON.stringify(a3)}`);
+});
+
+s.test('A003：available=false → 阻断，且不退回旧结构消费', () => {
+  const ev = realSchTexts({ available: false, notAvailable: 'schTexts', reason: '未确认已激活目标原理图页：空结果不可信' });
+  // 同时塞一份"看着能过"的旧结构字段：退回旧结构就会假绿
+  ev.page = Object.assign({}, ev.page, { x1: 0, y1: 0, x2: 100, y2: 100 });
+  ev.items = [{ text: 'A', bbox: { x1: 1, y1: 1, x2: 9, y2: 9 } }];
+  const f = H.hasCode(runAesthetics(schTextFiles(ev)).json.findings, 'A003', '不可用必须阻断', 'error');
+  H.ok(/不可用/.test(f.msg) && /激活/.test(f.msg), `消息应带真实原因，实际「${f.msg}」`);
+});
+
+s.test('A003：文件损坏 / 未知 schema / units 不对 / items 非数组 → 一律阻断', () => {
+  const bad = H.hasCode(runAesthetics(schTextFiles('{ 这不是 JSON')).json.findings, 'A003', '损坏必须阻断', 'error');
+  H.ok(/损坏/.test(bad.msg), `应说明损坏，实际「${bad.msg}」`);
+  const unknown = H.hasCode(runAesthetics(schTextFiles(realSchTexts({ schema: 'pcb-exec/sch-texts/9' }))).json.findings, 'A003', '未知 schema 必须阻断', 'error');
+  H.ok(/不认识/.test(unknown.msg) && /sch-texts\/9/.test(unknown.msg), '应点名不认识的 schema');
+  const units = H.hasCode(runAesthetics(schTextFiles(realSchTexts({ units: 'mil' }))).json.findings, 'A003', '单位不是 0.01inch 必须阻断', 'error');
+  H.ok(/0\.01inch/.test(units.msg), '应写明原理图单位');
+  const items = H.hasCode(runAesthetics(schTextFiles(realSchTexts({ items: {} }))).json.findings, 'A003', 'items 非数组必须阻断', 'error');
+  H.ok(/items/.test(items.msg), '应点名 items');
+});
+
+s.test('A003：缺 exec/sch-texts.json → 保持原「缺证据」语义', () => {
+  const files = goodAestheticFiles();
+  delete files['exec/sch-texts.json'];
+  const f = H.hasCode(runAesthetics(files).json.findings, 'A003', '缺证据必须阻断', 'error');
+  H.ok(/缺原理图文本/.test(f.msg), `应保持原缺证据语义，实际「${f.msg}」`);
+});
+
+s.test('A003：无 schema 的旧 sch-texts.json 仍按旧结构兼容消费', () => {
+  // 旧结构：page + items[].bbox，没有 schema/available/units —— 行为必须与升级前一致
+  const clean = goodAestheticFiles(); // 默认就是旧结构且干净
+  H.eq(a3Of(runAesthetics(clean)).length, 0, '旧结构干净样本不该被新校验拦');
+  const overlap = goodAestheticFiles({ 'exec/sch-texts.json': { page: { x1: 0, y1: 0, x2: 100, y2: 100 }, items: [{ text: 'A', bbox: { x1: 0, y1: 0, x2: 10, y2: 10 } }, { text: 'B', bbox: { x1: 5, y1: 5, x2: 15, y2: 15 } }] } });
+  H.hasCode(runAesthetics(overlap).json.findings, 'A003', '旧结构重叠仍要拦', 'error');
+  const clip = goodAestheticFiles({ 'exec/sch-texts.json': { page: { x1: 0, y1: 0, x2: 100, y2: 100 }, items: [{ text: 'A', bbox: { x1: 90, y1: 90, x2: 120, y2: 99 } }] } });
+  H.hasCode(runAesthetics(clip).json.findings, 'A003', '旧结构裁切仍要拦', 'error');
+});
+
+s.test('A003：单项 bbox 缺失 / getError / 退化 → 该项报「未获取」并阻断', () => {
+  const ev = realSchTexts();
+  ev.items = ev.items.filter((i) => i.text === 'P310 MID TEXT');
+  ev.summary.itemCount = 1;
+  ev.items[0].bbox = null;
+  ev.items[0].getError = { bbox: 'getPrimitivesBBox 返回 undefined（激活文档非原理图页 / id 不存在），bbox 未获取' };
+  ev.summary.itemsMissingBBox = 1;
+  const f = H.hasCode(runAesthetics(schTextFiles(ev)).json.findings, 'A003', 'bbox 未获取必须阻断', 'error');
+  H.ok(/包围盒未获取/.test(f.msg), `应说明未获取，实际「${f.msg}」`);
+  H.ok(/不得按字数/.test(f.fix || ''), '修复建议必须禁止估算文本宽高');
+  H.eq(f.id, 'fa317fc9a0fc245a', '应点名是哪一条文本');
+  // 退化 bbox（零宽）同样不得参与判定
+  const deg = realSchTexts();
+  deg.items = deg.items.filter((i) => i.text === 'P310 MID TEXT');
+  deg.items[0].bbox = { x1: 400, y1: 500, x2: 400, y2: 520, source: 'SCH_Primitive.getPrimitivesBBox' };
+  const g = H.hasCode(runAesthetics(schTextFiles(deg)).json.findings, 'A003', '退化 bbox 必须阻断', 'error');
+  H.ok(/未获取/.test(g.msg), '退化 bbox 按未获取处理');
+});
+
+s.test('A003：页面边界未获取 → 裁切子项报「无法判定」并阻断，不静默跳过', () => {
+  const ev = realSchTexts();
+  ev.page = Object.assign({}, ev.page, { rect: null, rectSource: null, reason: "未找到 componentType='sheet' 的图框图元；titleBlockData 只给宽高不给原点，不用 (0,0,W,H) 猜" });
+  ev.summary.pageRectAvailable = false;
+  const a3 = a3Of(runAesthetics(schTextFiles(ev)));
+  const clip = a3.filter((f) => /无法判定文本是否被裁切/.test(f.msg));
+  H.eq(clip.length, 1, `页面边界缺失必须报无法判定，实际 ${JSON.stringify(a3.map((f) => f.msg))}`);
+  H.ok(/componentType='sheet'/.test(clip[0].pageReason || ''), '应带真实原因');
+  H.ok(/不得用固定图纸尺寸/.test(clip[0].fix || ''), '修复建议必须禁止猜尺寸');
+  // 重叠判定不受影响：真实重叠对仍要报
+  H.eq(a3.filter((f) => /包围盒重叠/.test(f.msg)).length, 1, '页面边界缺失不该顺带放过重叠');
+});
+
+s.test('A003：文本证据只覆盖 1/3 页 → 其余页判不了，必须阻断', () => {
+  const ev = realSchTexts();
+  ev.items = ev.items.filter((i) => ['P310 MID TEXT', 'P310 ROT90', 'P310 CENTERED'].includes(i.text));
+  ev.summary = Object.assign({}, ev.summary, { itemCount: 3, pageCount: 3, coveredPageCount: 1 });
+  ev.page = Object.assign({}, ev.page, { pageCount: 3, coveredPageCount: 1 });
+  const f = H.hasCode(runAesthetics(schTextFiles(ev)).json.findings, 'A003', '覆盖不全必须阻断', 'error');
+  H.ok(/1\/3/.test(f.msg), `应写明覆盖比例，实际「${f.msg}」`);
+  H.eq(f.pageCount, 3, '应带真实页数');
+});
+
+s.test('A003：网格重叠判定与朴素两两判定等价（不得漏对、不得重复）', () => {
+  // 构造 14 条文本：同格相邻对、跨格长条、远距离对、完全包含、只共边（不算重叠）
+  const rects = [
+    { x1: 10, y1: 10, x2: 30, y2: 30 },     // 0 与 1 相交
+    { x1: 20, y1: 20, x2: 40, y2: 40 },     // 1
+    { x1: 500, y1: 500, x2: 520, y2: 520 }, // 2 远距离，与 3 相交
+    { x1: 510, y1: 510, x2: 530, y2: 530 }, // 3
+    { x1: 100, y1: 100, x2: 900, y2: 110 }, // 4 跨多格长条，与 5 相交
+    { x1: 880, y1: 105, x2: 910, y2: 130 }, // 5
+    { x1: 200, y1: 200, x2: 300, y2: 300 }, // 6 完全包含 7
+    { x1: 220, y1: 220, x2: 240, y2: 240 }, // 7
+    { x1: 300, y1: 300, x2: 320, y2: 320 }, // 8 与 6 只共边 → 不算重叠
+    { x1: 700, y1: 700, x2: 720, y2: 720 }, // 9 孤立
+    { x1: 705, y1: 705, x2: 715, y2: 715 }, // 10 与 9 相交（被包含）
+    { x1: 50, y1: 400, x2: 60, y2: 410 },   // 11 孤立
+    { x1: 55, y1: 405, x2: 65, y2: 415 },   // 12 与 11 相交
+    { x1: 60, y1: 410, x2: 70, y2: 420 },   // 13 与 12 相交，与 11 只共点 → 不算
+  ];
+  const naive = [];
+  for (let i = 0; i < rects.length; i += 1) {
+    for (let j = i + 1; j < rects.length; j += 1) {
+      const a = rects[i]; const b = rects[j];
+      if (a.x1 < b.x2 && b.x1 < a.x2 && a.y1 < b.y2 && b.y1 < a.y2) naive.push(`${i}:${j}`);
+    }
+  }
+  const ev = realSchTexts();
+  ev.items = rects.map((b, i) => ({ id: `t${i}`, text: `T${i}`, pageUuid: 'd32538a3eadedf41', x: b.x1, y: b.y1, heightUnits: 20, rotation: 0, alignMode: 3, fontName: null, bbox: Object.assign({ source: 'SCH_Primitive.getPrimitivesBBox' }, b), clipped: null, getError: null }));
+  ev.summary = Object.assign({}, ev.summary, { itemCount: rects.length, itemsMissingBBox: 0, itemsWithGetError: 0 });
+  const a3 = a3Of(runAesthetics(schTextFiles(ev))).filter((f) => /包围盒重叠/.test(f.msg));
+  const got = a3.map((f) => {
+    const i = Number(String(f.pair[0]).slice(1)); const j = Number(String(f.pair[1]).slice(1));
+    return `${Math.min(i, j)}:${Math.max(i, j)}`;
+  }).sort();
+  H.eq(JSON.stringify(got), JSON.stringify(naive.slice().sort()), `网格结果必须与朴素两两判定完全一致；朴素=${JSON.stringify(naive)} 网格=${JSON.stringify(got)}`);
+  H.eq(a3.length, new Set(got).size, '同一对不得重复报');
+});
+
 module.exports = s;
 if (require.main === module) process.exit(s.runAll() ? 1 : 0);

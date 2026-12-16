@@ -13,7 +13,7 @@ const SCHEMA = 'pcb-exec/plan/1';
 const STRATEGIES = ['manual-assisted', 'auto'];
 
 const READBACK_GROUPS = {
-  'sch.exportEvidence': ['schDrc', 'netlist'],
+  'sch.exportEvidence': ['schDrc', 'netlist', 'schTexts'],
   'pcb.dump': ['copper'],
   'pcb.exportEvidence': ['pcbDrc', 'netlist', 'copper', 'designRules', 'boardOutline', 'silkscreen'],
 };
@@ -26,6 +26,7 @@ const GROUP_CAPS = {
   designRules: ['designRules'],
   boardOutline: ['boardOutline'],
   silkscreen: ['silkscreen'],
+  schTexts: ['schTexts'],
 };
 
 const OPERATIONS = {

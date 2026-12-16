@@ -97,6 +97,11 @@ line 按 `width/2` 外扩两端点包围盒；arc 因无几何证据**不判**�
 `not-covered`），外形/`diameter`/`width` 缺失一律判「无法判定」并阻断，**不退回中心点、
 不把 null 当 0**；A006 在丝印有项而 `exec/copper.json` 缺失或 `pads` 非数组时报「缺铜证据」
 阻断；A007 对 `layer` 未知的丝印项报「层未获取」阻断，不默认当顶层放行。
+**A003 消费 `exec/sch-texts.json`（schema `pcb-exec/sch-texts/1`）的真实文本 bbox 与图页边界**：
+重叠用真实 bbox + 空间网格两两判定，裁切用 `componentType='sheet'` 图框的真实 bbox；
+bbox 缺失/退化、图页边界未获取、文本证据只覆盖部分图页，一律判「无法判定」并阻断，
+**不按字数×字号估算文本宽高、不用固定图纸尺寸猜原点**；单位是 0.01inch（1 单位 = 10mil），
+不与 PCB 的 mil 混用；无 schema 的旧文件保持既有兼容消费。
 
 ## 工作流程
 

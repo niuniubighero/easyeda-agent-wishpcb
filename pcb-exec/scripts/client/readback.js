@@ -346,6 +346,142 @@ try {
     };
   }
 
+  if (groups.has('schTexts')) {
+    // 原理图自由文本 = SCH_PrimitiveText（canvas 系 API）。2026-12-16 真机只读实测（4.1.128）：
+    //  1) getAll() 只返回**当前激活图页**的文本，且激活的不是原理图页时**静默返回 []**（不报错）——
+    //     与 findPrimitives({types:['Pad']}) 那个坑同类，所以 op 层必须把"已激活目标图页"的证据一起带进来。
+    //  2) 逐条 bbox 只能靠 SCH_Primitive.getPrimitivesBBox([单个 id])；传多个 id 得到的是**并集**
+    //     （实测 [t1,t3] → {400..1294.996, 500..820}）。
+    //  3) getPrimitivesBBox 在"激活文档不是原理图页 / id 不存在 / 空数组"时返回 **undefined**（不报错），
+    //     必须把 undefined 与"bbox 是 0 尺寸"区分开。
+    //  4) 图页边界的权威来源是 componentType==='sheet' 的图框图元（实测 bbox 0,0-1170,825），
+    //     与 DMT_Schematic.getSchematicPageInfo().titleBlockData 的 Width/Height（1170/825，A4）互相印证；
+    //     titleBlockData 只给宽高不给原点，所以它只作交叉校验，不用来"猜"页面矩形。
+    //  单位：原理图坐标系是 0.01inch（1 单位 = 10mil），见 ISCH_PrimitiveBBox / TSchBase 的 doc 说明。
+    const stt = (o, n) => { try { return typeof o[n] === 'function' ? o[n]() : undefined; } catch (e) { return { __error: String(e && e.message || e) }; } };
+
+    let texts = [];
+    let textError = null;
+    let textUndefined = false;
+    try {
+      const v = await call(eda.sch_PrimitiveText.getAll());
+      if (v === undefined) { textUndefined = true; textError = { code: 'UNDEFINED_RESULT', message: 'sch_PrimitiveText.getAll 返回 undefined（当前激活文档可能不是原理图页）' }; } else texts = arr(v);
+    } catch (e) {
+      textError = { code: e.code || e.name || 'CLIENT_ERROR', message: String(e && e.message || e) };
+    }
+
+    const mapSchText = (o) => ({
+      id: stt(o, 'getState_PrimitiveId'),
+      primitiveType: stt(o, 'getState_PrimitiveType'),
+      content: stt(o, 'getState_Content'),
+      x: stt(o, 'getState_X'),
+      y: stt(o, 'getState_Y'),
+      rotation: stt(o, 'getState_Rotation'),
+      fontSize: stt(o, 'getState_FontSize'),
+      fontName: stt(o, 'getState_FontName'),
+      textColor: stt(o, 'getState_TextColor'),
+      bold: stt(o, 'getState_Bold'),
+      italic: stt(o, 'getState_Italic'),
+      underLine: stt(o, 'getState_UnderLine'),
+      alignMode: stt(o, 'getState_AlignMode'),
+    });
+
+    // 逐条 bbox（一次一个 id；多 id 是并集，不能用于逐条判定）
+    const bboxes = [];
+    let bboxError = null;
+    if (eda.sch_Primitive && typeof eda.sch_Primitive.getPrimitivesBBox === 'function') {
+      for (const t of texts) {
+        const id = stt(t, 'getState_PrimitiveId');
+        if (typeof id !== 'string') continue;
+        try {
+          const v = await call(eda.sch_Primitive.getPrimitivesBBox([id]));
+          bboxes.push({ id, bbox: v === undefined ? null : v, undefinedResult: v === undefined });
+        } catch (e) {
+          bboxes.push({ id, bbox: null, error: { code: e.code || e.name || 'CLIENT_ERROR', message: String(e && e.message || e) } });
+        }
+      }
+    } else {
+      bboxError = { code: 'UNSUPPORTED', message: '当前安装版没有 SCH_Primitive.getPrimitivesBBox，文本 bbox 不可用' };
+    }
+
+    // 图页边界：componentType==='sheet' 的图框图元
+    const sheetFrames = [];
+    let sheetError = null;
+    try {
+      const comps = arr(await call(eda.sch_PrimitiveComponent.getAll()));
+      for (const c of comps) {
+        if (stt(c, 'getState_ComponentType') !== 'sheet') continue;
+        const id = stt(c, 'getState_PrimitiveId');
+        const rec = {
+          id,
+          componentType: 'sheet',
+          name: stt(c, 'getState_Name'),
+          symbolName: (stt(c, 'getState_Component') || {}).name || null,
+          x: stt(c, 'getState_X'),
+          y: stt(c, 'getState_Y'),
+          otherProperty: stt(c, 'getState_OtherProperty'),
+          bbox: null,
+        };
+        if (typeof id === 'string' && eda.sch_Primitive && typeof eda.sch_Primitive.getPrimitivesBBox === 'function') {
+          try {
+            const v = await call(eda.sch_Primitive.getPrimitivesBBox([id]));
+            rec.bbox = v === undefined ? null : v;
+            rec.bboxUndefined = v === undefined;
+          } catch (e) {
+            rec.bboxError = { code: e.code || e.name || 'CLIENT_ERROR', message: String(e && e.message || e) };
+          }
+        }
+        sheetFrames.push(rec);
+      }
+    } catch (e) {
+      sheetError = { code: e.code || e.name || 'CLIENT_ERROR', message: String(e && e.message || e) };
+    }
+
+    // 图页属性（页面数量 + 标题栏宽高，交叉校验用；DMT 系不依赖激活文档）
+    let pageInfo = null;
+    let pageInfoError = null;
+    if (args.pageUuid && eda.dmt_Schematic && typeof eda.dmt_Schematic.getSchematicPageInfo === 'function') {
+      try {
+        const v = await call(eda.dmt_Schematic.getSchematicPageInfo(args.pageUuid));
+        pageInfo = v === undefined ? null : v;
+        if (v === undefined) pageInfoError = { code: 'UNDEFINED_RESULT', message: 'getSchematicPageInfo(' + args.pageUuid + ') 返回 undefined' };
+      } catch (e) {
+        pageInfoError = { code: e.code || e.name || 'CLIENT_ERROR', message: String(e && e.message || e) };
+      }
+    }
+    let pagesInfo = null;
+    let pagesInfoError = null;
+    if (eda.dmt_Schematic && typeof eda.dmt_Schematic.getAllSchematicPagesInfo === 'function') {
+      try {
+        const v = await call(eda.dmt_Schematic.getAllSchematicPagesInfo());
+        pagesInfo = v === undefined ? null : arr(v);
+        if (v === undefined) pagesInfoError = { code: 'UNDEFINED_RESULT', message: 'getAllSchematicPagesInfo 返回 undefined' };
+      } catch (e) {
+        pagesInfoError = { code: e.code || e.name || 'CLIENT_ERROR', message: String(e && e.message || e) };
+      }
+    }
+
+    out.schTexts = {
+      source: 'SCH_PrimitiveText.getAll + SCH_Primitive.getPrimitivesBBox + SCH_PrimitiveComponent.getAll(componentType=sheet) + DMT_Schematic.getSchematicPageInfo/getAllSchematicPagesInfo',
+      pageUuid: typeof args.pageUuid === 'string' ? args.pageUuid : null,
+      pageName: typeof args.pageName === 'string' ? args.pageName : null,
+      schematicUuid: typeof args.schUuid === 'string' ? args.schUuid : null,
+      // op 层（document.activate 成功）传入；没有它，getAll() 的 0 条不可信
+      activated: args.activated === true,
+      texts: texts.map(mapSchText),
+      textError,
+      textUndefined,
+      bboxes,
+      bboxError,
+      sheetFrames,
+      sheetError,
+      pageInfo,
+      pageInfoError,
+      pagesInfo,
+      pagesInfoError,
+    };
+  }
+
   return out;
 } catch (e) {
   return { ok: false, error: { code: e.code || e.name || 'CLIENT_ERROR', message: String(e && e.message || e) } };

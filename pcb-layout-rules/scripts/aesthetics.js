@@ -38,6 +38,11 @@ function finNum(n) {
   return typeof n === 'number' && Number.isFinite(n);
 }
 
+/** 证据坐标统一保留 3 位小数：客户端 bbox 常带 1294.996078491211 这种长尾，会淹没 finding。 */
+function fmt3(n) {
+  return Number.isFinite(n) ? Number(n.toFixed(3)) : n;
+}
+
 /**
  * 焊盘真实外形矩形（mil，Cartesian）。三级来源，全部拿不到就返回 null（调用方阻断）：
  *   1. `bbox`：findPrimitives({types:['ComponentPad']}) 摘要，客户端权威
@@ -83,6 +88,46 @@ function silkItemBBox(t) {
   return b;
 }
 
+/**
+ * 两两求重叠对（A003 用）。做法与 electrical.js 的 E005 一致：按最大 bbox 边长建均匀网格，
+ * 只在同格内两两比较，避免 O(n²)；返回的下标对已去重并排序，保证结果可复现。
+ * rects 元素必须是 {x1,y1,x2,y2}（已确认可用）。
+ */
+function overlapPairs(rects) {
+  const pairs = [];
+  if (!Array.isArray(rects) || rects.length < 2) return pairs;
+  let cell = 0;
+  for (const r of rects) cell = Math.max(cell, r.x2 - r.x1, r.y2 - r.y1);
+  if (!(cell > 0)) cell = 1;
+  const grid = new Map();
+  for (let i = 0; i < rects.length; i += 1) {
+    const r = rects[i];
+    const cx1 = Math.floor(r.x1 / cell); const cx2 = Math.floor(r.x2 / cell);
+    const cy1 = Math.floor(r.y1 / cell); const cy2 = Math.floor(r.y2 / cell);
+    for (let cx = cx1; cx <= cx2; cx += 1) {
+      for (let cy = cy1; cy <= cy2; cy += 1) {
+        const k = `${cx}:${cy}`;
+        if (!grid.has(k)) grid.set(k, []);
+        grid.get(k).push(i);
+      }
+    }
+  }
+  const seen = new Set();
+  for (const bucket of grid.values()) {
+    for (let a = 0; a < bucket.length; a += 1) {
+      for (let b = a + 1; b < bucket.length; b += 1) {
+        const i = Math.min(bucket[a], bucket[b]); const j = Math.max(bucket[a], bucket[b]);
+        if (i === j) continue;
+        const key = `${i}:${j}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        if (rectsOverlap(rects[i], rects[j])) pairs.push([i, j]);
+      }
+    }
+  }
+  return pairs.sort((p, q) => (p[0] - q[0]) || (p[1] - q[1]));
+}
+
 function bboxOf(points) {
   const xs = points.map((p) => p.x); const ys = points.map((p) => p.y);
   return { x1: Math.min(...xs), y1: Math.min(...ys), x2: Math.max(...xs), y2: Math.max(...ys) };
@@ -102,7 +147,26 @@ function check(opts) {
 
   const schZones = design && design.schematic ? design.schematic.zones : null;
   const schParts = design && design.schematic ? design.schematic.parts : null;
-  const texts = execDir ? readJsonSafe(path.join(execDir, 'sch-texts.json')) : null;
+  // 原理图文本证据（A003）：新 schema `pcb-exec/sch-texts/1` 一旦存在就必须自证可用
+  //（available/units/items/schema），损坏、available=false、单位不对、items 不是数组、
+  // 未知 schema 一律 A003 阻断，**不退回旧结构、不按字数×字号估算文本宽高**。
+  // 没有 schema 字段的旧 sch-texts.json 仍按旧结构消费（向后兼容，行为不变）。
+  const textsFile = execDir ? path.join(execDir, 'sch-texts.json') : null;
+  const textsExists = !!(textsFile && fs.existsSync(textsFile));
+  const textsRaw = textsExists ? readJsonSafe(textsFile) : null;
+  let texts = null;        // 新 schema，已自证可用
+  let textsLegacy = null;  // 旧结构（无 schema 字段）
+  let textsProblem = null;
+  if (textsExists) {
+    if (!textsRaw || typeof textsRaw !== 'object') textsProblem = 'exec/sch-texts.json 损坏或不是对象';
+    else if (textsRaw.schema === 'pcb-exec/sch-texts/1') {
+      if (textsRaw.available !== true) textsProblem = textsRaw.reason || textsRaw.notAvailable || '未说明原因';
+      else if (textsRaw.units !== '0.01inch') textsProblem = `sch-texts.json 的 units=${JSON.stringify(textsRaw.units)}，必须是 "0.01inch"（原理图坐标系 1 单位 = 10mil，不与 PCB 的 mil 混用）`;
+      else if (!Array.isArray(textsRaw.items)) textsProblem = 'sch-texts.json 的 items 不是数组';
+      else texts = textsRaw;
+    } else if (typeof textsRaw.schema === 'string') textsProblem = `不认识的 sch-texts schema ${JSON.stringify(textsRaw.schema)}，只支持 pcb-exec/sch-texts/1`;
+    else textsLegacy = textsRaw;
+  }
   const copper = execDir ? readJsonSafe(path.join(execDir, 'copper.json')) : null;
   const dump = execDir ? readJsonSafe(path.join(execDir, 'pcb-dump.json')) : null;
   // 丝印证据：优先新 schema `pcb-exec/silkscreen/1`（真实 Attribute/String 图元 + bbox +
@@ -182,12 +246,65 @@ function check(opts) {
   }
 
   // A003
-  if (!texts) add('A003', '缺原理图文本包围盒证据（exec/sch-texts.json）', '客户端无法提供 bbox 时严格模式判未知，不猜');
-  else {
-    const boxes = texts.items || texts;
+  if (!textsExists) {
+    add('A003', '缺原理图文本包围盒证据（exec/sch-texts.json）', '运行 sch.exportEvidence --groups schTexts 导出真实文本 bbox；客户端无法提供 bbox 时严格模式判未知，不猜');
+  } else if (textsProblem) {
+    add('A003', `原理图文本证据不可用：${textsProblem}`, '重新导出 exec/sch-texts.json；不得退回旧结构消费，也不得按字数×字号估算文本宽高', { schema: (textsRaw && textsRaw.schema) || null });
+  } else if (texts) {
+    // 新 schema：真实 bbox（SCH_Primitive.getPrimitivesBBox）+ 真实图页边界（componentType='sheet' 图框 bbox）
+    const items = texts.items;
+    const page = texts.page && outlineRectOk(texts.page.rect) ? texts.page.rect : null;
+    const pageReason = (texts.page && texts.page.reason) || '页面边界未获取';
+    const summary = texts.summary || {};
+    const label = (t, i) => t.text || t.id || `#${i}`;
+
+    // 1) 覆盖完整性：SCH_PrimitiveText.getAll 是 canvas API，一次只读**被激活的那一页**。
+    //    工程有更多页时，只判这一页就等于给其余页发假绿。
+    const pageCount = finNum(summary.pageCount) ? summary.pageCount : null;
+    const covered = finNum(summary.coveredPageCount) ? summary.coveredPageCount : 1;
+    if (pageCount !== null && pageCount > covered) {
+      add('A003', `原理图文本证据只覆盖 ${covered}/${pageCount} 页，其余图页的重叠与裁切无法判定`, '对每一页分别运行 sch.exportEvidence --groups schTexts（args.pageUuid 指定页）后再判', { pageCount, coveredPageCount: covered });
+    }
+
+    // 2) 页面边界拿不到 → 裁切子项记「无法判定」并阻断，不静默跳过
+    if (!page) {
+      add('A003', `图页边界未获取，无法判定文本是否被裁切：${pageReason}`, "重新导出 schTexts 证据（页面边界来自 componentType='sheet' 的图框图元真实 bbox）；不得用固定图纸尺寸猜原点", { pageReason });
+    }
+
+    // 3) 逐项：bbox 缺失/getError → 该项判「未获取」并阻断；bbox 可用且在页内 → 参与重叠判定
+    const usable = [];
+    items.forEach((t, i) => {
+      const b = t && t.bbox;
+      if (!outlineRectOk(b)) {
+        add('A003', `文本「${label(t, i)}」包围盒未获取，无法判定重叠与裁切`, '重新导出 schTexts 证据；getPrimitivesBBox 返回 undefined/退化 bbox 都算未获取，不得按字数×字号估算', { id: (t && t.id) || null, getError: (t && t.getError) || null });
+        return;
+      }
+      if (page && (b.x1 < page.x1 || b.y1 < page.y1 || b.x2 > page.x2 || b.y2 > page.y2)) {
+        add('A003', `文本「${label(t, i)}」超出图页边界被裁切：bbox [${fmt3(b.x1)},${fmt3(b.y1)}-${fmt3(b.x2)},${fmt3(b.y2)}] vs 图页 [${fmt3(page.x1)},${fmt3(page.y1)}-${fmt3(page.x2)},${fmt3(page.y2)}]`, '把文本移进图页或缩小字号', {
+          id: (t && t.id) || null, pageUuid: (t && t.pageUuid) || null,
+          bbox: b, page, pageRectSource: (texts.page && texts.page.rectSource) || null,
+          overflow: { left: page.x1 - b.x1, bottom: page.y1 - b.y1, right: b.x2 - page.x2, top: b.y2 - page.y2 },
+        });
+      }
+      usable.push({ i, t, b });
+    });
+
+    // 4) 重叠：真实 bbox 两两判定，用空间网格避免 O(n²)（同 E005 做法）
+    const rects = usable.map((u) => u.b);
+    for (const [ai, bi] of overlapPairs(rects)) {
+      const A = usable[ai]; const B = usable[bi];
+      add('A003', `文本「${label(A.t, A.i)}」与「${label(B.t, B.i)}」包围盒重叠`, '移动文本，避免遮挡', {
+        pair: [A.t.id || A.i, B.t.id || B.i],
+        a: A.b, b: B.b,
+        overlap: { x1: Math.max(A.b.x1, B.b.x1), y1: Math.max(A.b.y1, B.b.y1), x2: Math.min(A.b.x2, B.b.x2), y2: Math.min(A.b.y2, B.b.y2) },
+      });
+    }
+  } else {
+    // 旧结构（无 schema）：保持既有兼容消费，行为不变
+    const boxes = textsLegacy.items || textsLegacy;
     if (!Array.isArray(boxes)) add('A003', 'sch-texts.json 格式非法', '导出文本 bbox 数组');
     else {
-      const page = texts.page;
+      const page = textsLegacy.page;
       for (const t of boxes) {
         if (!t.bbox) { add('A003', `文本 ${t.text || t.id || ''} 缺 bbox`, '导出完整包围盒'); continue; }
         if (page && (t.bbox.x1 < page.x1 || t.bbox.y1 < page.y1 || t.bbox.x2 > page.x2 || t.bbox.y2 > page.y2)) {

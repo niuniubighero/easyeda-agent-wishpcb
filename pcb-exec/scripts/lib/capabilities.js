@@ -45,6 +45,15 @@ const REQUIRED = {
     ['PCB_PrimitiveAttribute', 'getAll'],
     ['PCB_PrimitiveString', 'getAll'],
   ],
+  // 原理图自由文本（2026-12-16 实测）：文本图元自己没有任何尺寸 getter，逐条 bbox 只能靠
+  // SCH_Primitive.getPrimitivesBBox（且必须一次传一个 id，多 id 是并集）；页面边界靠
+  // componentType='sheet' 的图框图元。DMT_Schematic 的两个 pageInfo 接口是可选增强
+  //（页面数量 + 标题栏宽高交叉校验），缺了写 null，不阻断导出。
+  schTexts: [
+    ['SCH_PrimitiveText', 'getAll'],
+    ['SCH_Primitive', 'getPrimitivesBBox'],
+    ['SCH_PrimitiveComponent', 'getAll'],
+  ],
   netlist: [
     ['SCH_Netlist', 'getNetlist'],
     ['PCB_Net', 'getNetlist'],
@@ -80,6 +89,9 @@ const REQUIRED = {
 const OPTIONAL = [
   ['DMT_SelectControl', 'getCurrentDocumentInfo'],
   ['PCB_PrimitiveArc', 'getAll'],
+  // schTexts 的可选增强：页面数量（覆盖完整性）与标题栏宽高（与图框 bbox 交叉校验）
+  ['DMT_Schematic', 'getAllSchematicPagesInfo'],
+  ['DMT_Schematic', 'getSchematicPageInfo'],
 ];
 
 function classesToQuery() {

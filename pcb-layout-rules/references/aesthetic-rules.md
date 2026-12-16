@@ -6,12 +6,43 @@
 |---|---|---|---|
 | A001 | error | 原理图功能分区存在且每个器件归属唯一分区 | `design.json#schematic.zones` |
 | A002 | warn | 符号朝向与信号流一致；例外必须在 `constraints.aesthetics.orientationExceptions` 登记 | `design.json#schematic.parts` |
-| A003 | error | 文本 bbox 不重叠、不超出图页；缺 bbox 时不得猜测 | `exec/sch-texts.json` |
+| A003 | error | 文本 bbox 不重叠、不超出图页；bbox 必须来自客户端权威值，缺 bbox / 图页边界 / 页面覆盖不全时一律「无法判定」并阻断，不得猜测 | `exec/sch-texts.json`（schema `pcb-exec/sch-texts/1`） |
 | A004 | warn | PCB 器件对齐到网格且旋转角为正交角 | `exec/copper.json` / `exec/pcb-dump.json` |
 | A005 | error | 铜对象**真实外形边界**到板框四边的最小距离 >= `edgeClearanceMil`（默认 20mil）；外形或板框不可解析即「无法判定」并阻断；板框证据必须自证可用 | `exec/board-outline.json`（优先）、`exec/pcb-dump.json#outline`、`exec/copper.json#boardOutline`、`exec/copper.json`（pads/vias/lines 几何） |
 | A006 | error | 丝印归属有效位号，不压焊盘、不越界、不重叠；焊盘外形必须可解析，不可解析即「无法判定」并阻断；**丝印有条目却缺铜证据（`copper.json` 缺失或 `pads` 不是数组）同样阻断**，不得静默跳过压焊盘判定 | `exec/silkscreen.json`、`exec/copper.json`（`pads[].bbox` 优先）、`exec/board-outline.json` |
 | A007 | error | 丝印字高/线宽达到配置阈值，且镜像与层匹配；`heightMil`/`lineWidthMil` 为 null 或带 `getError` 时按「未获取」阻断，不得当达标；`layer` 既不是 `top` 也不是 `bottom`（层号未获取）时按「无法判定镜像匹配」阻断，**不得默认当顶层放行** | `exec/silkscreen.json`（`heightMil`=`getState_FontSize`、`lineWidthMil`=`getState_LineWidth`） |
 | A008 | error | 接口件具备位号、引脚编号/极性/1 脚标识。**客户端没有 pin1/极性的权威字段**（证据里 `pin1`/`polarity` 恒为 null），故继续消费 `design.json` 的连接器清单 + 丝印文本匹配，finding 里注明「丝印侧 pin1 证据未获取」 | `design.json`、`exec/silkscreen.json` |
+
+## A003 原理图文本证据（P3.10 起消费真实客户端证据）
+
+`exec/sch-texts.json`（schema `pcb-exec/sch-texts/1`）由 `pcb-exec` 的
+`sch.exportEvidence --groups schTexts` 从客户端只读导出。关键事实（真机实测）：
+原理图自由文本只能走 **canvas 系 `SCH_PrimitiveText.getAll()`**（`SCH_SourcePrimitiveText`
+只有 add/remove，读不到）；文本图元**自己没有任何尺寸 getter**，逐条 bbox 只能靠
+`SCH_Primitive.getPrimitivesBBox([单个 id])`（多 id 是并集）；**单位是 0.01inch（1 单位 = 10mil），
+不是 PCB 的 mil**；页面边界的权威来源是 `componentType='sheet'` 图框图元的真实 bbox
+（实测 A4 = 0,0–1170,825，与 `titleBlockData.Width/Height` 一致）。
+字段契约、采样原文与六个坑见 `pcb-exec/references/sch-texts-evidence.md`。
+
+消费规则：
+
+1. 文件存在就**必须自证可用**：`available===true`、`units==='0.01inch'`、`items` 是数组、
+   schema 是 `pcb-exec/sch-texts/1`。损坏 / `available=false` / 单位不对 / 未知 schema
+   → A003 阻断，**不退回旧结构、不猜**。
+2. 文件不存在 → 保持原「缺原理图文本包围盒证据」阻断语义。
+3. 没有 `schema` 字段的旧 `sch-texts.json` 仍按旧结构消费（`page` + `items[].bbox`，行为不变）。
+4. **重叠**用真实 bbox 两两判定，按最大 bbox 边长建**空间网格**（同 `electrical.js` 的 E005 做法）
+   避免 O(n²)；结果去重并排序，与朴素两两判定等价（有逐对比对用例）。
+   finding 带 `pair` / `a` / `b` / `overlap`（真实相交矩形）。
+5. **裁切**用 `page.rect`（图框真实 bbox）。`page.rect` 为 null → 报「图页边界未获取，
+   无法判定文本是否被裁切」并阻断，**不静默跳过**；finding 带 `pageReason` / `overflow`（四边超出量）
+   / `pageRectSource`。`titleBlockData` 只有宽高没有原点，**不得用 (0,0,W,H) 拼矩形**。
+6. 单项 bbox 缺失 / 退化 / 带 `getError.bbox`（含客户端返回 `undefined`）→ 对该项报
+   「包围盒未获取，无法判定重叠与裁切」并阻断，**不按字数×字号估算文本宽高**。
+7. **覆盖完整性**：`SCH_PrimitiveText.getAll()` 没有页参数，一次导出只覆盖被激活的那一页。
+   `pageCount > coveredPageCount` → 报「只覆盖 1/N 页，其余图页无法判定」并阻断；
+   页数拿不到时如实写 null，不猜 1。多页需按页分别导出（`args.pageUuid` 指定页）。
+8. 客户端没有「被裁切」/层级/可见性的权威字段（证据里 `clipped` 恒 null），A003 不伪造这些证据。
 
 ## 板框证据优先级（A005 / A006 共用）
 

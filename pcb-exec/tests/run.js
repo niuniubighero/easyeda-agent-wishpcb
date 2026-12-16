@@ -1586,6 +1586,266 @@ s.test('pcb.exportEvidence：客户端报 attributeError → silkscreen.json ava
   } finally { H.rmrf(p); }
 });
 
+// ---- P3.10：原理图文本证据导出（fixture 逐字段抄自 2026-12-16 真机只读采样 p310-schtexts）
+const SCH_TEXTS = require('../scripts/lib/sch-texts');
+const FAKE_SCH_TEXTS = FAKE_MOD.defaultSchTexts();
+
+s.test('sch.exportEvidence：groups=schTexts → 导出真实结构 exec/sch-texts.json', () => {
+  const p = makeProject('export-sch-texts');
+  try {
+    // 身份与采样工程对齐：图页 uuid/名字都用真实采样值
+    const identity = Object.assign({}, FAKE_MOD.defaultIdentity(), {
+      schematics: [{ uuid: 'f9f18cc34c4a8bc1', name: 'Schematic1', page: [{ uuid: 'd32538a3eadedf41', name: 'P1' }] }],
+    });
+    const plan = writePlan(p, { operations: [{ opId: 'sch', op: 'sch.exportEvidence', args: { groups: ['schDrc', 'netlist', 'schTexts'] } }] });
+    const env = baseEnv(p, { FAKE_CLI_IDENTITY: JSON.stringify(identity) });
+    const r = runExec(['run', '--plan', plan, '--project', p, '--session', 'cli-1', ...fakeArgs()], env);
+    H.code(r, 0, `原理图文本导出应通过：${JSON.stringify(r.json.findings)}`);
+    const s = readJson(path.join(r.json.runDir, 'exec', 'sch-texts.json'));
+    H.eq(s.schema, 'pcb-exec/sch-texts/1', 'schema 必须固定');
+    H.eq(s.available, true, '真实样本应判可用');
+    H.eq(s.units, '0.01inch', '原理图坐标系单位是 0.01inch，不是 PCB 的 mil');
+    H.eq(s.milPerUnit, 10, '必须写明 1 单位 = 10mil');
+    H.eq(s.coordinateSystem, 'cartesian-y-up', '必须标明坐标系');
+    H.eq(s.truncated, false, 'getAll 无分页，不该标截断');
+    H.ok(/SCH_PrimitiveText\.getAll/.test(s.source) && /getPrimitivesBBox/.test(s.source), 'source 必须写明真实 API');
+    H.eq(s.summary.itemCount, 5, '真实采样有 5 条自由文本');
+    H.eq(s.summary.itemsMissingBBox, 0, '真实样本每条都有 bbox');
+    H.eq(s.summary.itemsWithGetError, 0, '真实样本不该有 getError');
+    // 页面边界：图框真实 bbox（含原点），不是猜的 (0,0,W,H)
+    H.eq(s.page.rect.x1, 0, '图框 minX');
+    H.eq(s.page.rect.y1, 0, '图框 minY');
+    H.eq(s.page.rect.x2, 1170, '图框 maxX（A4 = 1170 单位）');
+    H.eq(s.page.rect.y2, 825, '图框 maxY（A4 = 825 单位）');
+    H.ok(/componentType='sheet'/.test(s.page.rectSource || ''), 'rectSource 必须点名 sheet 图框');
+    H.eq(s.page.titleBlock.size, 'A4', '标题栏 Size 交叉校验');
+    H.eq(s.page.titleBlock.width, 1170, '标题栏 Width');
+    H.eq(s.page.titleBlock.height, 825, '标题栏 Height');
+    H.eq(s.page.titleBlockSizeMismatch, false, '图框 bbox 与标题栏宽高一致');
+    H.eq(s.page.pageCount, 1, '页面数量来自 getAllSchematicPagesInfo');
+    H.eq(s.page.coveredPageCount, 1, 'canvas API 一次只覆盖一页');
+    H.eq(s.page.uuid, 'd32538a3eadedf41', '图页 uuid 必须是真实激活页');
+    H.eq(s.page.name, 'P1', '图页名必须取 DMT 图页属性，不得写成原理图名');
+    H.eq(s.summary.pageRectAvailable, true, '统计必须如实');
+    // 逐条真实数字
+    const mid = s.items.find((i) => i.text === 'P310 MID TEXT');
+    H.eq(mid.x, 400, 'x 原样保留（不换算）');
+    H.eq(mid.heightUnits, 20, '字高来自 getState_FontSize，单位 0.01inch');
+    H.eq(mid.bbox.x2, 527.4689788818359, 'bbox 必须是客户端权威值，不四舍五入');
+    H.eq(mid.bbox.y2 - mid.bbox.y1, 20, 'rotation=0 时 bbox 高度正好等于 fontSize');
+    H.eq(mid.bbox.source, 'SCH_Primitive.getPrimitivesBBox', 'bbox 来源必须写明');
+    H.eq(mid.pageUuid, 'd32538a3eadedf41', '每条都要带图页 uuid');
+    const edge = s.items.find((i) => i.text === 'P310 EDGE TEXT');
+    H.eq(edge.bbox.x2, 1294.996078491211, '靠边文本的真实 bbox（超出页面 1170）');
+    const rot = s.items.find((i) => i.text === 'P310 ROT90');
+    H.eq(rot.rotation, 90, '旋转原样保留');
+    H.eq(rot.bbox.x2 - rot.bbox.x1, 20, 'rotation=90 时 bbox 宽度等于 fontSize（bbox 已含旋转）');
+    const cen = s.items.find((i) => i.text === 'P310 CENTERED');
+    H.eq(cen.alignMode, 5, '对齐方式原样保留');
+    H.ok(Math.abs((cen.bbox.x1 + cen.bbox.x2) / 2 - 700) < 1e-6, '居中对齐时 bbox 以 x 为中心（bbox 已含对齐）');
+    H.eq(rot.clipped, null, '客户端没有裁切权威字段，必须如实 null');
+  } finally { H.rmrf(p); }
+});
+
+s.test('sch.exportEvidence：只请求 schDrc/netlist 时不因缺 schTexts 能力被误拦（group-aware）', () => {
+  const p = makeProject('export-sch-no-text-caps');
+  try {
+    const plan = writePlan(p, { operations: [{ opId: 'sch', op: 'sch.exportEvidence', args: { groups: ['schDrc', 'netlist'] } }] });
+    const env = baseEnv(p, { FAKE_CLI_DOC_MISSING: 'SCH_PrimitiveText,SCH_Primitive' });
+    const r = runExec(['run', '--plan', plan, '--project', p, '--session', 'cli-1', ...fakeArgs()], env);
+    H.code(r, 0, `只导出 schDrc/netlist 不该被文本能力误拦：${JSON.stringify(r.json.findings)}`);
+    H.ok(fs.existsSync(path.join(r.json.runDir, 'exec', 'sch-drc.json')), '应导出 sch-drc');
+    H.eq(fs.existsSync(path.join(r.json.runDir, 'exec', 'sch-texts.json')), false, '未请求 schTexts 时不该导出');
+  } finally { H.rmrf(p); }
+});
+
+s.test('sch.exportEvidence：请求 schTexts 但缺 getPrimitivesBBox 能力 → X001，不静默降级', () => {
+  const p = makeProject('export-sch-texts-no-caps');
+  try {
+    const plan = writePlan(p, { operations: [{ opId: 'sch', op: 'sch.exportEvidence', args: { groups: ['schTexts'] } }] });
+    const env = baseEnv(p, { FAKE_CLI_DOC_MISSING: 'SCH_Primitive' });
+    const r = runExec(['run', '--plan', plan, '--project', p, '--session', 'cli-1', ...fakeArgs()], env);
+    H.code(r, 1, '缺必需能力必须阻断');
+    H.hasCode(r.json.findings, 'X001', '应报 X001');
+    H.eq(fs.existsSync(path.join(r.json.runDir, 'exec', 'sch-texts.json')), false, '不得写出降级证据');
+  } finally { H.rmrf(p); }
+});
+
+s.test('schTexts 判定：未确认激活目标图页 → available=false（getAll 的 0 条不可信）', () => {
+  // 实测：激活 PCB1 后 sch_PrimitiveText.getAll() 静默返回 []，看起来像"这页没有文本"
+  const payload = Object.assign({}, FAKE_SCH_TEXTS, { activated: false, texts: [], bboxes: [] });
+  const s = SCH_TEXTS.normalize(payload);
+  H.eq(s.available, false, '没有激活证据时不得判可用');
+  H.eq(s.notAvailable, 'schTexts', 'notAvailable 必须点名');
+  H.ok(/激活/.test(s.reason || ''), 'reason 必须说明是激活问题');
+  H.eq(s.items.length, 0, '不可用时不得伪造条目');
+  H.eq(SCH_TEXTS.normalize(null).available, false, 'null 不得当可用');
+  H.eq(SCH_TEXTS.normalize({}).available, false, '缺 activated 同样不可用');
+});
+
+s.test('schTexts 判定：getAll 失败 → available=false，不当作"没有文本"', () => {
+  const s = SCH_TEXTS.normalize(Object.assign({}, FAKE_SCH_TEXTS, {
+    textError: { code: 'UNSUPPORTED', message: '扩展 API 不可用（extensionApi.SCH_PrimitiveText.getAll）' },
+    texts: [],
+  }));
+  H.eq(s.available, false, '读取失败必须不可用');
+  H.ok(/SCH_PrimitiveText/.test(s.reason || ''), 'reason 应点名失败的 API');
+  H.ok(/UNSUPPORTED/.test(s.reason || ''), 'reason 应带真实错误码');
+  H.eq(s.items.length, 0, '不可用时不得给出条目');
+});
+
+s.test('schTexts 判定：getPrimitivesBBox 返回 undefined → bbox null + getError，不当 0 尺寸', () => {
+  const payload = JSON.parse(JSON.stringify(FAKE_SCH_TEXTS));
+  // 实测：激活文档非原理图页 / id 不存在 / 空数组 → 客户端返回 undefined（不报错）
+  payload.bboxes[0] = { id: payload.texts[0].id, bbox: null, undefinedResult: true };
+  const s = SCH_TEXTS.normalize(payload);
+  H.eq(s.available, true, '单条 bbox 失败不得判整份不可用');
+  const item = s.items[0];
+  H.eq(item.bbox, null, 'undefined 必须记成未获取');
+  H.ok(item.getError && /undefined/.test(item.getError.bbox), 'getError.bbox 必须写明 undefined');
+  H.eq(s.summary.itemsMissingBBox, 1, '统计必须如实');
+  H.eq(s.summary.bboxUndefinedCount, 1, 'undefined 次数必须单独计数');
+  // 客户端报错路径同样不得静默
+  const payload2 = JSON.parse(JSON.stringify(FAKE_SCH_TEXTS));
+  payload2.bboxes[1] = { id: payload2.texts[1].id, bbox: null, error: { code: 'CLIENT_ERROR', message: 'boom' } };
+  const s2 = SCH_TEXTS.normalize(payload2);
+  H.eq(s2.items[1].bbox, null, '报错也必须记未获取');
+  H.ok(/CLIENT_ERROR/.test(s2.items[1].getError.bbox), 'getError 应带真实错误码');
+});
+
+s.test('schTexts 判定：退化 bbox 不算可用，缺字高/坐标也如实记 getError', () => {
+  const payload = JSON.parse(JSON.stringify(FAKE_SCH_TEXTS));
+  payload.bboxes[0].bbox = { minX: 400, minY: 500, maxX: 400, maxY: 520 }; // 零宽
+  payload.texts[1].fontSize = { __error: 'getState_FontSize is not a function' };
+  payload.texts[2].x = undefined;
+  payload.texts[3].content = { __error: 'getState_Content is not a function' };
+  const s = SCH_TEXTS.normalize(payload);
+  H.eq(s.items[0].bbox, null, '退化 bbox 不得当可用');
+  H.eq(s.summary.itemsMissingBBox, 1, '退化 bbox 计入缺失');
+  H.eq(s.items[1].heightUnits, null, '字高读取失败必须 null，不填默认值');
+  H.ok(s.items[1].getError.fontSize, '字高失败要记录');
+  H.eq(s.items[2].x, null, '坐标缺失必须 null');
+  H.ok(s.items[2].getError.x, '坐标缺失要记录');
+  H.eq(s.items[3].text, null, '文本本体读取失败必须 null');
+  H.eq(s.summary.itemsMissingText, 1, '缺文本计数如实');
+  H.eq(s.summary.itemsMissingCoord, 1, '缺坐标计数如实');
+});
+
+s.test('schTexts 判定：无 sheet 图框 → page.rect=null + reason，不用标题栏宽高猜原点', () => {
+  const payload = Object.assign({}, JSON.parse(JSON.stringify(FAKE_SCH_TEXTS)), { sheetFrames: [] });
+  const s = SCH_TEXTS.normalize(payload);
+  H.eq(s.available, true, '页面边界缺失不判整份不可用（文本 bbox 仍可用）');
+  H.eq(s.page.rect, null, '不得用 (0,0,Width,Height) 猜页面矩形');
+  H.eq(s.page.rectSource, null, '没有来源就必须是 null');
+  H.ok(/componentType='sheet'/.test(s.page.reason || ''), 'reason 必须说明缺图框');
+  H.eq(s.page.titleBlock.width, 1170, '标题栏宽高仍如实记录，供人看');
+  H.eq(s.summary.pageRectAvailable, false, '统计必须如实');
+});
+
+s.test('schTexts 判定：图框 bbox 拿不到 / 多个图框 → page.rect=null 并说明原因', () => {
+  const base = JSON.parse(JSON.stringify(FAKE_SCH_TEXTS));
+  const undef = JSON.parse(JSON.stringify(base));
+  undef.sheetFrames[0].bbox = null;
+  undef.sheetFrames[0].bboxUndefined = true;
+  const a = SCH_TEXTS.normalize(undef);
+  H.eq(a.page.rect, null, '图框 bbox undefined 时不得给页面矩形');
+  H.ok(/undefined/.test(a.page.reason || ''), 'reason 应说明 bbox 未获取');
+  const two = JSON.parse(JSON.stringify(base));
+  two.sheetFrames.push(Object.assign({}, two.sheetFrames[0], { id: 'another-frame', bbox: { minX: 0, minY: 0, maxX: 800, maxY: 600 } }));
+  const b = SCH_TEXTS.normalize(two);
+  H.eq(b.page.rect, null, '页面边界不唯一时不得任选一个');
+  H.ok(/不唯一/.test(b.page.reason || ''), 'reason 应说明不唯一');
+  H.eq(b.summary.sheetFrameCount, 2, '图框数量如实');
+});
+
+s.test('schTexts 判定：标题栏宽高与图框 bbox 不一致 → 如实标 mismatch，不静默采信', () => {
+  const payload = JSON.parse(JSON.stringify(FAKE_SCH_TEXTS));
+  payload.pageInfo.titleBlockData.Width.value = 1000; // 与图框 1170 不符
+  const s = SCH_TEXTS.normalize(payload);
+  H.eq(s.page.titleBlockSizeMismatch, true, '交叉校验不一致必须标出来');
+  H.eq(s.page.rect.x2, 1170, '判定仍用图框真实 bbox，不用标题栏数字覆盖');
+});
+
+s.test('schTexts 判定：pageCount/coveredPageCount 如实记录（canvas API 一次只读一页）', () => {
+  const payload = JSON.parse(JSON.stringify(FAKE_SCH_TEXTS));
+  payload.pagesInfo = [payload.pageInfo, { uuid: 'page-2', name: 'P2', titleBlockData: {} }, { uuid: 'page-3', name: 'P3', titleBlockData: {} }];
+  const s = SCH_TEXTS.normalize(payload);
+  H.eq(s.page.pageCount, 3, '工程页数来自 getAllSchematicPagesInfo');
+  H.eq(s.page.coveredPageCount, 1, '本文件只覆盖被激活的一页');
+  H.eq(s.summary.pageCount, 3, 'summary 同样如实');
+  H.eq(s.summary.coveredPageCount, 1, 'summary 同样如实');
+  const none = SCH_TEXTS.normalize(Object.assign({}, JSON.parse(JSON.stringify(FAKE_SCH_TEXTS)), { pagesInfo: null, pagesInfoError: { code: 'UNSUPPORTED', message: 'no api' } }));
+  H.eq(none.page.pageCount, null, '页数拿不到必须 null，不得猜 1');
+  H.ok(none.page.pagesInfoError, '错误必须记录');
+});
+
+s.test('readback 源码：schTexts 分组真的调用 getAll + 逐条单 id getPrimitivesBBox + sheet 图框筛选', () => {
+  // 桩 eda 只暴露真实 API 名；漏取来源、把多 id 当逐条 bbox、或不筛 componentType 都会红。
+  const texts = FAKE_SCH_TEXTS.texts;
+  const bboxMap = {};
+  for (const b of FAKE_SCH_TEXTS.bboxes) bboxMap[b.id] = b.bbox;
+  const comps = [
+    { id: 'frame-1', componentType: 'sheet', bbox: { minX: 0, minY: 0, maxX: 1170, maxY: 825 } },
+    { id: 'part-1', componentType: 'part', bbox: { minX: 289.5, minY: 295.5, maxX: 310.5, maxY: 304.5 } },
+  ];
+  const stub = [
+    'const texts = JSON.parse(process.env.P310_TEXTS);',
+    'const bboxMap = JSON.parse(process.env.P310_BBOX);',
+    'const comps = JSON.parse(process.env.P310_COMPS);',
+    'const calls = [];',
+    'const mk = (o) => { const r = {}; for (const [k, v] of Object.entries(o)) { const name = k === "id" ? "getState_PrimitiveId" : "getState_" + k[0].toUpperCase() + k.slice(1); r[name] = () => v; } return r; };',
+    'const eda = {',
+    '  sch_PrimitiveText: { getAll: async () => { calls.push("schText.getAll"); return { ok: true, value: texts.map(mk) }; } },',
+    '  sch_PrimitiveComponent: { getAll: async () => { calls.push("schComp.getAll"); return { ok: true, value: comps.map(mk) }; } },',
+    '  sch_Primitive: { getPrimitivesBBox: async (ids) => { calls.push("bbox:" + JSON.stringify(ids)); if (!Array.isArray(ids) || ids.length !== 1) return { ok: true, value: undefined }; const id = ids[0]; const box = bboxMap[id] || comps.filter((c) => c.id === id).map((c) => c.bbox)[0]; return { ok: true, value: box }; } },',
+    '  dmt_Schematic: {',
+    '    getSchematicPageInfo: async (uuid) => { calls.push("pageInfo:" + uuid); return { ok: true, value: JSON.parse(process.env.P310_PAGEINFO) }; },',
+    '    getAllSchematicPagesInfo: async () => { calls.push("pagesInfo"); return { ok: true, value: [JSON.parse(process.env.P310_PAGEINFO)] }; },',
+    '  },',
+    '};',
+  ].join('\n');
+  const modPath = path.join(H.SKILLS, 'pcb-exec', 'scripts', 'client', 'readback.js');
+  const code = [
+    `const readback = require(${JSON.stringify(modPath)});`,
+    stub,
+    'const src = readback.source({ groups: ["schTexts"], pageUuid: "d32538a3eadedf41", pageName: "P1", schUuid: "f9f18cc34c4a8bc1", activated: true });',
+    "const fn = new Function('eda', 'return (async () => {' + src + '})();');",
+    'fn(eda).then((v) => { v.__calls = calls; process.stdout.write(JSON.stringify(v)); }, (e) => process.stdout.write(JSON.stringify({ __error: String((e && e.message) || e) })));',
+  ].join('\n');
+  const res = cp.spawnSync(process.execPath, ['-e', code], {
+    encoding: 'utf8',
+    env: Object.assign({}, process.env, {
+      P310_TEXTS: JSON.stringify(texts),
+      P310_BBOX: JSON.stringify(bboxMap),
+      P310_COMPS: JSON.stringify(comps),
+      P310_PAGEINFO: JSON.stringify(FAKE_SCH_TEXTS.pageInfo),
+    }),
+  });
+  H.eq(res.status, 0, `子进程应正常退出：${res.stderr}`);
+  const out = JSON.parse(res.stdout);
+  H.ok(out.schTexts, '应返回 schTexts 分组');
+  const calls = out.__calls || [];
+  H.ok(calls.includes('schText.getAll'), '必须调用 SCH_PrimitiveText.getAll');
+  H.ok(calls.includes('schComp.getAll'), '必须调用 SCH_PrimitiveComponent.getAll 找 sheet 图框');
+  H.ok(calls.includes('pagesInfo'), '必须调用 getAllSchematicPagesInfo 取页面数量');
+  const bboxCalls = calls.filter((c) => c.startsWith('bbox:'));
+  H.eq(bboxCalls.length, texts.length + 1, '每条文本一次 + 图框一次');
+  for (const c of bboxCalls) {
+    const ids = JSON.parse(c.slice(5));
+    H.eq(ids.length, 1, `getPrimitivesBBox 必须一次只传一个 id（多 id 是并集），实际 ${c}`);
+  }
+  H.eq(out.schTexts.activated, true, '激活证据必须原样带回');
+  H.eq(out.schTexts.pageUuid, 'd32538a3eadedf41', '图页 uuid 必须原样带回');
+  H.eq(out.schTexts.texts.length, 5, '文本条数如实');
+  H.eq(out.schTexts.sheetFrames.length, 1, '只有 componentType=sheet 的图框进结果（part 必须被筛掉）');
+  H.eq(out.schTexts.sheetFrames[0].componentType, 'sheet', 'componentType 必须带回');
+  const s = SCH_TEXTS.normalize(out.schTexts);
+  H.eq(s.available, true, '桩数据应能规范化为可用');
+  H.eq(s.items.length, 5, '规范化后条数一致');
+  H.eq(s.page.rect.x2, 1170, '页面边界来自图框真实 bbox');
+  H.eq(s.items[0].bbox.x2, 527.4689788818359, '逐条 bbox 必须是单 id 查询结果');
+});
+
 s.test('planner：非法 readback group → X009', () => {
   const p = makeProject('bad-group');
   try {

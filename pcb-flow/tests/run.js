@@ -1095,6 +1095,30 @@ s.test('native：美观硬错误 → F026', () => {
   H.hasCode(r.json.findings, 'F026', '美观硬错误必须拦', 'error');
 });
 
+// ---- P3.10：A003 的新证据经既有美观门禁汇入 F026（链路证明，不改 flow 逻辑）
+s.test('native：原理图文本证据不可用（新 schema）→ F026，停在 S4.5', () => {
+  const SCH_TEXTS = require('../../pcb-exec/scripts/lib/sch-texts');
+  const raw = require('../../pcb-exec/tests/lib/fake-cli').defaultSchTexts();
+  const ev = SCH_TEXTS.normalize(Object.assign({}, raw, {
+    activated: false, texts: [], bboxes: [],
+  }));
+  H.eq(ev.available, false, '前置：未确认激活时证据必须不可用');
+  const r = nativeStatus((d, runDir) => H.write(path.join(runDir, 'exec', 'sch-texts.json'), ev));
+  H.eq(r.json.stage, 'S4.5', '应停在 S4.5');
+  H.hasCode(r.json.findings, 'F026', '文本证据不可用必须经美观门禁拦住', 'error');
+});
+
+s.test('native：真实采样的文本重叠 + 裁切（新 schema）→ F026', () => {
+  const SCH_TEXTS = require('../../pcb-exec/scripts/lib/sch-texts');
+  const raw = require('../../pcb-exec/tests/lib/fake-cli').defaultSchTexts();
+  const ev = SCH_TEXTS.normalize(raw); // 真机采样：MID/OVERLAP 真实相交、EDGE 真实出页
+  H.eq(ev.available, true, '前置：真实样本应可用');
+  H.eq(ev.items.length, 5, '前置：5 条真实文本');
+  const r = nativeStatus((d, runDir) => H.write(path.join(runDir, 'exec', 'sch-texts.json'), ev));
+  H.eq(r.json.stage, 'S4.5', '应停在 S4.5');
+  H.hasCode(r.json.findings, 'F026', '真实重叠/裁切必须经美观门禁拦住', 'error');
+});
+
 s.test('native：缺 final verdict → F027/F030，停在 S5', () => {
   const r = nativeStatus((d, runDir) => fs.rmSync(path.join(runDir, 'review', 'final-review.json')));
   H.eq(r.json.stage, 'S5', '应停在 S5');
